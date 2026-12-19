@@ -73,6 +73,12 @@ function hay(px: Px, x: number, y: number): void {
 function wool(px: Px, x: number, y: number): void {
   draw(px, x, y, ['.aba.', 'abaab', 'aabaa', '.ccc.'], { a: '#e8e0d0', b: '#c8c0b0', c: '#9a9080' });
 }
+function barrel(px: Px, x: number, y: number): void {
+  draw(px, x, y, ['.aaa.', 'bcccb', 'adcda', 'bcccb', 'adcda', '.bbb.'], { a: '#5a3a20', b: '#3e2814', c: '#9a6a3c', d: '#7a7068' });
+}
+function cloth(px: Px, x: number, y: number): void {
+  draw(px, x, y, ['.aaaab', 'acaacb', 'aaaabb', 'dddddd'], { a: '#9a4a3a', b: '#6a2e24', c: '#c8a060', d: '#3e2a1e' });
+}
 function eggs(px: Px, x: number, y: number): void {
   for (let dx = 0; dx < 6; dx++) {
     px(x + dx, y + 2, '#8a6a3a');
@@ -123,6 +129,8 @@ function pileTexture(it: Item, level: number): Texture {
       else if (it === Item.Eggs) eggs(px, x, y + 1);
       else if (it === Item.Fodder) hay(px, Math.min(x, 9), y + 1);
       else if (it === Item.Wool) wool(px, Math.min(x, 10), y + 1);
+      else if (it === Item.Ale) barrel(px, Math.min(x, 10), y);
+      else if (it === Item.Cloth) cloth(px, Math.min(x, 9), y + 1);
     }
   });
 }
@@ -147,6 +155,8 @@ function carryTexture(it: Item): Texture {
     else if (it === Item.Eggs) eggs(px, 0, 0);
     else if (it === Item.Fodder) hay(px, 0, 0);
     else if (it === Item.Wool) wool(px, 1, 0);
+    else if (it === Item.Ale) barrel(px, 1, -1);
+    else if (it === Item.Cloth) cloth(px, 0, 0);
     else if (it === Item.Vegetables) basket(px, 0, 0, ['#6a8a4a', '#c86a2a']);
     else basket(px, 0, 0, it === Item.Berries ? ['#b02a3a', '#d04050'] : ['#e0802a', '#e8c040']);
   });
@@ -162,7 +172,7 @@ export function goodsArt(): GoodsArt {
   if (cached) return cached;
   const piles: Texture[][] = [];
   const carries: Texture[] = [];
-  for (let it = Item.Wood; it <= Item.Wool; it++) {
+  for (let it = Item.Wood; it <= Item.Cloth; it++) {
     piles[it] = [0, 1, 2, 3].map((l) => pileTexture(it, l));
     carries[it] = carryTexture(it);
   }

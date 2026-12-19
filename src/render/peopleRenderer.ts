@@ -7,7 +7,7 @@ import { TILE } from './tileArt';
 /** One sprite per person, positioned, turned and animated every frame; off-screen ones are hidden. */
 export class PeopleRenderer {
   readonly container = new Container();
-  private readonly atlas: PeopleAtlas;
+  readonly atlas: PeopleAtlas;
   private readonly sprites: Sprite[] = [];
   private readonly loads: Sprite[] = [];
   selected = -1;

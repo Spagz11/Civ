@@ -3,7 +3,7 @@ import { RACE_IDS } from '../render/peopleArt';
 import type { TileMap } from '../world/mapgen';
 import { type Skill, TRAITS, skillOf } from '../world/races';
 import { AnimalState, type Animals, SPECIES } from './animals';
-import { type Building, type Colony, CROPS, type Site, TROUGH_CAP, type Zone, ZONE_INFO } from './colony';
+import { type Building, type Colony, CROPS, RECIPES, SHOP_INPUT_CAP, type Site, TROUGH_CAP, type Zone, ZONE_INFO } from './colony';
 import { CARRY, FEEDS, ITEM_NAMES, Item, isFood } from './items';
 import { PathFinder, buildCostGrid, tileCost } from './pathfinding';
 import { DAY_SECONDS, SUNRISE, SUNSET } from './time';
@@ -45,6 +45,11 @@ export enum Task {
   HerdCatch = 12, // walk up to a wild animal and rope it
   HerdLead = 13, // lead it home to the pen
   HerdSlaughter = 14, // slaughter a surplus animal for meat
+  CraftFetch = 15, // pick up raw materials for a workshop
+  CraftStock = 16, // put them by the benches
+  CraftWork = 17, // brew, weave: turn materials into goods
+  CraftCollect = 18, // carry finished goods to storage
+  Trade = 19, // mind the trading post's counter
 }
 
 /** People grow up at this age (years). */
@@ -69,6 +74,11 @@ const TASK_TEXT: Record<number, string> = {
   [Task.HerdCatch]: 'Catching',
   [Task.HerdLead]: 'Leading home',
   [Task.HerdSlaughter]: 'Slaughtering',
+  [Task.CraftFetch]: 'Fetching materials',
+  [Task.CraftStock]: 'Stocking the benches',
+  [Task.CraftWork]: 'Working',
+  [Task.CraftCollect]: 'Carrying goods to storage',
+  [Task.Trade]: 'Minding the trading post',
 };
 const FARM_TEXT: Record<string, string> = { clear: 'Clearing a field', till: 'Tilling the soil', plant: 'Sowing', tend: 'Weeding', harvest: 'Harvesting' };
 
@@ -267,7 +277,11 @@ export class Population {
         const crop = t.kind === 'harvest' ? CROPS[this.colony.cropType[this.taskTile[id]]] : t.kind === 'plant' ? CROPS[this.colony.zoneCropAt(this.taskTile[id])] : null;
         return FARM_TEXT[t.kind] + (crop ? ` ${crop.name.toLowerCase()}` : '');
       }
-      if (this.task[id] >= Task.HerdCollect) {
+      if (this.task[id] === Task.CraftWork) {
+        const b = this.colony.buildingById(this.taskSite[id]);
+        if (b?.shop && b.shop.recipe >= 0) return RECIPES[b.shop.recipe].verb;
+      }
+      if (this.task[id] >= Task.HerdCollect && this.task[id] <= Task.HerdSlaughter) {
         const b = this.colony.buildingById(this.taskSite[id]);
         const sp = b?.pen ? SPECIES[b.pen.species] : null;
         const a = this.taskAnimal[id];
@@ -298,6 +312,7 @@ export class Population {
     if (z) return ZONE_INFO[z.kind].name;
     const b = this.job[id] >= 0 ? this.colony.buildingById(this.job[id]) : undefined;
     if (b?.pen) return `Herder (${SPECIES[b.pen.species].plural.toLowerCase()})`;
+    if (b?.shop) return b.shop.recipe >= 0 ? RECIPES[b.shop.recipe].job : 'Trader';
     return 'Laborer';
   }
 
@@ -307,7 +322,7 @@ export class Population {
 
   /** How fast this person does a kind of work. */
   skill(id: number, s: Skill): number {
-    return skillOf(RACE_IDS[this.race[id]], s);
+    return skillOf(RACE_IDS[this.race[id]], s) * (this.colony.merry ? 1.1 : 1);
   }
 
   pick(x: number, y: number, radius = 0.7): number {
@@ -334,7 +349,7 @@ export class Population {
     const c = this.colony;
     const heated = new Set<number>();
     if (c.cold) for (const b of c.buildings) if (b.heated) heated.add(b.id);
-    const chill = COLD_LOSS * (0.4 + this.map.biome.winter);
+    const chill = COLD_LOSS * (0.4 + this.map.biome.winter) * (c.clothed ? 0.55 : 1);
     this.assignTimer -= dt;
     if (this.assignTimer <= 0) {
       this.assignTimer = 2;
@@ -410,7 +425,10 @@ export class Population {
     const c = this.colony;
     const places: Array<{ id: number; wanted: number; workers: number[]; cx: number; cy: number }> = [];
     for (const z of c.zones) places.push({ id: z.id, wanted: z.wanted, workers: z.workers, cx: z.x + z.w / 2, cy: z.y + z.h / 2 });
-    for (const b of c.buildings) if (b.pen) places.push({ id: b.id, wanted: b.pen.wanted, workers: b.pen.workers, cx: b.x + b.w / 2, cy: b.y + b.h / 2 });
+    for (const b of c.buildings) {
+      const crew = b.pen ?? b.shop;
+      if (crew) places.push({ id: b.id, wanted: crew.wanted, workers: crew.workers, cx: b.x + b.w / 2, cy: b.y + b.h / 2 });
+    }
     const ids = new Set(places.map((p) => p.id));
     // People whose workplace was removed go back to the labor pool; children don't work.
     for (let i = 0; i < this.count; i++) if (this.alive[i] && this.job[i] >= 0 && (!ids.has(this.job[i]) || this.isChild(i))) this.job[i] = -1;
@@ -529,6 +547,7 @@ export class Population {
         if (z && this.planHarvest(i, z)) return;
         const b = z ? undefined : this.colony.buildingById(this.job[i]);
         if (b?.pen && this.planHerd(i, b)) return;
+        if (b?.shop && this.planShop(i, b)) return;
       }
       if (this.planLabor(i)) return;
     }
@@ -645,7 +664,7 @@ export class Population {
   /** Is another herder of this pen already doing this? */
   private penBusy(b: Building, task: Task, except: number): number {
     let n = 0;
-    for (const w of b.pen!.workers) if (w !== except && this.alive[w] && this.task[w] === task && this.taskSite[w] === b.id) n++;
+    for (const w of (b.pen ?? b.shop)?.workers ?? []) if (w !== except && this.alive[w] && this.task[w] === task && this.taskSite[w] === b.id) n++;
     return n;
   }
 
@@ -710,6 +729,69 @@ export class Population {
         this.task[i] = Task.HerdSlaughter;
         this.request(i, this.approach(Math.floor(a.y[id]) * W + Math.floor(a.x[id])), Goal.Work);
         return true;
+      }
+    }
+    this.task[i] = Task.None;
+    this.taskSite[i] = -1;
+    return false;
+  }
+
+  // ---------- workshops and the trading post ----------
+
+  /** Where this worker stands: their own bench, shared out by place in the crew. */
+  private shopStand(i: number, b: Building): number {
+    const shop = b.shop!;
+    if (!shop.stations.length) return this.approach(b.door.y * this.map.width + b.door.x);
+    const k = Math.max(0, shop.workers.indexOf(i));
+    const st = shop.stations[k % shop.stations.length];
+    return st.standY * this.map.width + st.standX;
+  }
+
+  private shopBench(i: number, b: Building): number {
+    const shop = b.shop!;
+    if (!shop.stations.length) return this.tileOf(i);
+    const st = shop.stations[Math.max(0, shop.workers.indexOf(i)) % shop.stations.length];
+    return st.y * this.map.width + st.x;
+  }
+
+  private planShop(i: number, b: Building): boolean {
+    const c = this.colony;
+    const shop = b.shop!;
+    this.taskSite[i] = b.id;
+    if (shop.recipe < 0) {
+      this.task[i] = Task.Trade;
+      this.request(i, this.shopStand(i, b), Goal.Work);
+      return true;
+    }
+    const rec = RECIPES[shop.recipe];
+    // 1. Carry finished goods to storage when there is a load, or when work has stopped.
+    if ((shop.output >= CARRY || (shop.output >= 1 && shop.input < rec.inAmt)) && !this.penBusy(b, Task.CraftCollect, i)) {
+      this.task[i] = Task.CraftCollect;
+      this.request(i, this.shopStand(i, b), Goal.Work);
+      return true;
+    }
+    // 2. Work while there are materials.
+    if (shop.input >= rec.inAmt) {
+      this.task[i] = Task.CraftWork;
+      this.request(i, this.shopStand(i, b), Goal.Work);
+      return true;
+    }
+    // 3. Fetch materials. Grain is food too: leave people three days' worth.
+    if (shop.input < SHOP_INPUT_CAP - rec.inAmt && !this.penBusy(b, Task.CraftFetch, i) && !this.penBusy(b, Task.CraftStock, i)) {
+      const spare = isFood(rec.input) ? c.foodTotal() - this.aliveCount * 3 : Infinity;
+      const src = c.findItem(this.x[i], this.y[i], (t) => t === rec.input, true);
+      const from = src >= 0 ? src : c.findItem(this.x[i], this.y[i], (t) => t === rec.input, false);
+      if (from >= 0) {
+        const n = Math.min(CARRY * 2, SHOP_INPUT_CAP - shop.input, c.itemAmt[from] - c.outgoing[from], Math.floor(spare));
+        if (n >= rec.inAmt) {
+          c.reservePickup(from, n);
+          this.reserved[i] = n;
+          this.taskTile[i] = from;
+          this.carryItem[i] = rec.input;
+          this.task[i] = Task.CraftFetch;
+          this.request(i, from, Goal.Work);
+          return true;
+        }
       }
     }
     this.task[i] = Task.None;
@@ -919,6 +1001,74 @@ export class Population {
         this.rest(i, 1);
         return;
       }
+      case Task.Trade:
+      case Task.CraftWork:
+      case Task.CraftCollect:
+      case Task.CraftStock: {
+        const b = c.buildingById(this.taskSite[i]);
+        if (!b?.shop) {
+          this.task[i] = Task.None;
+          this.rest(i, 1);
+          return;
+        }
+        this.faceTile(i, this.shopBench(i, b));
+        const shop = b.shop;
+        if (this.task[i] === Task.Trade) {
+          this.activity[i] = Activity.Working;
+          this.timer[i] = 40;
+          return;
+        }
+        if (this.task[i] === Task.CraftStock) {
+          shop.input += this.carryAmt[i];
+          this.carryAmt[i] = 0;
+          this.carryItem[i] = Item.None;
+          this.task[i] = Task.None;
+          this.rest(i, 0.5);
+          return;
+        }
+        const rec = RECIPES[shop.recipe];
+        if (this.task[i] === Task.CraftCollect) {
+          const n = Math.min(Math.floor(shop.output), CARRY * 2);
+          shop.output -= n;
+          this.task[i] = Task.None;
+          if (n > 0) {
+            this.carryItem[i] = rec.output;
+            this.carryAmt[i] = n;
+            if (this.continueCarry(i)) return;
+          }
+          this.rest(i, 0.5);
+          return;
+        }
+        // Craft: the materials go into the batch now.
+        if (shop.input < rec.inAmt) {
+          this.task[i] = Task.None;
+          this.rest(i, 1);
+          return;
+        }
+        shop.input -= rec.inAmt;
+        this.activity[i] = Activity.Working;
+        this.timer[i] = (rec.seconds * this.rng.range(0.9, 1.1)) / this.skill(i, 'crafting');
+        return;
+      }
+      case Task.CraftFetch: {
+        const want = this.reserved[i];
+        c.releasePickup(t, want);
+        this.reserved[i] = 0;
+        const got = c.itemType[t] === this.carryItem[i] ? c.take(t, want) : 0;
+        const b = c.buildingById(this.taskSite[i]);
+        if (!got || !b?.shop) {
+          if (got) {
+            this.carryAmt[i] = got;
+            this.task[i] = Task.None;
+          } else this.abandon(i);
+          this.rest(i, 0.5);
+          return;
+        }
+        this.carryAmt[i] = got;
+        this.task[i] = Task.CraftStock;
+        this.request(i, this.shopStand(i, b), Goal.Work);
+        return;
+      }
       default:
         this.rest(i, 1);
     }
@@ -944,7 +1094,14 @@ export class Population {
       this.rest(i, 0.5);
       return;
     }
-    if (this.task[i] >= Task.HerdCollect) {
+    if (this.task[i] === Task.CraftWork || this.task[i] === Task.Trade) {
+      const b = c.buildingById(this.taskSite[i]);
+      if (this.task[i] === Task.CraftWork && b?.shop && b.shop.recipe >= 0) b.shop.output += RECIPES[b.shop.recipe].outAmt;
+      this.task[i] = Task.None;
+      this.rest(i, 0.5);
+      return;
+    }
+    if (this.task[i] >= Task.HerdCollect && this.task[i] <= Task.HerdSlaughter) {
       this.finishHerd(i);
       return;
     }
@@ -1068,6 +1225,13 @@ export class Population {
       this.finder.door[b.pen.gate.y * W + b.pen.gate.x] = 1;
       this.finder.cost[b.pen.trough.y * W + b.pen.trough.x] = 0;
     }
+    if (b.shop) {
+      // Walls and a door like a house; benches and the brewing fire can't be walked through.
+      for (let y = b.y; y < b.y + b.h; y++) for (let x = b.x; x < b.x + b.w; x++) this.finder.room[y * W + x] = b.id;
+      this.finder.door[b.door.y * W + b.door.x] = 1;
+      for (const st of b.shop.stations) this.finder.cost[st.y * W + st.x] = 0;
+      if (b.hearth) this.finder.cost[b.hearth.y * W + b.hearth.x] = 0;
+    }
     // Give the new beds to people who have none.
     this.assignBeds();
     this.events.onBuilt?.(s);
@@ -1098,7 +1262,7 @@ export class Population {
           if (s) s.incoming[it] = Math.max(0, (s.incoming[it] ?? 0) - n);
           if (!this.carryAmt[i]) this.carryItem[i] = Item.None;
         }
-        if (this.task[i] === Task.HerdFetch && !this.carryAmt[i]) this.carryItem[i] = Item.None;
+        if ((this.task[i] === Task.HerdFetch || this.task[i] === Task.CraftFetch) && !this.carryAmt[i]) this.carryItem[i] = Item.None;
       }
     }
     this.reserved[i] = 0;

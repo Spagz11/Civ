@@ -1,6 +1,6 @@
 import { AnimatedSprite, Container, Graphics, Sprite, type Texture } from 'pixi.js';
 import { hash2 } from '../core/rng';
-import { type Building, type Colony, type Rect, type Site, ZONE_INFO, layoutHouse, layoutPen } from '../sim/colony';
+import { type Building, type Colony, type HouseLayout, type Rect, type Site, ZONE_INFO, isShopKind, layoutHouse, layoutPen, layoutShop } from '../sim/colony';
 import { Item } from '../sim/items';
 import { ART_SCALE, cropTextures, flameTextures, houseTextures, penTextures, torchTexture, wallSegments, type WallSeg } from './buildingArt';
 import { goodsArt } from './colonyArt';
@@ -143,9 +143,14 @@ export class ColonyRenderer {
     }
   }
 
-  private makeHouse(id: number, r: Rect & { rot: Building['rot'] }, site: Site | null, b: Building | null): HouseView {
-    const lay = b ? { door: b.door, beds: b.beds, hearth: b.hearth, table: b.table } : layoutHouse(r, r.rot);
-    const tex = houseTextures(r, lay, r.rot, id * 7919);
+  private makeHouse(id: number, r: Rect & { rot: Building['rot']; kind: string }, site: Site | null, b: Building | null): HouseView {
+    const shop = isShopKind(r.kind);
+    const lay: HouseLayout = b
+      ? { door: b.door, beds: b.beds, hearth: b.hearth, table: b.table, stations: b.shop?.stations }
+      : shop
+        ? layoutShop(r.kind as Building['kind'], r, r.rot)
+        : layoutHouse(r, r.rot);
+    const tex = houseTextures(r, lay, r.rot, id * 7919, r.kind);
     const floor = new Sprite(tex.floor);
     const walls = new Sprite(tex.walls);
     floor.position.set(r.x * TILE, r.y * TILE);
@@ -261,13 +266,17 @@ export class ColonyRenderer {
         for (const w of wallSegments(s, pl.gate, s.rot, 3)) g.rect(w.x, w.y, w.w, w.h).stroke({ width: 0.8, color: BLUEPRINT, alpha: 0.95 });
         g.rect(pl.trough.x * TILE + 3, pl.trough.y * TILE + 5, TILE - 6, TILE - 10).stroke({ width: 0.6, color: BLUEPRINT, alpha: 0.7 });
       }
-      const lay = layoutHouse(s, s.rot);
-      if (s.kind === 'house') for (const w of wallSegments(s, lay.door, s.rot)) g.rect(w.x, w.y, w.w, w.h).stroke({ width: 0.8, color: BLUEPRINT, alpha: 0.95 });
+      const lay = isShopKind(s.kind) ? layoutShop(s.kind, s, s.rot) : layoutHouse(s, s.rot);
+      if (s.kind === 'house' || isShopKind(s.kind)) for (const w of wallSegments(s, lay.door, s.rot)) g.rect(w.x, w.y, w.w, w.h).stroke({ width: 0.8, color: BLUEPRINT, alpha: 0.95 });
       if (s.kind === 'house' && p.construction < 0.05) {
         for (const b of lay.beds) {
           const vert = b.facing === 0 || b.facing === 2;
           g.rect(b.x * TILE - (vert ? 5 : 7), b.y * TILE - (vert ? 7 : 5), vert ? 10 : 14, vert ? 14 : 10).stroke({ width: 0.6, color: BLUEPRINT, alpha: 0.7 });
         }
+        if (lay.hearth) g.circle((lay.hearth.x + 0.5) * TILE, (lay.hearth.y + 0.5) * TILE, 5).stroke({ width: 0.6, color: BLUEPRINT, alpha: 0.7 });
+      }
+      if (isShopKind(s.kind) && p.construction < 0.05) {
+        for (const st of lay.stations ?? []) g.rect(st.x * TILE + 2, st.y * TILE + 2, TILE - 4, TILE - 4).stroke({ width: 0.6, color: BLUEPRINT, alpha: 0.7 });
         if (lay.hearth) g.circle((lay.hearth.x + 0.5) * TILE, (lay.hearth.y + 0.5) * TILE, 5).stroke({ width: 0.6, color: BLUEPRINT, alpha: 0.7 });
       }
       // Delivered materials stacked in a corner, so you can see them arrive.

@@ -4,7 +4,12 @@ import { FOODS, ITEM_COUNT, Item, TILE_CAPACITY, isFood } from './items';
 import { DAY_SECONDS, Season } from './time';
 
 export type ZoneKind = 'logging' | 'gathering' | 'quarry' | 'farm' | 'fishing';
-export type SiteKind = 'house' | 'torch' | 'pen';
+export type SiteKind = 'house' | 'torch' | 'pen' | 'trade' | 'brewery' | 'weaver';
+/** Buildings with workers inside: workshops and the trading post. */
+export const SHOP_KINDS: readonly SiteKind[] = ['trade', 'brewery', 'weaver'];
+export const isShopKind = (k: string): boolean => (SHOP_KINDS as readonly string[]).includes(k);
+/** Buildings with walls, a door, and a plan that can be stretched and turned. */
+export const isRoomKind = (k: string): boolean => k === 'house' || k === 'pen' || isShopKind(k);
 
 /** Which wall the door is in: 0 bottom, 1 left, 2 top, 3 right. */
 export type Rotation = 0 | 1 | 2 | 3;
@@ -83,9 +88,59 @@ export interface Bed {
 /** Where things go inside a house, worked out from its size and which way it faces. */
 export interface HouseLayout {
   door: { x: number; y: number };
+  /** Workshops: work benches against the walls, and where the worker stands at each. */
+  stations?: Station[];
   beds: Bed[];
   hearth: { x: number; y: number; facing: Facing } | null;
   table: { x: number; y: number; w: number; h: number } | null;
+}
+
+/** A work bench, vat, loom or counter against a wall, and the tile in front of it. */
+export interface Station {
+  x: number;
+  y: number;
+  facing: Facing;
+  standX: number;
+  standY: number;
+}
+
+/** What a workshop makes. */
+export interface Recipe {
+  kind: SiteKind;
+  input: Item;
+  inAmt: number;
+  output: Item;
+  outAmt: number;
+  /** Worker-seconds per batch at normal skill. */
+  seconds: number;
+  verb: string;
+  job: string;
+}
+export const RECIPES: Recipe[] = [
+  { kind: 'brewery', input: Item.Grain, inAmt: 2, output: Item.Ale, outAmt: 1, seconds: 45, verb: 'Brewing ale', job: 'Brewer' },
+  { kind: 'weaver', input: Item.Wool, inAmt: 2, output: Item.Cloth, outAmt: 1, seconds: 60, verb: 'Weaving cloth', job: 'Weaver' },
+];
+export const SHOP_INPUT_CAP = 24;
+
+/** A workshop's or the trading post's crew and stock. */
+export interface Shop {
+  /** Index into RECIPES, or -1 for the trading post. */
+  recipe: number;
+  wanted: number;
+  workers: number[];
+  /** Raw materials at the benches. */
+  input: number;
+  /** Finished goods waiting to be carried to storage. */
+  output: number;
+  stations: Station[];
+}
+
+/** Standing orders for trade with caravans, per good: -1 means off. */
+export interface TradeRule {
+  /** Sell what is stored above this. */
+  sell: number;
+  /** Buy until there is this much. */
+  buy: number;
 }
 
 export interface Building extends Rect {
@@ -100,6 +155,8 @@ export interface Building extends Rect {
   heated: boolean;
   /** Animal pens: the herd's state. */
   pen: Pen | null;
+  /** Workshops and the trading post. */
+  shop: Shop | null;
 }
 
 /** A fenced pen for one kind of farm animal, worked by its herders. */
@@ -137,7 +194,49 @@ export const BUILDINGS: Record<SiteKind, BuildingSpec> = {
   house: { name: 'House', minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 2, [Item.Stone]: 0.5 }, workPerTile: 30 },
   torch: { name: 'Torch', minW: 1, minH: 1, maxW: 1, maxH: 1, costPerTile: { [Item.Wood]: 1 }, workPerTile: 8 },
   pen: { name: 'Animal pen', minW: 3, minH: 3, maxW: 12, maxH: 12, costPerTile: { [Item.Wood]: 0.5 }, workPerTile: 5 },
+  trade: { name: 'Trading post', minW: 3, minH: 3, maxW: 6, maxH: 6, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 0.5 }, workPerTile: 20 },
+  brewery: { name: 'Brewery', minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 0.75 }, workPerTile: 22 },
+  weaver: { name: "Weaver's hall", minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 1.75 }, workPerTile: 20 },
 };
+
+/** A workshop's plan: the door, benches along the walls away from it, and a kettle fire for brewing. */
+export function layoutShop(kind: SiteKind, r: Rect, rot: Rotation): HouseLayout {
+  const base = layoutHouse(r, rot);
+  const hearth = kind === 'brewery' ? base.hearth : null;
+  const want = kind === 'trade' ? 1 : Math.max(1, Math.min(4, Math.floor((r.w * r.h) / 5)));
+  const inward = (f: Facing): [number, number] => (f === 0 ? [0, 1] : f === 1 ? [-1, 0] : f === 2 ? [0, -1] : [1, 0]);
+  const taken = new Set<number>();
+  const key = (x: number, y: number): number => y * 4096 + x;
+  taken.add(key(base.door.x, base.door.y));
+  if (hearth) taken.add(key(hearth.x, hearth.y));
+  const inside = (x: number, y: number): boolean => x > r.x - 1 && y > r.y - 1 && x < r.x + r.w && y < r.y + r.h;
+  const stations: Station[] = [];
+  // Spots along the walls (not corners), farthest from the door first.
+  const edge: Array<{ x: number; y: number; facing: Facing }> = [];
+  for (let y = r.y; y < r.y + r.h; y++) {
+    for (let x = r.x; x < r.x + r.w; x++) {
+      const top = y === r.y;
+      const bottom = y === r.y + r.h - 1;
+      const left = x === r.x;
+      const right = x === r.x + r.w - 1;
+      if (!(top || bottom || left || right) || ((top || bottom) && (left || right))) continue;
+      edge.push({ x, y, facing: top ? 0 : bottom ? 2 : left ? 3 : 1 });
+    }
+  }
+  const far = (p: { x: number; y: number }): number => Math.abs(p.x - base.door.x) + Math.abs(p.y - base.door.y);
+  edge.sort((a, b) => far(b) - far(a) || a.x - b.x || a.y - b.y);
+  for (const p of edge) {
+    if (stations.length >= want) break;
+    const [dx, dy] = inward(p.facing);
+    const sx = p.x + dx;
+    const sy = p.y + dy;
+    if (far(p) <= 1 || !inside(sx, sy) || taken.has(key(p.x, p.y)) || taken.has(key(sx, sy))) continue;
+    stations.push({ x: p.x, y: p.y, facing: p.facing, standX: sx, standY: sy });
+    taken.add(key(p.x, p.y));
+    taken.add(key(sx, sy));
+  }
+  return { door: base.door, beds: [], hearth, table: null, stations };
+}
 
 /** A pen's gate sits mid-wall like a door; the trough just inside, beside the path in. */
 export function layoutPen(r: Rect, rot: Rotation): { gate: { x: number; y: number }; trough: { x: number; y: number } } {
@@ -277,6 +376,16 @@ export class Colony {
   totals = new Float64Array(ITEM_COUNT);
   season: Season = Season.Spring;
   today = 0;
+  /** The treasury. */
+  coin = 200;
+  /** Standing orders for caravans, per item. */
+  readonly trade: TradeRule[] = Array.from({ length: ITEM_COUNT }, () => ({ sell: -1, buy: -1 }));
+  /** People get a cup of ale each evening while it lasts. */
+  aleRation = true;
+  /** Ale was served last night: spirits are high and work goes faster. */
+  merry = false;
+  /** Warm cloth for everyone this winter: the cold bites less. */
+  clothed = false;
 
   constructor(readonly map: TileMap) {
     this.W = map.width;
@@ -300,6 +409,9 @@ export class Colony {
     this.cropType = new Uint8Array(N);
     this.soil = new Float32Array(N).fill(1);
     this.weeds = new Float32Array(N);
+    // Goods made for export are offered to caravans from the start.
+    this.trade[Item.Ale].sell = 20;
+    this.trade[Item.Cloth].sell = 10;
   }
 
   /** Promises space on a stockpile tile to someone bringing goods. */
@@ -329,6 +441,14 @@ export class Colony {
         if (q.kind === 'torch') continue;
         if (inside(doorFront(q, q.rot), r)) return 'Blocks a door';
         if (rot !== undefined && r.w > 1 && inside(doorFront(r, rot), q)) return 'Its door would open into a wall';
+      }
+      if (rot !== undefined && r.w > 1) {
+        // The way in must be open ground.
+        const f = doorFront(r, rot);
+        if (f.x < 0 || f.y < 0 || f.x >= this.W || f.y >= this.H) return 'Its door would open off the map';
+        const g = this.map.ground[f.y * this.W + f.x];
+        if (g === Ground.DeepWater || g === Ground.ShallowWater || g === Ground.Mountain) return 'Its door would open onto water or rock';
+        if (this.blocked[f.y * this.W + f.x]) return 'Its door would open into the camp';
       }
     }
     let land = 0;
@@ -393,6 +513,13 @@ export class Colony {
         const inside = x >= s.x && y >= s.y && x < s.x + s.w && y < s.y + s.h;
         if (inside || (isTree(f) && this.buildingAt[i] < 0)) out.push(i);
       }
+    }
+    // Whatever stands in front of the door goes too, boulders included.
+    const site = s as Site;
+    if (site.kind && site.kind !== 'torch' && site.rot !== undefined && s.w > 1) {
+      const f = doorFront(s, site.rot);
+      const i = f.y * this.W + f.x;
+      if (f.x >= 0 && f.y >= 0 && f.x < this.W && f.y < this.H && this.map.feature[i] && !out.includes(i)) out.push(i);
     }
     return out;
   }
@@ -498,6 +625,14 @@ export class Colony {
   /** Finished pens. */
   pens(): Building[] {
     return this.buildings.filter((b) => b.pen);
+  }
+  /** Finished workshops and trading posts. */
+  shops(): Building[] {
+    return this.buildings.filter((b) => b.shop);
+  }
+  /** The first finished trading post, where caravans come. */
+  tradingPost(): Building | undefined {
+    return this.buildings.find((b) => b.kind === 'trade');
   }
 
   // ---------- goods ----------
@@ -736,14 +871,19 @@ export class Colony {
   complete(s: Site): Building {
     this.sites.splice(this.sites.indexOf(s), 1);
     this.paint(this.siteAt, s, -1);
-    const lay = s.kind === 'house' ? layoutHouse(s, s.rot) : { door: { x: s.x, y: s.y }, beds: [], hearth: null, table: null };
+    const lay: HouseLayout = s.kind === 'house' ? layoutHouse(s, s.rot) : isShopKind(s.kind) ? layoutShop(s.kind, s, s.rot) : { door: { x: s.x, y: s.y }, beds: [], hearth: null, table: null };
+    let shop: Shop | null = null;
+    if (isShopKind(s.kind)) {
+      const recipe = RECIPES.findIndex((rc) => rc.kind === s.kind);
+      shop = { recipe, wanted: 1, workers: [], input: 0, output: 0, stations: lay.stations ?? [] };
+    }
     let pen: Pen | null = null;
     if (s.kind === 'pen') {
       const pl = layoutPen(s, s.rot);
       lay.door = pl.gate;
       pen = { species: s.species ?? 0, keep: 6, wanted: 1, workers: [], feed: 0, products: 0, hungryDays: 0, fed: true, gate: pl.gate, trough: pl.trough };
     }
-    const b: Building = { id: s.id, kind: s.kind, x: s.x, y: s.y, w: s.w, h: s.h, rot: s.rot, beds: lay.beds, door: lay.door, hearth: lay.hearth, table: lay.table, heated: false, pen };
+    const b: Building = { id: s.id, kind: s.kind, x: s.x, y: s.y, w: s.w, h: s.h, rot: s.rot, beds: lay.beds, door: lay.door, hearth: lay.hearth, table: lay.table, heated: false, pen, shop };
     this.buildings.push(b);
     this.paint(this.buildingAt, s, b.id);
     this.version++;
@@ -916,7 +1056,7 @@ export class Colony {
   // ---------- each new day ----------
 
   /** Daily upkeep: firewood for houses and the camp fire in cold winters, crops killed by frost. */
-  newDay(day: number): { burned: number; short: number } | null {
+  newDay(day: number, people = 0): { burned: number; short: number } | null {
     if (day === this.lastDay) return null;
     const first = this.lastDay < 0;
     this.lastDay = day;
@@ -937,6 +1077,13 @@ export class Colony {
           if (this.crop[i] !== 2 && this.soil[i] < 1) this.soil[i] = Math.min(1, this.soil[i] + 0.012);
         }
       }
+    }
+    // An evening cup of ale for one in six; warm cloth in cold winters for one in twenty.
+    if (people > 0) {
+      const ale = this.aleRation ? Math.ceil(people / 6) : 0;
+      this.merry = ale > 0 && this.consume(Item.Ale, ale) >= ale;
+      const cloth = this.cold ? Math.ceil(people / 20) : 0;
+      this.clothed = cloth > 0 && this.consume(Item.Cloth, cloth) >= cloth;
     }
     if (!this.cold) {
       for (const b of this.buildings) b.heated = false;

@@ -24,7 +24,7 @@ export const RACES: Record<RaceId, Race> = {
 export const RACE_LIST: Race[] = Object.values(RACES);
 
 /** Kinds of work a race can be better or worse at. */
-export type Skill = 'farming' | 'logging' | 'gathering' | 'mining' | 'fishing' | 'building' | 'hauling' | 'herding';
+export type Skill = 'farming' | 'logging' | 'gathering' | 'mining' | 'fishing' | 'building' | 'hauling' | 'herding' | 'crafting' | 'trading';
 
 /** How fast each race works at each skill (1 is normal), how much it eats, how fast it breeds, how long it lives. */
 export interface RaceTraits {
@@ -36,13 +36,13 @@ export interface RaceTraits {
 }
 
 export const TRAITS: Record<RaceId, RaceTraits> = {
-  human: { skill: { herding: 1.1 }, appetite: 1, fertility: 1, lifespan: 70 },
-  elf: { skill: { farming: 1.3, gathering: 1.2, mining: 0.75 }, appetite: 0.9, fertility: 0.35, lifespan: 220 },
-  dwarf: { skill: { mining: 1.4, building: 1.15, farming: 0.75 }, appetite: 1.1, fertility: 0.8, lifespan: 140 },
-  orc: { skill: { building: 1.3, hauling: 1.25, logging: 1.2, farming: 0.9 }, appetite: 1.25, fertility: 1.3, lifespan: 55 },
-  goblin: { skill: { building: 0.85, gathering: 1.1 }, appetite: 0.65, fertility: 2.4, lifespan: 42 },
-  ratkin: { skill: { mining: 1.25, hauling: 1.1, herding: 0.85 }, appetite: 0.9, fertility: 1.8, lifespan: 38 },
-  felari: { skill: { fishing: 1.4, gathering: 1.2, herding: 1.15, building: 0.8, hauling: 0.85, logging: 0.85 }, appetite: 0.95, fertility: 0.9, lifespan: 65 },
+  human: { skill: { herding: 1.1, trading: 1.3 }, appetite: 1, fertility: 1, lifespan: 70 },
+  elf: { skill: { farming: 1.3, gathering: 1.2, mining: 0.75, crafting: 1.3 }, appetite: 0.9, fertility: 0.35, lifespan: 220 },
+  dwarf: { skill: { mining: 1.4, building: 1.15, farming: 0.75, crafting: 1.25 }, appetite: 1.1, fertility: 0.8, lifespan: 140 },
+  orc: { skill: { building: 1.3, hauling: 1.25, logging: 1.2, farming: 0.9, crafting: 0.8, trading: 0.85 }, appetite: 1.25, fertility: 1.3, lifespan: 55 },
+  goblin: { skill: { building: 0.85, gathering: 1.1, trading: 1.15, crafting: 0.85 }, appetite: 0.65, fertility: 2.4, lifespan: 42 },
+  ratkin: { skill: { mining: 1.25, hauling: 1.1, herding: 0.85, trading: 0.8 }, appetite: 0.9, fertility: 1.8, lifespan: 38 },
+  felari: { skill: { fishing: 1.4, gathering: 1.2, herding: 1.15, building: 0.8, hauling: 0.85, logging: 0.85, crafting: 1.15 }, appetite: 0.95, fertility: 0.9, lifespan: 65 },
 };
 
 export const skillOf = (race: RaceId, s: Skill): number => TRAITS[race].skill[s] ?? 1;

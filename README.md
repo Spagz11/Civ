@@ -9,7 +9,7 @@ dwarves, orcs, goblins, ratkin and the cat-folk Felari.
 
 ## Status
 
-Milestones 1 to 5 of the landscape layer are done:
+Milestones 1 to 6 are done:
 
 - Start menu: starting race, land type, bandit raids on or off, difficulty, world seed
 - A 256 × 256 tile map generated from the land type: hills and mountains, lakes, meandering rivers,
@@ -35,8 +35,12 @@ Milestones 1 to 5 of the landscape layer are done:
     herds stop breeding and then starve. Herders collect milk, eggs and wool, and slaughter grown
     animals above the number you set to keep, never leaving fewer than a breeding pair
   - **Fishing** from a shore, except under winter ice
-  - **Build:** houses (3×3 to 7×7) and torches. Turn a house with ⟳ while placing it, and until building
-    starts tap it to drag its corners or turn it again
+  - **Build:** houses (3×3 to 7×7), pens, a trading post, workshops and torches. Turn a building with ⟳
+    while placing it, and until building starts tap it to drag its corners or turn it again
+  - **Workshops:** a **brewery** turns grain into ale in wooden vats over a kettle fire, a **weaver's hall**
+    turns wool into cloth on looms. Workers fetch the raw goods, work at their own bench and carry the
+    finished goods to storage. Grain for brewing never takes the last three days of food. An evening cup
+    of ale lifts spirits (+10% work); warm cloth halves the bite of a cold winter
   - The **People & jobs** panel sets how many people work each place; everyone else labors and hauls
   - Each race works faster or slower at some jobs (elves farm well, dwarves mine, orcs build and haul,
     Felari fish and herd, goblins and ratkin eat less and breed fast)
@@ -44,6 +48,14 @@ Milestones 1 to 5 of the landscape layer are done:
   play instead of working and grow up in about 40 days. People age and in time die of old age.
   Newcomers arrive in groups when there are free beds and full stores: half of the founding race,
   the rest from any of the seven. You can turn them away in the People panel
+- **The region and trade:** the World button opens a painted map of the lands around the settlement,
+  with eight towns of the seven peoples, each with its size, distance, attitude toward you, and its own
+  needs: dwarves pay well for grain and cloth and sell stone and ale, elves want cloth and sell fruit,
+  orcs want ale. Build a **trading post** and give it a trader, and each town sends caravans of
+  merchants and pack mules that walk in from its side of the map. Under **Trade** set, per good, what
+  to sell above and what to buy below; each caravan trades at its own town's prices, which move as goods
+  change hands. Bought goods are left at the post's door for haulers. Trade earns **coin** and goodwill:
+  friendlier towns send caravans more often and pay a little more. Human traders bargain best
 - **Winter** in cold lands: each house burns firewood every day, the camp fire too; people who sleep
   cold lose warmth and then health
 - People eat from the stockpiles, sleep in a house bed if they have one (otherwise on a bedroll
@@ -51,10 +63,14 @@ Milestones 1 to 5 of the landscape layer are done:
 - Dark, compact interface: stat chips, speed controls, a minimap you can tap to jump, a goods list,
   and an icon toolbar. While placing, one finger drags out the area and two fingers pan and zoom.
 
+![The region map with the towns of the seven peoples](docs/screenshots/m6-region.png)
+![A caravan with pack mules at the trading post](docs/screenshots/m6-caravan.png)
+![A brewery: vats and the kettle fire](docs/screenshots/m6-brewery.png)
+![Standing trade orders](docs/screenshots/m6-trade.png)
 ![Houses, pens of sheep and cows, and the camp](docs/screenshots/m5-pens.png)
 ![Wheat, vegetables and clover](docs/screenshots/m5-crops.png)
 
-Next: milestone 6, trade and the region map.
+Next: milestone 7, threats (blight, disease, animal attacks, bandit raids).
 
 ## Develop
 
@@ -71,9 +87,9 @@ Testing aids: add `?day=47.5` to the URL to start on a given day (47 is winter, 
 
 | Path | What it holds |
 | --- | --- |
-| `src/world/` | Map generation, biomes, terrain and feature types, races |
+| `src/world/` | Map generation, biomes, terrain and feature types, races, the region map and its towns |
 | `src/core/` | Random numbers, noise, and the color grade every texture passes through |
 | `src/render/` | Pixel-art generators (terrain, plants, people, animals), chunked terrain renderer, building art, people renderer, colony renderer (zones, fields, goods, blueprints, houses), light map, moving shadows, camera |
-| `src/sim/` | Game clock, people and their work, the colony (zones, crops, stockpiles, goods, construction), animals and pens, births and immigration, pathfinding, names |
-| `src/ui/` | Start menu, in-game HUD, minimap, styles |
+| `src/sim/` | Game clock, people and their work, the colony (zones, crops, stockpiles, goods, construction), animals and pens, workshops, caravans and trade, births and immigration, pathfinding, names |
+| `src/ui/` | Start menu, in-game HUD, minimap, the World panel (region map and trade orders), styles |
 | `src/game.ts` | One running settlement: ties map, clock, camera and interface together |

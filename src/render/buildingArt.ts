@@ -343,6 +343,154 @@ function storageCorner(p: Pix, x: number, y: number, seed: number): void {
   if (r < 0.45) chest(p, x + 13, y + 13, seed);
 }
 
+// ---------------------------------------------------------------- workshops
+
+/** Rough stone flags with dark mortar, for the brewery's wet floor. */
+function flagstoneFloor(p: Pix, w: number, h: number, seed: number): void {
+  const ROW = 9;
+  for (let y = 0; y < h; y++) {
+    const row = Math.floor(y / ROW);
+    const inRow = y % ROW;
+    let x = -Math.floor(hash2(row, 3, seed) * 12);
+    while (x < w) {
+      const len = 9 + Math.floor(hash2(row, x, seed + 1) * 9);
+      const tone = 0.82 + hash2(row, x, seed + 2) * 0.28;
+      const base = hash2(row, x, seed + 3) < 0.3 ? 0x7a7266 : 0x6c665e;
+      for (let u = Math.max(0, x); u < Math.min(w, x + len); u++) {
+        let c = mul(base, tone);
+        if (inRow === ROW - 1 || u === x) c = 0x3a3430; // mortar
+        else if (inRow === 0 || u === x + 1) c = mul(c, 1.1);
+        else if (hash2(u >> 1, y >> 1, seed + 4) < 0.07) c = mul(c, 0.88);
+        p.set(u, y, c);
+      }
+      x += len;
+    }
+  }
+}
+
+type Put = (u: number, v: number, c: number) => void;
+function putOval(put: Put, cu: number, cv: number, ru: number, rv: number, color: (dx: number, dy: number, r: number) => number): void {
+  for (let v = Math.floor(cv - rv) - 1; v <= Math.ceil(cv + rv) + 1; v++) {
+    for (let u = Math.floor(cu - ru) - 1; u <= Math.ceil(cu + ru) + 1; u++) {
+      const dx = (u + 0.5 - cu) / ru;
+      const dy = (v + 0.5 - cv) / rv;
+      const r = Math.hypot(dx, dy);
+      if (r <= 1) put(u, v, color(dx, dy, r));
+    }
+  }
+}
+
+/** A brewing vat: wooden staves, iron hoops, dark ale with foam. */
+function vat(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
+  const put = placer(p, tileX, tileY, facing, 26);
+  putOval(put, 13, 11.5, 12, 11.5, (dx, dy, r) => {
+    if (r > 0.92) return OUTLINE;
+    if (r > 0.8) {
+      const a = Math.atan2(dy, dx);
+      const stave = Math.floor(((a + Math.PI) / (Math.PI * 2)) * 18);
+      const lit = dx + dy < 0 ? 1.15 : 0.85;
+      return mul(stave % 2 ? 0x7a5634 : 0x6a4a2c, lit);
+    }
+    if (r > 0.72) return 0x4a4642; // hoop
+    if (r > 0.66) return 0x2a1c12;
+    const h = hash2(Math.floor(dx * 12), Math.floor(dy * 12), seed);
+    if (h < 0.12 && r < 0.55) return 0xd8c8a0; // foam
+    return dx + dy < -0.5 ? 0x8a5a1e : 0x5a3410;
+  });
+  // A paddle resting across the rim.
+  for (let k = 0; k < 14; k++) put(6 + k, 5 + Math.floor(k / 3), k > 10 ? 0x8a6a44 : 0x6e5030);
+}
+
+/** A loom against the wall: beams, warp threads, the cloth growing on it, and a stool. */
+function loom(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
+  const W = 28;
+  const put = placer(p, tileX, tileY, facing, W);
+  const cloth = [0x8a3a2e, 0x3e5a7a, 0x6a7a3a, 0x7a5a2a][Math.floor(hash2(tileX, tileY, seed) * 4)];
+  for (let v = 0; v < 17; v++) {
+    for (let u = 0; u < W; u++) {
+      let c = -1;
+      const post = u <= 2 || u >= W - 3;
+      if (post) c = u === 0 || u === W - 1 ? OUTLINE : 0x5a3e26;
+      else if (v <= 2 || (v >= 13 && v <= 15)) c = v === 0 || v === 15 ? OUTLINE : v === 1 || v === 13 ? 0x8a6440 : 0x6a4a2c; // beams
+      else if (v >= 8 && v <= 12) {
+        // Woven cloth with a stripe.
+        c = (v === 10 ? mul(cloth, 1.35) : cloth);
+        if ((u + v) % 2 === 0) c = mul(c, 0.9);
+      } else if (u % 2 === 0) c = 0xc8bca0; // warp threads
+      if (v === 16) c = post ? OUTLINE : -1;
+      if (c >= 0) put(u, v, c);
+    }
+  }
+  // The weaver's stool.
+  putOval(put, W / 2, 20.5, 3.6, 3, (dx, dy, r) => (r > 0.75 ? OUTLINE : dx + dy < -0.3 ? 0x8a6440 : 0x664628));
+}
+
+/** The trading counter: planks, a pair of scales, a stack of coin and an open ledger. */
+function counter(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
+  const W = 30;
+  const D = 13;
+  const put = placer(p, tileX, tileY, facing, W);
+  for (let v = 0; v < D; v++) {
+    for (let u = 0; u < W; u++) {
+      let c: number;
+      if (u === 0 || u === W - 1 || v === D - 1) c = OUTLINE;
+      else {
+        c = v === D - 2 ? 0x4e3420 : v % 4 === 3 ? 0x5e4028 : 0x7a5634;
+        if (hash2(u >> 2, v, seed) < 0.15) c = mul(c, 0.9);
+      }
+      put(u, v, c);
+    }
+  }
+  // Scales: a post and two pans.
+  for (let u = 6; u <= 14; u++) put(u, 3, 0x4a4642);
+  put(10, 4, 0x4a4642);
+  put(10, 5, 0x4a4642);
+  putOval(put, 6.5, 5, 2.2, 1.6, () => 0xb89a50);
+  putOval(put, 14.5, 5, 2.2, 1.6, () => 0xb89a50);
+  // Coin.
+  for (const [cu, cv] of [[19, 4], [21, 5], [20, 7], [22, 3]]) {
+    put(cu, cv, 0xe0c050);
+    put(cu + 1, cv, 0xa88a2a);
+  }
+  // Ledger.
+  for (let v = 3; v <= 8; v++) for (let u = 24; u <= 28; u++) put(u, v, u === 26 ? 0x8a7a60 : 0xd8ccae);
+}
+
+/** A copper brewing kettle over the hearth's fire. */
+function kettle(p: Pix, tileX: number, tileY: number, facing: Facing): void {
+  const put = placer(p, tileX, tileY, facing, 26);
+  putOval(put, 13, 6, 6.5, 5.5, (dx, dy, r) => (r > 0.85 ? 0x3a2216 : r > 0.65 ? (dx + dy < 0 ? 0xd89058 : 0x9a5a30) : dx + dy < -0.4 ? 0x6a3a1a : 0x4a2810));
+}
+
+/** Wool waiting to be spun, and finished bolts of cloth. */
+function woolPile(p: Pix, x: number, y: number, seed: number): void {
+  p.oval(x + 7, y + 8, 6, 5, OUTLINE);
+  p.oval(x + 7, y + 8, 5, 4, (dx, dy) => (hash2(Math.floor(dx * 6), Math.floor(dy * 6), seed) < 0.3 ? 0xb8b0a0 : 0xe0d8c8));
+  for (let k = 0; k < 3; k++) {
+    const c = [0x8a3a2e, 0x3e5a7a, 0x7a6a3a][(k + Math.floor(hash2(x, y, seed) * 3)) % 3];
+    for (let u = 0; u < 11; u++) {
+      p.set(x + 3 + u, y + 15 + k * 3, u === 0 || u === 10 ? OUTLINE : mul(c, u === 1 ? 1.2 : 1));
+      p.set(x + 3 + u, y + 16 + k * 3, u === 0 || u === 10 ? OUTLINE : mul(c, 0.75));
+    }
+  }
+}
+
+/** Crates, sacks and a barrel: trade goods by the walls. */
+function crates(p: Pix, x: number, y: number, seed: number): void {
+  const crate = (cx: number, cy: number): void => {
+    for (let yy = 0; yy < 9; yy++) {
+      for (let xx = 0; xx < 9; xx++) {
+        let c = xx === 0 || yy === 0 || xx === 8 || yy === 8 ? OUTLINE : (xx + yy) % 7 === 0 || xx === yy ? 0x5a4026 : 0x8a6a40;
+        if (yy === 1) c = mul(c, 1.12);
+        p.set(cx + xx, cy + yy, c);
+      }
+    }
+  };
+  crate(x + 1, y + 1);
+  if (hash2(x, y, seed) < 0.7) crate(x + 11, y + 2);
+  storageCorner(p, x + 1, y + 10, seed + 3);
+}
+
 // ---------------------------------------------------------------- walls
 
 export interface WallSeg extends Rect {}
@@ -461,11 +609,12 @@ function drawWalls(p: Pix, r: Rect, lay: HouseLayout, rot: Rotation, seed: numbe
 }
 
 /** Floor with furniture, and walls on their own layer (above shadows), for one house. */
-export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: number): { floor: Texture; walls: Texture } {
+export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: number, kind = 'house'): { floor: Texture; walls: Texture } {
   const W = r.w * T;
   const H = r.h * T;
   const floor = new Pix(W, H);
-  plankFloor(floor, W, H, rot === 1 || rot === 3, seed);
+  if (kind === 'brewery') flagstoneFloor(floor, W, H, seed);
+  else plankFloor(floor, W, H, rot === 1 || rot === 3, seed);
   // The walls throw a soft shadow onto the floor along their inner side.
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
@@ -482,8 +631,23 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
   if (lay.hearth) {
     const [hx, hy] = local(lay.hearth.x, lay.hearth.y);
     hearth(floor, hx, hy, lay.hearth.facing, seed);
+    if (kind === 'brewery') kettle(floor, hx, hy, lay.hearth.facing);
   }
   const used = new Set<string>();
+  for (const st of lay.stations ?? []) {
+    const [sx, sy] = local(st.x, st.y);
+    used.add(`${sx},${sy}`);
+    if (kind === 'brewery') vat(floor, sx, sy, st.facing, seed + sx * 3 + sy);
+    else if (kind === 'weaver') loom(floor, sx, sy, st.facing, seed + sx * 3 + sy);
+    else counter(floor, sx, sy, st.facing, seed);
+  }
+  if (kind === 'trade' && r.w * r.h >= 12) {
+    // A worn rug where customers stand.
+    const d = local(lay.door.x, lay.door.y);
+    const cx = Math.max(1, Math.min(r.w - 2, d[0]));
+    const cy = Math.max(1, Math.min(r.h - 2, d[1]));
+    rug(floor, cx * T - 6, cy * T - 2, T + 12, T - 6, seed + 1);
+  }
   lay.beds.forEach((b, k) => {
     const [bx, by] = local(Math.floor(b.x), Math.floor(b.y));
     used.add(`${bx},${by}`);
@@ -499,7 +663,11 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
     [r.w - 1, r.h - 1],
   ]) {
     if (used.has(`${cx},${cy}`) || Math.abs(cx - dl[0]) + Math.abs(cy - dl[1]) <= 1) continue;
-    storageCorner(floor, cx * T + WT + 1 + (cx ? 4 : 0), cy * T + WT + 1 + (cy ? 4 : 0), seed + cx * 7 + cy);
+    const ox = cx * T + WT + 1 + (cx ? 4 : 0);
+    const oy = cy * T + WT + 1 + (cy ? 4 : 0);
+    if (kind === 'weaver') woolPile(floor, ox, oy, seed + cx * 7 + cy);
+    else if (kind === 'trade') crates(floor, ox - (cx ? 3 : 0), oy - (cy ? 6 : 0), seed + cx * 7 + cy);
+    else storageCorner(floor, ox, oy, seed + cx * 7 + cy);
   }
   const walls = new Pix(W, H);
   drawWalls(walls, r, lay, rot, seed);

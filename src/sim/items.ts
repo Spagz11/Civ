@@ -14,8 +14,10 @@ export enum Item {
   Eggs = 11,
   Fodder = 12,
   Wool = 13,
+  Ale = 14,
+  Cloth = 15,
 }
-export const ITEM_COUNT = 14;
+export const ITEM_COUNT = 16;
 
 export const ITEM_NAMES: Record<number, string> = {
   [Item.None]: '',
@@ -32,7 +34,34 @@ export const ITEM_NAMES: Record<number, string> = {
   [Item.Eggs]: 'Eggs',
   [Item.Fodder]: 'Fodder',
   [Item.Wool]: 'Wool',
+  [Item.Ale]: 'Ale',
+  [Item.Cloth]: 'Cloth',
 };
+
+/** What a unit is worth in coin, before a town's own needs push the price up or down. */
+export const ITEM_VALUE: Record<number, number> = {
+  [Item.Wood]: 2,
+  [Item.Stone]: 2.5,
+  [Item.Rations]: 3,
+  [Item.Berries]: 1.5,
+  [Item.Fruit]: 2,
+  [Item.Grain]: 1.6,
+  [Item.Fish]: 2,
+  [Item.Vegetables]: 1.6,
+  [Item.Meat]: 4,
+  [Item.Milk]: 2,
+  [Item.Eggs]: 2,
+  [Item.Fodder]: 0.8,
+  [Item.Wool]: 4,
+  [Item.Ale]: 7,
+  [Item.Cloth]: 12,
+};
+
+/** Goods that can be traded, in the order the trade panel lists them. */
+export const TRADE_GOODS: readonly Item[] = [
+  Item.Wood, Item.Stone, Item.Grain, Item.Vegetables, Item.Rations, Item.Meat, Item.Fish, Item.Milk, Item.Eggs,
+  Item.Berries, Item.Fruit, Item.Fodder, Item.Wool, Item.Ale, Item.Cloth,
+];
 
 /** What people eat, in the order they reach for it: things that spoil first. */
 export const FOODS: readonly Item[] = [Item.Milk, Item.Eggs, Item.Fish, Item.Meat, Item.Berries, Item.Fruit, Item.Vegetables, Item.Rations, Item.Grain];

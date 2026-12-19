@@ -2,7 +2,7 @@ import { SEASON_NAMES, SPEEDS, Season, formatTimeOfDay, type CalendarDate } from
 import { h, toast } from './dom';
 import { Minimap } from './minimap';
 
-export type Tool = 'house' | 'pen' | 'torch' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
+export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'torch' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
 
 export interface Stocks {
   population: number;
@@ -101,21 +101,34 @@ const ICONS: Record<string, (cls?: string) => SVGSVGElement> = {
   fodder: (c) => icon(['abaaba', 'aacaab', 'baaaca', 'acabaa', 'dddddd', '......'], { a: '#c8b060', b: '#a89040', c: '#e0cc80', d: '#6a5a2a' }, c),
   wool: (c) => icon(['.aba..', 'abaab.', 'aabaa.', '.ccc..', '......', '......'], { a: '#e8e0d0', b: '#c8c0b0', c: '#9a9080' }, c),
   pen: (c) => icon(['..........', 'a.a.a.a.a.', 'bbbbbbbbb.', 'a.......a.', 'a..cc...a.', 'a.cccc..a.', 'a..dd...a.', 'bbbbbbbbb.', 'a.a.a.a.a.', '..........'], { a: '#6a4e34', b: '#9a7a54', c: '#c8a080', d: '#3a2a1a' }, c),
+  ale: (c) => icon(['.aaa..', 'bcccb.', 'adcda.', 'bcccb.', 'adcda.', '.bbb..'], { a: '#5a3a20', b: '#3e2814', c: '#9a6a3c', d: '#7a7068' }, c),
+  cloth: (c) => icon(['......', '.aaaab', 'acaacb', 'aaaabb', 'dddddd', '......'], { a: '#9a4a3a', b: '#6a2e24', c: '#c8a060', d: '#3e2a1e' }, c),
+  trade: (c) => icon(['....a.....', '.aaaaaaa..', '.a..a..a..', 'bbb.a.bbb.', '.b..a..b..', '....a.....', '...ccc....', '..ccccc...', 'dddddddddd', '..........'], { a: '#a8a39a', b: '#e0c050', c: '#7a5532', d: '#4a2e1a' }, c),
+  brewery: (c) => icon(['..........', '..aaaaaa..', '.abbbbbba.', '.accccdca.', '.abbbbbba.', '.accccdca.', '.abbbbbba.', '..aaaaaa..', 'eeeeeeeeee', '..........'], { a: '#3e2814', b: '#8a5a32', c: '#6a4426', d: '#a8a39a', e: '#4a2e1a' }, c),
+  weaver: (c) => icon(['aaaaaaaaaa', 'a.b.b.b.ba', 'a.b.b.b.ba', 'acccccccca', 'adddddddda', 'acccccccca', 'aaaaaaaaaa', 'e........e', 'e........e', '..........'], { a: '#5a3e26', b: '#d8ccae', c: '#9a4a3a', d: '#c8a060', e: '#3a2a1a' }, c),
+  world: (c) => icon(['...aaaa...', '..abbcca..', '.abbbccba.', 'abbccbbbba', 'abccbbccba', 'abbbbbccba', 'abccbbbbba', '.abbbccba.', '..abbbba..', '...aaaa...'], { a: '#3a2a1a', b: '#4a7a8a', c: '#8a9a52' }, c),
   remove: (c) => icon(['aa......aa', 'aaa....aaa', '.aaa..aaa.', '..aaaaaa..', '...aaaa...', '...aaaa...', '..aaaaaa..', '.aaa..aaa.', 'aaa....aaa', 'aa......aa'], { a: '#d8604a' }, c),
 };
 
-type Entry = { tool: Tool | 'jobs' | 'build' | 'zones'; label: string };
+/** A pixel icon by name, for other panels. */
+export const goodIcon = (key: string, cls?: string): SVGSVGElement => (ICONS[key] ?? ICONS.food)(cls);
+
+type Entry = { tool: Tool | 'jobs' | 'build' | 'zones' | 'world'; label: string };
 const TOOL_LIST: Entry[] = [
   { tool: 'build', label: 'Build' },
   { tool: 'zones', label: 'Zones' },
   { tool: 'stockpile', label: 'Stockpile' },
   { tool: 'jobs', label: 'Jobs' },
+  { tool: 'world', label: 'World' },
   { tool: 'remove', label: 'Remove' },
 ];
 const SUBMENUS: Record<'build' | 'zones', Array<{ tool: Tool; label: string }>> = {
   build: [
     { tool: 'house', label: 'House' },
     { tool: 'pen', label: 'Pen' },
+    { tool: 'trade', label: 'Trading' },
+    { tool: 'brewery', label: 'Brewery' },
+    { tool: 'weaver', label: 'Weaver' },
     { tool: 'torch', label: 'Torch' },
   ],
   zones: [
@@ -132,6 +145,7 @@ export interface HudCallbacks {
   onNewGame: () => void;
   onTool: (tool: Tool | null) => void;
   onJobs: (open: boolean) => void;
+  onWorld: () => void;
   onJump: (tileX: number, tileY: number) => void;
 }
 
@@ -184,7 +198,7 @@ export class Hud {
       stat('food', 'food', 'Food in storage. Each person eats about one a day.'),
       stat('wood', 'wood', 'Wood in storage, for building.'),
       stat('stone', 'stone', 'Stone in storage, for building.'),
-      stat('coin', 'coin', 'Coin for trade with other kingdoms (milestone 6).'),
+      stat('coin', 'coin', 'Coin in the treasury. Earn it by selling goods to caravans at a trading post.'),
     );
 
     // ---- top-center: speed ----
@@ -226,6 +240,11 @@ export class Hud {
     this.openSub(null);
     if (t === 'jobs') {
       this.cb.onJobs(!this.jobsSheet);
+      return;
+    }
+    if (t === 'world') {
+      this.cb.onTool(null);
+      this.cb.onWorld();
       return;
     }
     const next = this.activeTool === t ? null : t;
