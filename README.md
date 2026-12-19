@@ -30,6 +30,8 @@ Milestones 1 to 3 of the landscape layer are done:
   and an icon toolbar. While placing, one finger drags out the area and two fingers pan and zoom.
 - Touch camera, calendar (10-minute days, 5-day months, 3-month seasons), speeds up to 10x, day and night
 
+![A finished house, a logging camp and the stockpile](docs/screenshots/m3-site.png)
+
 Next: milestone 4, farming, food and seasons.
 
 ## Develop
