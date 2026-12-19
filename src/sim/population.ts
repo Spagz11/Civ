@@ -36,6 +36,7 @@ export enum Task {
   Deliver = 5, // bring them to the site
   Build = 6, // put in construction work
   Pickup = 7, // pick up goods lying loose
+  Farm = 8, // till, sow, harvest or clear a farm tile
 }
 
 const TASK_TEXT: Record<number, string> = {
@@ -46,7 +47,9 @@ const TASK_TEXT: Record<number, string> = {
   [Task.Deliver]: 'Delivering materials',
   [Task.Build]: 'Building',
   [Task.Pickup]: 'Picking up goods',
+  [Task.Farm]: 'Farming',
 };
+const FARM_TEXT: Record<string, string> = { clear: 'Clearing a field', till: 'Tilling the soil', plant: 'Sowing grain', harvest: 'Harvesting grain' };
 
 // Needs, per game second. One meal a day; about 9 hours of sleep restores a day's energy.
 const HUNGER_RATE = 0.62 / DAY_SECONDS;
@@ -59,6 +62,9 @@ const ENERGY_GAIN = 1 / (0.34 * DAY_SECONDS);
 const WALK_SPEED = 1.5; // tiles per game second on open ground
 const BUILD_STINT = 10; // seconds of construction per visit
 const CARRY_SLOWDOWN = 0.85;
+const WARM_GAIN = 1 / (0.3 * DAY_SECONDS);
+const COLD_LOSS = 1 / (0.9 * DAY_SECONDS);
+const FREEZE_RATE = 1 / (3 * DAY_SECONDS);
 
 export interface PopulationEvents {
   onDeath?: (id: number, cause: string) => void;
@@ -88,6 +94,8 @@ export class Population {
   readonly hunger: Float32Array;
   readonly energy: Float32Array;
   readonly health: Float32Array;
+  /** 1 warm, 0 freezing; only drops in cold winters. */
+  readonly warmth: Float32Array;
   readonly age: Float32Array; // game years
   readonly female: Uint8Array;
   readonly seed: Uint32Array;
@@ -97,6 +105,8 @@ export class Population {
   readonly bedX: Float32Array;
   readonly bedY: Float32Array;
   readonly house: Int16Array; // building id of their bed, or -1
+  /** Which way their bed's head points (0 up, 1 right, 2 down, 3 left), 255 for a bedroll. */
+  readonly bedFacing: Uint8Array;
   readonly roam: Float32Array;
   readonly timer: Float32Array;
   readonly laneX: Float32Array;
@@ -134,6 +144,7 @@ export class Population {
     this.hunger = f32();
     this.energy = f32();
     this.health = f32();
+    this.warmth = f32();
     this.age = f32();
     this.homeX = f32();
     this.homeY = f32();
@@ -152,6 +163,7 @@ export class Population {
     this.alive = new Uint8Array(capacity);
     this.seed = new Uint32Array(capacity);
     this.house = new Int16Array(capacity).fill(-1);
+    this.bedFacing = new Uint8Array(capacity).fill(255);
     this.job = new Int16Array(capacity).fill(-1);
     this.task = new Uint8Array(capacity);
     this.taskTile = new Int32Array(capacity).fill(-1);
@@ -180,6 +192,7 @@ export class Population {
     this.hunger[id] = r.range(0.1, 0.45);
     this.energy[id] = r.range(0.7, 1);
     this.health[id] = 1;
+    this.warmth[id] = 1;
     this.age[id] = opts.age ?? r.range(2.5, 9);
     this.female[id] = r.chance(0.5) ? 1 : 0;
     this.alive[id] = 1;
@@ -209,6 +222,10 @@ export class Population {
     if (this.task[id] !== Task.None) {
       const z = this.job[id] >= 0 ? this.colony.zoneById(this.job[id]) : undefined;
       if (this.task[id] === Task.Harvest && z) return ZONE_INFO[z.kind].verb;
+      if (this.task[id] === Task.Farm) {
+        const t = this.taskTile[id] >= 0 ? this.colony.farmTask(this.taskTile[id]) : null;
+        return t ? FARM_TEXT[t.kind] : 'Farming';
+      }
       const carry = this.carryAmt[id] ? ` (${this.carryAmt[id]} ${ITEM_NAMES[this.carryItem[id]].toLowerCase()})` : '';
       return TASK_TEXT[this.task[id]] + carry;
     }
@@ -242,6 +259,10 @@ export class Population {
 
   update(dt: number, timeOfDay: number, pathBudgetMs = 3): void {
     const night = timeOfDay < SUNRISE + 0.01 || timeOfDay > SUNSET + 0.03;
+    const c = this.colony;
+    const heated = new Set<number>();
+    if (c.cold) for (const b of c.buildings) if (b.heated) heated.add(b.id);
+    const chill = COLD_LOSS * (0.4 + this.map.biome.winter);
     this.assignTimer -= dt;
     if (this.assignTimer <= 0) {
       this.assignTimer = 2;
@@ -253,13 +274,24 @@ export class Population {
       this.hunger[i] = Math.min(1, this.hunger[i] + HUNGER_RATE * dt);
       if (act === Activity.Sleeping) this.energy[i] = Math.min(1, this.energy[i] + ENERGY_GAIN * dt);
       else this.energy[i] = Math.max(0, this.energy[i] - ENERGY_DRAIN * dt);
+      if (c.cold) {
+        const sheltered = act === Activity.Sleeping && (this.house[i] >= 0 ? heated.has(this.house[i]) : c.campHeated);
+        this.warmth[i] = sheltered ? Math.min(1, this.warmth[i] + WARM_GAIN * dt) : Math.max(0, this.warmth[i] - chill * dt);
+        if (this.warmth[i] <= 0) {
+          this.health[i] -= FREEZE_RATE * dt;
+          if (this.health[i] <= 0) {
+            this.kill(i, 'frozen to death');
+            continue;
+          }
+        }
+      } else if (this.warmth[i] < 1) this.warmth[i] = Math.min(1, this.warmth[i] + WARM_GAIN * dt);
       if (this.hunger[i] >= 1) {
         this.health[i] -= STARVE_RATE * dt;
         if (this.health[i] <= 0) {
           this.kill(i, 'starved');
           continue;
         }
-      } else if (this.health[i] < 1) {
+      } else if (this.health[i] < 1 && this.warmth[i] > 0) {
         this.health[i] = Math.min(1, this.health[i] + STARVE_RATE * 0.5 * dt);
       }
 
@@ -363,6 +395,8 @@ export class Population {
         this.goal[i] = Goal.None;
         this.x[i] = this.bedX[i];
         this.y[i] = this.bedY[i];
+        // Lie along the bed, head on the pillow.
+        if (this.bedFacing[i] !== 255) this.dir[i] = [6, 0, 2, 4][this.bedFacing[i]];
         return;
       }
       this.request(i, bed, Goal.Bed);
@@ -412,33 +446,30 @@ export class Population {
 
   private planHarvest(i: number, z: Zone): boolean {
     const c = this.colony;
-    const t = c.findHarvest(z, this.x[i], this.y[i]);
+    const farm = z.kind === 'farm';
+    const t = farm ? c.findFarmWork(z, this.x[i], this.y[i]) : c.findHarvest(z, this.x[i], this.y[i]);
     if (t < 0) return false;
     c.claimedBy[t] = i;
     this.taskTile[i] = t;
-    this.task[i] = Task.Harvest;
+    this.task[i] = farm ? Task.Farm : Task.Harvest;
     this.request(i, this.approach(t), Goal.Work);
     return true;
   }
 
   private planLabor(i: number): boolean {
     const c = this.colony;
-    const W = this.map.width;
     // Construction, oldest site first.
     for (const s of c.sites) {
       const stage = c.siteStage(s);
       if (stage === 'clearing') {
-        for (let y = s.y; y < s.y + s.h; y++) {
-          for (let x = s.x; x < s.x + s.w; x++) {
-            const t = y * W + x;
-            if (!this.map.feature[t] || c.claimedBy[t] >= 0) continue;
-            c.claimedBy[t] = i;
-            this.taskTile[i] = t;
-            this.taskSite[i] = s.id;
-            this.task[i] = Task.Clear;
-            this.request(i, this.approach(t), Goal.Work);
-            return true;
-          }
+        for (const t of c.siteClearTiles(s)) {
+          if (c.claimedBy[t] >= 0) continue;
+          c.claimedBy[t] = i;
+          this.taskTile[i] = t;
+          this.taskSite[i] = s.id;
+          this.task[i] = Task.Clear;
+          this.request(i, this.approach(t), Goal.Work);
+          return true;
         }
         continue;
       }
@@ -520,6 +551,17 @@ export class Population {
         this.faceTile(i, t);
         this.activity[i] = Activity.Working;
         this.timer[i] = y.seconds * this.rng.range(0.85, 1.15);
+        return;
+      }
+      case Task.Farm: {
+        const f = c.farmTask(t);
+        if (!f) {
+          this.abandon(i);
+          return;
+        }
+        this.faceTile(i, t);
+        this.activity[i] = Activity.Working;
+        this.timer[i] = f.seconds * this.rng.range(0.85, 1.15);
         return;
       }
       case Task.Store: {
@@ -608,6 +650,26 @@ export class Population {
       this.rest(i, 0.5);
       return;
     }
+    if (this.task[i] === Task.Farm) {
+      c.claimedBy[t] = -1;
+      const f = c.farmTask(t);
+      const res = f ? c.farmDone(t, f.kind) : null;
+      this.task[i] = Task.None;
+      if (res?.landChanged) {
+        this.finder.cost[t] = tileCost(this.map.ground[t], this.map.feature[t]);
+        this.events.onLandChanged?.(t);
+      }
+      if (res && res.amount && res.item !== Item.None) {
+        if (f!.kind === 'clear') c.drop(t, res.item, res.amount);
+        else {
+          this.carryItem[i] = res.item;
+          this.carryAmt[i] = res.amount;
+          if (this.continueCarry(i)) return;
+        }
+      }
+      this.rest(i, 0.5);
+      return;
+    }
     const kind = this.task[i] === Task.Clear ? 'clear' : (c.zoneById(this.job[i])?.kind ?? 'logging');
     const y = c.harvestYield(t, kind);
     c.claimedBy[t] = -1;
@@ -635,8 +697,12 @@ export class Population {
   private completeSite(s: Site): void {
     const b = this.colony.complete(s);
     const W = this.map.width;
-    for (let y = b.y; y < b.y + b.h; y++) for (let x = b.x; x < b.x + b.w; x++) this.finder.room[y * W + x] = b.id;
-    this.finder.door[b.door.y * W + b.door.x] = 1;
+    if (b.kind === 'house') {
+      for (let y = b.y; y < b.y + b.h; y++) for (let x = b.x; x < b.x + b.w; x++) this.finder.room[y * W + x] = b.id;
+      this.finder.door[b.door.y * W + b.door.x] = 1;
+      // Furniture you can't walk through.
+      if (b.hearth) this.finder.cost[b.hearth.y * W + b.hearth.x] = 0;
+    }
     // Give the new beds to people who have none, nearest first.
     for (const bed of b.beds) {
       let best = -1;
@@ -654,6 +720,7 @@ export class Population {
       this.house[best] = b.id;
       this.bedX[best] = bed.x;
       this.bedY[best] = bed.y;
+      this.bedFacing[best] = bed.facing;
     }
     this.events.onBuilt?.(s);
   }

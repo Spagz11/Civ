@@ -1,14 +1,15 @@
 import { AnimatedSprite, Application, Container, Sprite, Texture } from 'pixi.js';
+import { ShadowLayer, type ShadowCaster } from './render/shadows';
 import { Rng } from './core/rng';
-import { Camera, type DragPhase } from './render/camera';
+import { Camera, type DragHandler, type DragPhase } from './render/camera';
 import { ColonyRenderer } from './render/colonyRenderer';
-import { DayNightOverlay, isDark } from './render/lighting';
+import { LightEngine, nightness, sunAt } from './render/lighting';
 import { RACE_IDS, raceIndex } from './render/peopleArt';
 import { PeopleRenderer } from './render/peopleRenderer';
 import { cartTexture, fireTextures, tentTexture } from './render/sprites';
 import { TILE } from './render/tileArt';
 import { TerrainRenderer } from './render/terrainRenderer';
-import { BUILDINGS, Colony, type Rect, ZONE_INFO, type ZoneKind, zoneCapacity } from './sim/colony';
+import { BUILDINGS, Colony, type Rect, type Rotation, type Site, ZONE_INFO, type ZoneKind, isFarmable, zoneCapacity } from './sim/colony';
 import { ITEM_NAMES, Item } from './sim/items';
 import { personName } from './sim/names';
 import { tileCost } from './sim/pathfinding';
@@ -45,16 +46,16 @@ export class Game {
   readonly colony: Colony;
   readonly pop: Population;
   private readonly world = new Container();
-  private readonly glow = new Container();
   private readonly terrain: TerrainRenderer;
   private readonly people: PeopleRenderer;
   private readonly colonyArt: ColonyRenderer;
   private readonly camera: Camera;
-  private readonly lighting = new DayNightOverlay();
+  private readonly lighting: LightEngine;
+  private readonly shadows: ShadowLayer;
+  private readonly props: ShadowCaster[] = [];
   private readonly hud: Hud;
   private readonly uiRoot: HTMLElement;
-  private fireLight!: Sprite;
-  private readonly houseLights: Sprite[] = [];
+  private fireGlow!: Sprite;
   private season: Season;
   private hudTimer = 0;
   private mapTimer = 0;
@@ -67,6 +68,7 @@ export class Game {
   private tool: Tool | null = null;
   private dragFrom: { x: number; y: number } | null = null;
   private pending: Rect | null = null;
+  private placeRot: Rotation = 0;
   private readonly tick = (): void => this.frame();
   /** Frame timing for the stress test readout. */
   private fpsEl: HTMLElement | null = null;
@@ -111,12 +113,15 @@ export class Game {
       },
     });
     this.people = new PeopleRenderer(this.pop);
-    this.colonyArt = new ColonyRenderer(this.colony);
+    this.lighting = new LightEngine(app.renderer);
+    this.colonyArt = new ColonyRenderer(this.colony, this.lighting);
+    this.shadows = new ShadowLayer(map, this.terrain, app.renderer);
 
-    this.world.addChild(this.terrain.container, this.colonyArt.below);
+    // Ground, then moving shadows, then walls and people above them; darkness over everything.
+    this.world.addChild(this.terrain.container, this.colonyArt.ground, this.shadows.container, this.colonyArt.wallLayer);
     const camp = this.buildCamp();
-    this.world.addChild(this.people.container, camp, this.colonyArt.preview);
-    this.app.stage.addChild(this.world, this.lighting.sprite, this.glow);
+    this.world.addChild(this.people.container, camp, this.colonyArt.overlay);
+    this.app.stage.addChild(this.world, this.lighting.sprite, this.lighting.glow);
     this.makeStarterStockpile();
     this.spawnFirstPeople();
     if (stress) this.spawnStressCrowd(stress);
@@ -127,6 +132,7 @@ export class Game {
       maxZoom: 8,
       onTap: (wx, wy) => this.onTap(wx, wy),
     });
+    this.camera.grab = (wx, wy) => this.grabHandle(wx, wy);
     this.hud = new Hud(uiRoot, map.width, map.height, {
       onSpeed: (s) => {
         this.clock.setSpeed(s);
@@ -196,11 +202,13 @@ export class Game {
       t.anchor.set(0.5, 1);
       t.position.set(px + dx, py + dy);
       camp.addChild(t);
+      this.props.push({ x: px + dx, y: py + dy - 5, height: 0.75, radius: 6 });
     }
     const cart = new Sprite(cartTexture());
     cart.anchor.set(0.5, 1);
     cart.position.set(px + 34, py + 8);
     camp.addChild(cart);
+    this.props.push({ x: px + 34, y: py + 3, height: 0.45, radius: 6 });
     const fire = new AnimatedSprite(fireTextures());
     fire.anchor.set(0.5, 1);
     fire.position.set(px, py + 3);
@@ -208,13 +216,14 @@ export class Game {
     fire.play();
     camp.addChild(fire);
 
-    // A warm glow around the fire at night, drawn above the darkness.
-    this.fireLight = new Sprite(glowTexture());
-    this.fireLight.anchor.set(0.5);
-    this.fireLight.position.set(px, py);
-    this.fireLight.blendMode = 'add';
-    this.fireLight.scale.set(1.8);
-    this.glow.addChild(this.fireLight);
+    // The fire lights the camp at night, and glows a little above the darkness.
+    this.lighting.add({ x: px, y: py - 2, radius: 8 * TILE, color: 0xffa860, intensity: 1, flicker: 1, seed: 3 });
+    this.fireGlow = new Sprite(glowTexture());
+    this.fireGlow.anchor.set(0.5);
+    this.fireGlow.position.set(px, py - 2);
+    this.fireGlow.blendMode = 'add';
+    this.fireGlow.scale.set(0.45);
+    this.lighting.glow.addChild(this.fireGlow);
     return camp;
   }
 
@@ -226,7 +235,7 @@ export class Game {
     for (let y = landing.y - 2; y <= landing.y + 2; y++) {
       for (let x = landing.x - 2; x <= landing.x + 3; x++) if (x >= 0 && y >= 0 && x < W && y < this.map.height) this.colony.blocked[y * W + x] = 1;
     }
-    const sizes: Array<[number, number]> = [[4, 3], [3, 3], [3, 2]];
+    const sizes: Array<[number, number]> = [[5, 4], [4, 4], [4, 3], [3, 3], [3, 2]];
     let placed: Rect | null = null;
     for (const [w, h] of sizes) {
       for (let r = 2; r < 14 && !placed; r++) {
@@ -355,23 +364,29 @@ export class Game {
       return;
     }
     if (!this.dragFrom) return;
-    let w = Math.abs(tx - this.dragFrom.x) + 1;
-    let h = Math.abs(ty - this.dragFrom.y) + 1;
-    const max = this.tool === 'house' ? BUILDINGS.house.maxW : this.tool === 'stockpile' ? STOCKPILE_MAX : ZONE_MAX;
-    w = Math.min(w, max);
-    h = Math.min(h, max);
-    const x = tx >= this.dragFrom.x ? this.dragFrom.x : this.dragFrom.x - w + 1;
-    const y = ty >= this.dragFrom.y ? this.dragFrom.y : this.dragFrom.y - h + 1;
-    this.pending = { x, y, w, h };
+    if (this.tool === 'torch') {
+      // Torches are a single tile: follow the finger.
+      this.pending = { x: tx, y: ty, w: 1, h: 1 };
+    } else {
+      let w = Math.abs(tx - this.dragFrom.x) + 1;
+      let h = Math.abs(ty - this.dragFrom.y) + 1;
+      const max = this.tool === 'house' ? BUILDINGS.house.maxW : this.tool === 'stockpile' ? STOCKPILE_MAX : ZONE_MAX;
+      w = Math.min(w, max);
+      h = Math.min(h, max);
+      const x = tx >= this.dragFrom.x ? this.dragFrom.x : this.dragFrom.x - w + 1;
+      const y = ty >= this.dragFrom.y ? this.dragFrom.y : this.dragFrom.y - h + 1;
+      this.pending = { x, y, w, h };
+    }
     if (phase === 'end') this.dragFrom = null;
     this.showPending();
   }
 
   private showPending(): void {
     const r = this.pending;
-    const kind = this.tool === 'house' ? 'house' : this.tool === 'stockpile' ? 'stockpile' : this.tool === 'remove' ? 'remove' : 'zone';
-    const color = this.tool && this.tool in ZONE_INFO ? ZONE_INFO[this.tool as ZoneKind].color : 0xffffff;
-    this.colonyArt.showPreview(r, !this.placementProblem(), kind, color);
+    const t = this.tool;
+    const kind = t === 'house' || t === 'torch' ? 'house' : t === 'stockpile' ? 'stockpile' : t === 'remove' ? 'remove' : 'zone';
+    const color = t && t in ZONE_INFO ? ZONE_INFO[t as ZoneKind].color : 0xffffff;
+    this.colonyArt.showPreview(r, !this.placementProblem(), kind, color, this.placeRot);
     this.updatePlaceBar();
   }
 
@@ -385,9 +400,14 @@ export class Game {
       if (r.w < spec.minW || r.h < spec.minH) return `At least ${spec.minW}×${spec.minH}`;
       return this.colony.checkArea(r, 'building');
     }
+    if (this.tool === 'torch') return this.colony.checkArea(r, 'building');
     if (this.tool === 'stockpile') return this.colony.checkArea(r, 'stockpile');
     if (r.w * r.h < 4) return 'Too small';
-    return this.colony.checkArea(r, 'zone');
+    const why = this.colony.checkArea(r, 'zone');
+    if (why) return why;
+    if (this.tool === 'farm' && this.countResources(r, 'farm') < r.w * r.h * 0.5) return 'Needs open, fertile soil';
+    if (this.tool === 'fishing' && this.countResources(r, 'fishing') === 0) return 'Needs a shore to fish from';
+    return null;
   }
 
   private updatePlaceBar(): void {
@@ -397,38 +417,53 @@ export class Game {
     const problem = this.placementProblem();
     const titles: Record<Tool, string> = {
       house: 'House',
+      torch: 'Torch',
       stockpile: 'Stockpile',
+      farm: 'Farm',
       logging: 'Logging camp',
       gathering: 'Foraging grounds',
       quarry: 'Quarry',
+      fishing: 'Fishing spot',
       remove: 'Remove',
     };
     const hints: Record<Tool, string> = {
-      house: 'Drag out a room, 3×3 to 7×7. Two fingers pan.',
+      house: 'Drag out a room, 3×3 to 7×7. ⟳ turns the door.',
+      torch: 'Tap where the torch should stand. It lights the night.',
       stockpile: 'Drag out an area for storing goods.',
+      farm: 'Drag over open, fertile land. Sow in spring, harvest by autumn.',
       logging: 'Drag over forest. Workers fell the trees inside.',
       gathering: 'Drag over berry bushes and fruit trees.',
       quarry: 'Drag over boulders and stone outcrops.',
+      fishing: 'Drag over a stretch of shore and water.',
       remove: 'Drag over zones, stockpiles or building sites.',
     };
     let detail = hints[t];
-    if (r && !this.dragFrom && problem && problem !== 'Drag on the map') detail = problem;
-    else if (r) {
+    if (r) {
       const size = `${r.w}×${r.h}`;
       if (t === 'house') {
         const cost = Object.entries(BUILDINGS.house.costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
-        detail = `${size} · ${Math.floor((r.w * r.h) / 2)} beds · ${cost.join(', ')}`;
-      } else if (t === 'stockpile') detail = `${size} · holds ${r.w * r.h * 40} goods`;
+        detail = `${size} · ${Math.max(1, Math.floor((r.w * r.h) / 2.5))} beds · ${cost.join(', ')}`;
+      } else if (t === 'torch') detail = 'Needs 1 wood';
+      else if (t === 'stockpile') detail = `${size} · holds ${r.w * r.h * 40} goods`;
       else if (t === 'remove') detail = `${this.thingsIn(r).length} to remove`;
       else {
         const n = this.countResources(r, t);
         const cap = Math.max(1, Math.min(30, Math.floor((r.w * r.h) / ZONE_INFO[t].maxPerTiles)));
-        const what = t === 'logging' ? 'trees' : t === 'gathering' ? 'bushes and fruit trees' : 'stones';
+        const what = t === 'logging' ? 'trees' : t === 'gathering' ? 'bushes and fruit trees' : t === 'quarry' ? 'stones' : t === 'farm' ? `fields, ${Math.round(this.meanFertility(r) * 100)}% fertile` : 'places to fish';
         detail = `${size} · ${n} ${what} · up to ${cap} workers`;
       }
       if (problem && !this.dragFrom) detail = problem;
     }
-    this.hud.setPlacing({ title: titles[t], detail, ok: !problem || !r, canConfirm: !!r && !problem }, () => this.confirmPlace(), () => this.setTool(null));
+    this.hud.setPlacing(
+      { title: titles[t], detail, ok: !problem || !r, canConfirm: !!r && !problem, rotate: t === 'house' ? () => this.rotatePlacement() : undefined },
+      () => this.confirmPlace(),
+      () => this.setTool(null),
+    );
+  }
+
+  private rotatePlacement(): void {
+    this.placeRot = ((this.placeRot + 1) % 4) as Rotation;
+    this.showPending();
   }
 
   private countResources(r: Rect, kind: ZoneKind): number {
@@ -437,13 +472,31 @@ export class Game {
     for (let y = r.y; y < r.y + r.h; y++) {
       for (let x = r.x; x < r.x + r.w; x++) {
         if (x < 0 || y < 0 || x >= W || y >= this.map.height) continue;
-        const f = this.map.feature[y * W + x] as Feature;
+        const i = y * W + x;
+        const f = this.map.feature[i] as Feature;
         if (kind === 'logging' && isTree(f)) n++;
         else if (kind === 'gathering' && (f === Feature.BerryBush || f === Feature.FruitTree)) n++;
         else if (kind === 'quarry' && (f === Feature.Boulder || f === Feature.StoneDeposit)) n++;
+        else if (kind === 'farm' && isFarmable(this.map.ground[i])) n++;
+        else if (kind === 'fishing' && this.colony.isShore(i)) n++;
       }
     }
     return n;
+  }
+
+  private meanFertility(r: Rect): number {
+    let sum = 0;
+    let n = 0;
+    const W = this.map.width;
+    for (let y = Math.max(0, r.y); y < Math.min(this.map.height, r.y + r.h); y++) {
+      for (let x = Math.max(0, r.x); x < Math.min(W, r.x + r.w); x++) {
+        const i = y * W + x;
+        if (!isFarmable(this.map.ground[i])) continue;
+        sum += this.map.fertility[i] / 255;
+        n++;
+      }
+    }
+    return n ? sum / n : 0;
   }
 
   /** Tiles (one per thing) of zones, stockpiles and sites overlapping an area. */
@@ -462,8 +515,10 @@ export class Game {
       const names = this.thingsIn(r).map((i) => this.colony.removeAt(i));
       toast(this.uiRoot, `Removed ${names.length === 1 ? names[0] : `${names.length} things`}.`);
     } else if (t === 'house') {
-      this.colony.addSite('house', r);
-      toast(this.uiRoot, 'House planned. Laborers will clear the ground, bring materials and build.');
+      this.colony.addSite('house', r, this.placeRot);
+      toast(this.uiRoot, 'House planned. Tap it to stretch its corners or turn it before building starts.');
+    } else if (t === 'torch') {
+      this.colony.addSite('torch', r);
     } else if (t === 'stockpile') {
       this.colony.addStockpile(r);
     } else {
@@ -474,6 +529,46 @@ export class Game {
     this.pending = null;
     this.colonyArt.showPreview(null, false, 'zone');
     this.updatePlaceBar();
+  }
+
+  /** On a selected planned house, pressing a corner handle drags that corner. */
+  private grabHandle(wx: number, wy: number): DragHandler | null {
+    if (this.selection?.kind !== 'site') return null;
+    const s = this.colony.siteById(this.selection.id);
+    if (!s || s.work > 0 || s.kind !== 'house') return null;
+    const reach = 26 / this.camera.zoom;
+    const corners = this.colonyArt.corners(s);
+    let k = -1;
+    let best = reach * reach;
+    corners.forEach(([x, y], j) => {
+      const d = (x - wx) ** 2 + (y - wy) ** 2;
+      if (d < best) {
+        best = d;
+        k = j;
+      }
+    });
+    if (k < 0) return null;
+    // The opposite corner stays put; the grabbed one follows the finger.
+    const fixX = k === 0 || k === 2 ? s.x + s.w - 1 : s.x;
+    const fixY = k === 0 || k === 1 ? s.y + s.h - 1 : s.y;
+    let lastProblem: string | null = null;
+    return (phase, px, py) => {
+      if (phase === 'cancel') return;
+      if (phase === 'end') {
+        if (lastProblem) toast(this.uiRoot, lastProblem);
+        this.refreshCard();
+        return;
+      }
+      const tx = Math.round(px / TILE - (k === 0 || k === 2 ? 0 : 1));
+      const ty = Math.round(py / TILE - (k === 0 || k === 1 ? 0 : 1));
+      const spec = BUILDINGS.house;
+      const w = Math.max(spec.minW, Math.min(spec.maxW, Math.abs(tx - fixX) + 1));
+      const h = Math.max(spec.minH, Math.min(spec.maxH, Math.abs(ty - fixY) + 1));
+      const x = k === 0 || k === 2 ? fixX - w + 1 : fixX;
+      const y = k === 0 || k === 1 ? fixY - h + 1 : fixY;
+      if (x === s.x && y === s.y && w === s.w && h === s.h) return;
+      lastProblem = this.colony.resizeSite(s, { x, y, w, h });
+    };
   }
 
   // ---------- tapping and cards ----------
@@ -524,6 +619,7 @@ export class Game {
   private select(sel: Selection): void {
     this.selection = sel;
     this.people.selected = sel?.kind === 'person' ? sel.id : -1;
+    this.colonyArt.selectedSite = sel?.kind === 'site' ? sel.id : -1;
     if (!sel) {
       this.hud.showCard(null);
       return;
@@ -563,6 +659,7 @@ export class Game {
           ['Fed', 1 - p.hunger[id], p.hunger[id] > 0.8 ? '#c8553d' : '#8fb35a'],
           ['Rested', p.energy[id], '#6a9ac8'],
           ['Health', p.health[id], p.health[id] < 0.5 ? '#c8553d' : '#c8a050'],
+          ...(c.cold || p.warmth[id] < 1 ? [['Warmth', p.warmth[id], p.warmth[id] < 0.3 ? '#c8553d' : '#e0a060'] as [string, number, string]] : []),
         ],
       };
     }
@@ -609,19 +706,24 @@ export class Game {
         rows: [
           ['Now', busy],
           ['Materials', needs.join(', ')],
-          ['Size', `${s.w}×${s.h} · ${Math.floor((s.w * s.h) / 2)} beds`],
+          ...(s.kind === 'house' ? [['Size', `${s.w}×${s.h} · ${Math.max(1, Math.floor((s.w * s.h) / 2.5))} beds`] as [string, string]] : []),
+          ...(s.kind === 'house' && s.work === 0 ? [['Plan', 'Drag a corner to resize'] as [string, string]] : []),
         ],
         bars: [
           ['Cleared', pr.cleared, '#8fb35a'],
           ['Materials', pr.materials, '#d9a441'],
           ['Construction', pr.construction, '#5aa8ff'],
         ],
-        buttons: [{ label: 'Cancel', onclick: () => this.removeThing(s.y * c.W + s.x), kind: 'danger' }],
+        buttons: [
+          ...(s.kind === 'house' ? [{ label: '⟳ Turn', onclick: () => this.rotateSite(s) }] : []),
+          { label: 'Cancel', onclick: () => this.removeThing(s.y * c.W + s.x), kind: 'danger' as const },
+        ],
       };
     }
     if (kind === 'building') {
       const b = c.buildingById(id);
       if (!b) return null;
+      if (b.kind === 'torch') return { key: `building${id}`, title: 'Torch', rows: [['Light', 'Burns from dusk until dawn']] };
       const residents = b.beds.filter((bd) => bd.owner >= 0 && p.alive[bd.owner]).map((bd) => personName(p.raceId(bd.owner), p.seed[bd.owner]));
       return {
         key: `building${id}`,
@@ -630,6 +732,7 @@ export class Game {
           ['Size', `${b.w}×${b.h}`],
           ['Beds', `${residents.length} of ${b.beds.length} taken`],
           ['Residents', residents.length ? residents.slice(0, 6).join(', ') + (residents.length > 6 ? '…' : '') : 'Nobody yet'],
+          ...(c.cold ? [['Hearth', b.heated ? 'Warm: firewood burning' : 'Cold: no firewood!'] as [string, string]] : []),
         ],
       };
     }
@@ -657,6 +760,11 @@ export class Game {
       bars: [['Full', used / (s.w * s.h), '#d8b878']],
       buttons: [{ label: 'Remove', onclick: () => this.removeThing(s.y * c.W + s.x), kind: 'danger' }],
     };
+  }
+
+  private rotateSite(s: Site): void {
+    const why = this.colony.rotateSite(s);
+    if (why) toast(this.uiRoot, why);
   }
 
   private removeThing(tile: number): void {
@@ -710,8 +818,11 @@ export class Game {
     while (gameDt > 0) {
       const step = Math.min(SIM_STEP, gameDt);
       this.pop.update(step, date.timeOfDay, 2);
+      this.colony.growCrops(step);
       gameDt -= step;
     }
+    const upkeep = this.colony.newDay(date.totalDays);
+    if (upkeep?.short) toast(this.uiRoot, `Out of firewood: ${upkeep.short} house${upkeep.short > 1 ? 's are' : ' is'} cold tonight.`, true, 4500);
 
     if (date.season !== this.season) {
       this.season = date.season;
@@ -722,17 +833,15 @@ export class Game {
     this.camera.update(dt);
     this.terrain.update(this.camera.view, 6);
     const view = this.camera.view;
-    this.colonyArt.update(dt, view, this.camera.zoom);
+    const night = nightness(date.timeOfDay);
+    this.colonyArt.update(dt, view, this.camera.zoom, night > 0.05);
     this.people.update(view);
 
-    // The glow layer follows the camera.
-    this.glow.position.copyFrom(this.world.position);
-    this.glow.scale.copyFrom(this.world.scale);
-    this.lighting.update(date.timeOfDay);
-    const dark = isDark(date.timeOfDay);
-    this.fireLight.visible = dark;
-    if (dark) this.fireLight.alpha = 0.55 + Math.sin(this.time * 9) * 0.05 + Math.sin(this.time * 23) * 0.04;
-    this.updateHouseLights(dark);
+    // Light and shadow: the sun by day, fires, hearths and torches by night.
+    this.lighting.update(this.world, date.timeOfDay, this.time);
+    this.fireGlow.alpha = 0.5 + Math.sin(this.time * 9) * 0.06 + Math.sin(this.time * 23) * 0.05;
+    const lights = this.lighting.active.map((light) => ({ light, level: this.lighting.level(light, this.time) * night }));
+    this.shadows.update(view, sunAt(date.timeOfDay), night, lights, this.pop, this.colonyArt.wallSegs, [...this.props, ...this.colonyArt.props], this.world);
 
     this.hudTimer -= dt;
     if (this.hudTimer <= 0) {
@@ -741,7 +850,7 @@ export class Game {
       const t = this.colony.totals;
       this.hud.setStocks({ population: this.pop.aliveCount, food: this.colony.foodTotal(), wood: t[Item.Wood], stone: t[Item.Stone], coin: 200 });
       this.hud.setGoods(
-        [Item.Rations, Item.Berries, Item.Fruit, Item.Wood, Item.Stone].map((it) => ({ key: ITEM_NAMES[it].toLowerCase(), name: ITEM_NAMES[it], amount: t[it] })),
+        [Item.Rations, Item.Grain, Item.Fish, Item.Berries, Item.Fruit, Item.Wood, Item.Stone].map((it) => ({ key: ITEM_NAMES[it].toLowerCase(), name: ITEM_NAMES[it], amount: t[it] })),
       );
       this.refreshCard();
       if (this.jobsOpen) this.refreshJobs();
@@ -767,32 +876,13 @@ export class Game {
     }
   }
 
-  /** Houses glow softly from within at night. */
-  private updateHouseLights(dark: boolean): void {
-    const bs = this.colony.buildings;
-    while (this.houseLights.length < bs.length) {
-      const b = bs[this.houseLights.length];
-      const s = new Sprite(glowTexture());
-      s.anchor.set(0.5);
-      s.blendMode = 'add';
-      s.position.set((b.x + b.w / 2) * TILE, (b.y + b.h / 2) * TILE);
-      s.scale.set((Math.max(b.w, b.h) * TILE) / 100);
-      this.glow.addChild(s);
-      this.houseLights.push(s);
-    }
-    for (let k = 0; k < this.houseLights.length; k++) {
-      const s = this.houseLights[k];
-      s.visible = dark && k < bs.length;
-      if (s.visible) s.alpha = 0.32 + Math.sin(this.time * 3 + k) * 0.03;
-    }
-  }
-
   private resize = (): void => {
     const w = window.innerWidth;
     const h = window.innerHeight;
     this.app.renderer.resize(w, h);
     this.camera.resize(w, h);
     this.lighting.resize(w, h);
+    this.shadows.resize(w, h);
   };
 
   private onVisibility = (): void => {
@@ -810,9 +900,10 @@ export class Game {
     this.camera.dragTool = null;
     this.hud.destroy();
     this.app.stage.removeChildren();
-    this.world.destroy({ children: true, texture: true, textureSource: true });
-    this.glow.destroy({ children: true });
-    this.lighting.sprite.destroy();
+    this.camera.grab = null;
+    this.terrain.container.destroy({ children: true, texture: true, textureSource: true });
+    this.world.destroy({ children: true });
+    this.lighting.destroy();
   }
 }
 

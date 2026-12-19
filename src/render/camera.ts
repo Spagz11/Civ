@@ -41,7 +41,10 @@ export class Camera {
   private viewH = 1;
   /** Set while a placing tool is active: one finger drags out an area, two fingers still pan and zoom. */
   dragTool: DragHandler | null = null;
+  /** Asked on each one-finger press: return a handler to drag something (a corner handle), or null to pan. */
+  grab: ((worldX: number, worldY: number) => DragHandler | null) | null = null;
   private dragging = false;
+  private activeDrag: DragHandler | null = null;
 
   constructor(
     private readonly el: HTMLElement,
@@ -111,15 +114,20 @@ export class Camera {
     this.pointers.set(e.pointerId, { x: p.x, y: p.y, startX: p.x, startY: p.y, startTime: performance.now() });
     this.vx = 0;
     this.vy = 0;
-    if (this.pointers.size === 1 && this.dragTool) {
-      this.dragging = true;
+    if (this.pointers.size === 1) {
       const w = this.screenToWorld(p.x, p.y);
-      this.dragTool('start', w.x, w.y);
+      const h = this.dragTool ?? this.grab?.(w.x, w.y) ?? null;
+      if (h) {
+        this.dragging = true;
+        this.activeDrag = h;
+        h('start', w.x, w.y);
+      }
     }
     if (this.pointers.size === 2) {
       if (this.dragging) {
         this.dragging = false;
-        this.dragTool?.('cancel', 0, 0);
+        this.activeDrag?.('cancel', 0, 0);
+        this.activeDrag = null;
       }
       this.beginPinch();
     }
@@ -134,7 +142,7 @@ export class Camera {
       info.x = p.x;
       info.y = p.y;
       const w = this.screenToWorld(p.x, p.y);
-      this.dragTool?.('move', w.x, w.y);
+      this.activeDrag?.('move', w.x, w.y);
     } else if (this.pointers.size === 1) {
       const dx = p.x - info.x;
       const dy = p.y - info.y;
@@ -178,7 +186,8 @@ export class Camera {
     if (this.dragging) {
       this.dragging = false;
       const w = this.screenToWorld(p.x, p.y);
-      this.dragTool?.(e.type === 'pointerup' ? 'end' : 'cancel', w.x, w.y);
+      this.activeDrag?.(e.type === 'pointerup' ? 'end' : 'cancel', w.x, w.y);
+      this.activeDrag = null;
       this.vx = 0;
       this.vy = 0;
       return;

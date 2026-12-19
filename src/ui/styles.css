@@ -172,7 +172,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .btn.small { min-height: 32px; min-width: 36px; padding: 0 10px; font-size: 12px; border-width: 1px; border-radius: 3px; }
 .btn.danger { border-color: #8a3a2a; color: #f0a090; }
 @keyframes rise { from { transform: translateY(12px); opacity: 0; } to { transform: none; opacity: 1; } }
-.toolbar, .speeds, .placebar { animation: none; }
+.toolbar, .speeds { animation: none; }
 
 .jobs-sheet {
   position: fixed; top: calc(40px + var(--safe-t)); left: 50%; transform: translateX(-50%);
@@ -205,4 +205,10 @@ button { font: inherit; color: inherit; cursor: pointer; }
   .chip .l { display: none; }
   .tool { width: 44px; }
   .tool span { display: none; }
+}
+
+.submenu {
+  position: fixed; bottom: calc(60px + var(--safe-b)); left: 50%; transform: translateX(-50%);
+  display: flex; gap: 2px; padding: 3px; background: var(--hud); border: 1px solid #c89a48; border-radius: 4px;
+  animation: rise 0.12s ease-out;
 }

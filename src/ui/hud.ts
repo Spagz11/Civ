@@ -2,7 +2,7 @@ import { SEASON_NAMES, SPEEDS, Season, formatTimeOfDay, type CalendarDate } from
 import { h, toast } from './dom';
 import { Minimap } from './minimap';
 
-export type Tool = 'house' | 'stockpile' | 'logging' | 'gathering' | 'quarry' | 'remove';
+export type Tool = 'house' | 'torch' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
 
 export interface Stocks {
   population: number;
@@ -79,18 +79,37 @@ const ICONS: Record<string, (cls?: string) => SVGSVGElement> = {
   gathering: (c) => icon(['...b.b....', '..bab.b...', '..baabab..', '...bbbb...', 'eeeeeeeee.', 'efefefefe.', '.efefefe..', '.eeeeeee..', '..........', '..........'], { a: '#e05060', b: '#a02a3a', e: '#6a4a2a', f: '#c8a060' }, c),
   quarry: (c) => icon(['..aaaa....', '.a.bb.a...', '....b.....', '....b.....', '....b.....', '....b.cc..', '...ccccdc.', '..cccdddc.', '.ccdddddc.', '..........'], { a: '#c8c8d0', b: '#8a6038', c: '#a8a39a', d: '#6a665e' }, c),
   jobs: (c) => icon(['...aa.....', '...aa..c..', '..bbbb.c..', '.bbbbbbc..', '.b.bb..c..', '...bb.....', '...dd.....', '..d..d....', '..d..d....', '..........'], { a: '#e0b48a', b: '#5a7ab0', c: '#c8c8d0', d: '#3a2a1a' }, c),
+  grain: (c) => icon(['.a.a..', 'abab.a', '.bab.b', '..ccb.', '..c...', '.cc...'], { a: '#e8c860', b: '#c89838', c: '#8a9a3a' }, c),
+  fish: (c) => icon(['......', '.aaab.', 'abcbba', '.aaab.', '......', '......'].map((r) => r), { a: '#6a8aa0', b: '#b8d0dc', c: '#1a1a1a' }, c),
+  farm: (c) => icon(['....a.a...', '...aba.a..', '....ab.ba.', '...a.ba.a.', '....cb.c..', '.....cc...', '.....c....', '....cc....', 'dddddddddd', 'eeeeeeeeee'], { a: '#e8c860', b: '#c89838', c: '#8a9a3a', d: '#7a5636', e: '#553820' }, c),
+  fishing: (c) => icon(['..........', '......a...', '.aaaaab.a.', 'abbbbbbaa.', 'abcbbbbaa.', '.aaaaab.a.', '......a...', '..........', 'dddddddddd', '.dd..dd..d'], { a: '#6a8aa0', b: '#b8d0dc', c: '#1a1a1a', d: '#4a90c8' }, c),
+  torch: (c) => icon(['....aa....', '...abba...', '...abca...', '....bb....', '....dd....', '...dddd...', '....ee....', '....ee....', '....ee....', '...ffff...'], { a: '#d85a18', b: '#f8b030', c: '#fff0b0', d: '#3a3634', e: '#5a3a20', f: '#6a665e' }, c),
+  build: (c) => icon(['.aaaa.....', 'aaaaab....', '.aab......', '...bc.....', '....bc....', '.....bc...', '......bc..', '.......bc.', '........b.', '..........'], { a: '#b8b8c0', b: '#8a5a30', c: '#5a3a20' }, c),
+  zones: (c) => icon(['aa.aa.aa..', 'a.......a.', '..bbbbb...', 'a.bbbbb.a.', 'a.bbbbb.a.', '..bbbbb...', 'a.......a.', 'aa.aa.aa..', '..........', '..........'], { a: '#e8d070', b: '#7fbf4a' }, c),
   remove: (c) => icon(['aa......aa', 'aaa....aaa', '.aaa..aaa.', '..aaaaaa..', '...aaaa...', '...aaaa...', '..aaaaaa..', '.aaa..aaa.', 'aaa....aaa', 'aa......aa'], { a: '#d8604a' }, c),
 };
 
-const TOOL_LIST: Array<{ tool: Tool | 'jobs'; label: string }> = [
-  { tool: 'house', label: 'House' },
+type Entry = { tool: Tool | 'jobs' | 'build' | 'zones'; label: string };
+const TOOL_LIST: Entry[] = [
+  { tool: 'build', label: 'Build' },
+  { tool: 'zones', label: 'Zones' },
   { tool: 'stockpile', label: 'Stockpile' },
-  { tool: 'logging', label: 'Logging' },
-  { tool: 'gathering', label: 'Forage' },
-  { tool: 'quarry', label: 'Quarry' },
   { tool: 'jobs', label: 'Jobs' },
   { tool: 'remove', label: 'Remove' },
 ];
+const SUBMENUS: Record<'build' | 'zones', Array<{ tool: Tool; label: string }>> = {
+  build: [
+    { tool: 'house', label: 'House' },
+    { tool: 'torch', label: 'Torch' },
+  ],
+  zones: [
+    { tool: 'farm', label: 'Farm' },
+    { tool: 'logging', label: 'Logging' },
+    { tool: 'gathering', label: 'Forage' },
+    { tool: 'quarry', label: 'Quarry' },
+    { tool: 'fishing', label: 'Fishing' },
+  ],
+};
 
 export interface HudCallbacks {
   onSpeed: (speed: number) => void;
@@ -124,6 +143,8 @@ export class Hud {
   private menuSheet: HTMLElement | null = null;
   private jobsSheet: HTMLElement | null = null;
   private jobsIds = '';
+  private sub: HTMLElement | null = null;
+  private subKind: 'build' | 'zones' | null = null;
 
   constructor(parent: HTMLElement, mapW: number, mapH: number, private readonly cb: HudCallbacks) {
     this.root = h('div', { class: 'hud' });
@@ -178,10 +199,15 @@ export class Hud {
     parent.append(this.root);
   }
 
-  private activeTool: Tool | 'jobs' | null = null;
+  private activeTool: Tool | null = null;
 
-  private pickTool(t: Tool | 'jobs'): void {
+  private pickTool(t: Entry['tool']): void {
     this.toggleMenu(false);
+    if (t === 'build' || t === 'zones') {
+      this.openSub(this.subKind === t ? null : t);
+      return;
+    }
+    this.openSub(null);
     if (t === 'jobs') {
       this.cb.onJobs(!this.jobsSheet);
       return;
@@ -190,24 +216,48 @@ export class Hud {
     this.cb.onTool(next);
   }
 
+  /** A row of tools that pops up above the toolbar. */
+  private openSub(kind: 'build' | 'zones' | null): void {
+    this.sub?.remove();
+    this.sub = null;
+    this.subKind = kind;
+    if (kind) {
+      this.sub = h(
+        'div',
+        { class: 'submenu' },
+        ...SUBMENUS[kind].map((e) => {
+          const b = h('button', { class: `tool${this.activeTool === e.tool ? ' on' : ''}`, onclick: () => { this.openSub(null); this.cb.onTool(this.activeTool === e.tool ? null : e.tool); } }, ICONS[e.tool]('tico'), h('span', {}, e.label));
+          return b;
+        }),
+      );
+      this.root.append(this.sub);
+    }
+    this.setTool(this.activeTool);
+  }
+
   /** Highlights the active tool. */
   setTool(t: Tool | null): void {
     this.activeTool = t;
-    for (const [k, b] of this.toolBtns) b.classList.toggle('on', k === t || (k === 'jobs' && !!this.jobsSheet));
+    const parent = t && SUBMENUS.build.some((e) => e.tool === t) ? 'build' : t && SUBMENUS.zones.some((e) => e.tool === t) ? 'zones' : t;
+    for (const [k, b] of this.toolBtns) b.classList.toggle('on', k === parent || k === this.subKind || (k === 'jobs' && !!this.jobsSheet));
   }
 
   /** The bar shown while placing: what, how big, what it costs, and confirm/cancel. */
-  setPlacing(info: { title: string; detail: string; ok: boolean; canConfirm: boolean } | null, onConfirm?: () => void, onCancel?: () => void): void {
+  setPlacing(info: { title: string; detail: string; ok: boolean; canConfirm: boolean; rotate?: () => void } | null, onConfirm?: () => void, onCancel?: () => void): void {
     if (!info) {
       this.placeBar.style.display = 'none';
       return;
     }
     this.placeBar.style.display = '';
-    this.placeBar.replaceChildren(
+    const kids: Node[] = [
       h('div', { class: 'ptext' }, h('b', {}, info.title), h('span', { class: info.ok ? '' : 'bad' }, info.detail)),
+    ];
+    if (info.rotate) kids.push(h('button', { class: 'pbtn', onclick: info.rotate, 'aria-label': 'Rotate' }, '⟳'));
+    kids.push(
       h('button', { class: 'pbtn ok', disabled: info.canConfirm ? null : 'true', onclick: () => onConfirm?.() }, '✓'),
       h('button', { class: 'pbtn', onclick: () => onCancel?.() }, '✕'),
     );
+    this.placeBar.replaceChildren(...kids);
   }
 
   setSpeed(speed: number): void {
@@ -245,10 +295,10 @@ export class Hud {
 
   announceSeason(season: Season, harsh: boolean): void {
     const lines: Record<Season, string> = {
-      [Season.Spring]: 'Spring has come. Time to plant.',
+      [Season.Spring]: 'Spring has come. Time to sow the fields.',
       [Season.Summer]: 'Summer. Berries and fruit ripen.',
-      [Season.Autumn]: 'Autumn. Bring in the harvest and fill the stores.',
-      [Season.Winter]: harsh ? 'Winter has come. Nothing grows until spring.' : 'The wet season begins.',
+      [Season.Autumn]: harsh ? 'Autumn. Bring in the harvest and stack firewood: every house burns wood each winter day.' : 'Autumn. Bring in the harvest and fill the stores.',
+      [Season.Winter]: harsh ? 'Winter has come. Fields lie frozen; keep the hearths fed with firewood.' : 'The wet season begins.',
     };
     toast(this.root.parentElement!, lines[season], true, 4000);
   }

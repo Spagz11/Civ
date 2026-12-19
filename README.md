@@ -9,30 +9,36 @@ dwarves, orcs, goblins, ratkin and the cat-folk Felari.
 
 ## Status
 
-Milestones 1 to 3 of the landscape layer are done:
+Milestones 1 to 4 of the landscape layer are done:
 
 - Start menu: starting race, land type, bandit raids on or off, difficulty, world seed
 - A 256 × 256 tile map generated from the land type: hills and mountains, lakes, meandering rivers,
   forests with ragged edges, clearings and groves, marshes, ore deposits, fertile soil
-- Top-down pixel art drawn in code: lumpy tree canopies in many sizes and species, undergrowth,
-  flower meadows, wavy ground boundaries, and a look for each season
+- Top-down pixel art drawn in code: trees of many species, undergrowth, flower meadows, wavy ground
+  boundaries, a look for each season, and detailed houses with plank floors, timber walls, stone
+  corner posts, windows, beds made up against the walls, a hearth, a table on a woven rug
+- **Light and shadow:** shadows swing from west to east through the day and stretch at dawn and
+  dusk; at night the land goes dark and only fires, hearths, door lanterns and torches light it,
+  throwing shadows away from the flame
 - People of seven races drawn from above, each with their own build, colors and features
 - Work, managed rather than controlled:
-  - Drag out **logging camps**, **foraging grounds** and **quarries**; their workers fell trees, pick
-    ripe berries and fruit, and break stone, then carry it to storage
-  - **Stockpiles** hold goods, shown as log stacks, stone heaps, sacks and baskets
-  - **Houses** (3×3 to 7×7): laborers clear the ground, carry wood and stone to the blue blueprint,
-    then build; finished houses have plank floors, walls with a door, and a bed for every two tiles
+  - **Zones** (Farm, Logging, Forage, Quarry, Fishing) and **Stockpiles**, dragged out with one finger
+  - **Farms:** till, sow in spring (also summer in milder lands), crops grow through the season, and the
+    harvest depends on the soil's fertility; frost kills what is left in the fields
+  - **Fishing** from a shore, except under winter ice
+  - **Build:** houses (3×3 to 7×7) and torches. Turn a house with ⟳ while placing it, and until building
+    starts tap it to drag its corners or turn it again
   - The **Jobs** panel sets how many people work each place; everyone else labors and hauls
+- **Winter** in cold lands: each house burns firewood every day, the camp fire too; people who sleep
+  cold lose warmth and then health
 - People eat from the stockpiles, sleep in a house bed if they have one (otherwise on a bedroll
-  by the fire), carry goods visibly, and starve if food runs out. Tap anyone or anything for a card.
+  by the fire), carry goods visibly, and starve or freeze if neglected. Tap anyone or anything for a card.
 - Dark, compact interface: stat chips, speed controls, a minimap you can tap to jump, a goods list,
   and an icon toolbar. While placing, one finger drags out the area and two fingers pan and zoom.
-- Touch camera, calendar (10-minute days, 5-day months, 3-month seasons), speeds up to 10x, day and night
 
 ![A finished house, a logging camp and the stockpile](docs/screenshots/m3-site.png)
 
-Next: milestone 4, farming, food and seasons.
+Next: milestone 5, births, immigration and the other races joining.
 
 ## Develop
 
@@ -50,7 +56,7 @@ Testing aids: add `?day=47.5` to the URL to start on a given day (47 is winter, 
 | Path | What it holds |
 | --- | --- |
 | `src/world/` | Map generation, biomes, terrain and feature types, races |
-| `src/render/` | Pixel-art generators (terrain, plants, people), chunked terrain renderer, people renderer, colony renderer (zones, goods, blueprints, houses), camera, lighting |
+| `src/render/` | Pixel-art generators (terrain, plants, people), chunked terrain renderer, building art, people renderer, colony renderer (zones, fields, goods, blueprints, houses), light map, moving shadows, camera |
 | `src/sim/` | Game clock, people and their work, the colony (zones, stockpiles, goods, construction), pathfinding, names |
 | `src/ui/` | Start menu, in-game HUD, minimap, styles |
 | `src/game.ts` | One running settlement: ties map, clock, camera and interface together |

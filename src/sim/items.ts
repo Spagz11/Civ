@@ -6,8 +6,10 @@ export enum Item {
   Rations = 3,
   Berries = 4,
   Fruit = 5,
+  Grain = 6,
+  Fish = 7,
 }
-export const ITEM_COUNT = 6;
+export const ITEM_COUNT = 8;
 
 export const ITEM_NAMES: Record<number, string> = {
   [Item.None]: '',
@@ -16,10 +18,12 @@ export const ITEM_NAMES: Record<number, string> = {
   [Item.Rations]: 'Rations',
   [Item.Berries]: 'Berries',
   [Item.Fruit]: 'Fruit',
+  [Item.Grain]: 'Grain',
+  [Item.Fish]: 'Fish',
 };
 
-export const FOODS: readonly Item[] = [Item.Rations, Item.Berries, Item.Fruit];
-export const isFood = (it: number): boolean => it === Item.Rations || it === Item.Berries || it === Item.Fruit;
+export const FOODS: readonly Item[] = [Item.Rations, Item.Berries, Item.Fruit, Item.Grain, Item.Fish];
+export const isFood = (it: number): boolean => it >= Item.Rations && it <= Item.Fish && it !== Item.Wood && it !== Item.Stone;
 
 /** How many of one item a single stockpile tile holds. */
 export const TILE_CAPACITY = 40;

@@ -94,6 +94,21 @@ export class TerrainRenderer {
     }
   }
 
+  /** The art for the current season (features are 32 x 32 pixel arrays). */
+  get seasonArt(): SeasonArt {
+    return this.art;
+  }
+
+  /** Where a feature on a tile is drawn: its variant and its center in world pixels. */
+  featureSpot(tx: number, ty: number, f: number): { v: number; cx: number; cy: number } {
+    const seed = this.map.seed;
+    const v = Math.floor(hash2(tx, ty, seed + 70) * FVARIANTS);
+    const reach = isTree(f) ? 6 : 4;
+    const jx = Math.floor(hash2(tx, ty, seed + 71) * (reach * 2 + 1)) - reach;
+    const jy = Math.floor(hash2(tx, ty, seed + 72) * (reach * 2 + 1)) - reach;
+    return { v, cx: tx * TILE + TILE / 2 + jx, cy: ty * TILE + TILE / 2 + jy };
+  }
+
   get pixelWidth(): number {
     return this.W * TILE;
   }
@@ -392,7 +407,7 @@ export class TerrainRenderer {
             const alpha = s >>> 24;
             if (alpha === 0) continue;
             const o = yy * CHUNK_PX + xx;
-            out[o] = alpha === SHADOW_ALPHA ? shadeTint(out[o], 0.68, 1, 1.02) : shadeTint(s, fk, tint, 2 - tint);
+            out[o] = alpha === SHADOW_ALPHA ? shadeTint(out[o], 0.84, 1, 1.02) : shadeTint(s, fk, tint, 2 - tint);
           }
         }
       }

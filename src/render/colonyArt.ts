@@ -44,6 +44,18 @@ function sack(px: Px, x: number, y: number): void {
   rows.forEach((r, dy) => [...r].forEach((ch, dx) => ch !== '.' && px(x + dx, y + dy, col[ch])));
 }
 
+function grainSack(px: Px, x: number, y: number): void {
+  const rows = ['.bb.', 'aaab', 'aaab', 'aabb', '.cc.'];
+  const col: Record<string, string> = { a: '#c8a060', b: '#e8c870', c: '#6e5430' };
+  rows.forEach((r, dy) => [...r].forEach((ch, dx) => ch !== '.' && px(x + dx, y + dy, col[ch])));
+}
+
+function fish(px: Px, x: number, y: number): void {
+  const rows = ['.aaab.c', 'abbbbcc', '.aaab.c'];
+  const col: Record<string, string> = { a: '#8aa0b0', b: '#c8d8e0', c: '#5a7080' };
+  rows.forEach((r, dy) => [...r].forEach((ch, dx) => ch !== '.' && px(x + dx, y + dy, col[ch])));
+}
+
 function basket(px: Px, x: number, y: number, fruit: string[]): void {
   for (let dx = 0; dx < 6; dx++) {
     px(x + dx, y + 2, '#8a6a3a');
@@ -78,12 +90,14 @@ function pileTexture(it: Item, level: number): Texture {
       else if (it === Item.Rations) sack(px, x + 1, y);
       else if (it === Item.Berries) basket(px, x, y + 1, ['#b02a3a', '#7a1a4a', '#d04050']);
       else if (it === Item.Fruit) basket(px, x, y + 1, ['#e0802a', '#c84a2a', '#e8c040']);
+      else if (it === Item.Grain) grainSack(px, x + 1, y);
+      else if (it === Item.Fish) fish(px, Math.min(x, 9), y + 2);
     }
   });
 }
 
 function carryTexture(it: Item): Texture {
-  return canvasTexture(6, 5, (px) => {
+  return canvasTexture(7, 5, (px) => {
     if (it === Item.Wood) {
       for (let dx = 0; dx < 6; dx++) {
         px(dx, 1, '#9a6a3c');
@@ -95,6 +109,8 @@ function carryTexture(it: Item): Texture {
       px(5, 3, '#e0b878');
     } else if (it === Item.Stone) stone(px, 1, 1);
     else if (it === Item.Rations) sack(px, 1, 0);
+    else if (it === Item.Grain) grainSack(px, 1, 0);
+    else if (it === Item.Fish) fish(px, 0, 1);
     else basket(px, 0, 0, it === Item.Berries ? ['#b02a3a', '#d04050'] : ['#e0802a', '#e8c040']);
   });
 }
@@ -109,7 +125,7 @@ export function goodsArt(): GoodsArt {
   if (cached) return cached;
   const piles: Texture[][] = [];
   const carries: Texture[] = [];
-  for (const it of [Item.Wood, Item.Stone, Item.Rations, Item.Berries, Item.Fruit]) {
+  for (const it of [Item.Wood, Item.Stone, Item.Rations, Item.Berries, Item.Fruit, Item.Grain, Item.Fish]) {
     piles[it] = [0, 1, 2, 3].map((l) => pileTexture(it, l));
     carries[it] = carryTexture(it);
   }
