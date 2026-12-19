@@ -91,7 +91,7 @@ export function showStartMenu(root: HTMLElement): Promise<GameSettings> {
         'div',
         { class: 'menu-inner' },
         h('div', { class: 'title' }, 'SANDBOXCIV'),
-        h('div', { class: 'subtitle' }, 'Eight settlers, a cart of supplies, and an untamed land.'),
+        h('div', { class: 'subtitle' }, 'Eight of your people, a cart of supplies, and an untamed land.'),
         h('h3', {}, 'Starting race'),
         h('div', { class: 'note' }, 'Other races can join later through immigration.'),
         h('div', { class: 'cards' }, ...raceCards),

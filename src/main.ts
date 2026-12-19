@@ -50,6 +50,8 @@ async function boot(): Promise<void> {
       },
     });
     loading.remove();
+    // Handy for debugging from the browser console.
+    (window as unknown as { sandboxciv: Game }).sandboxciv = game;
   };
 
   await newGame();

@@ -2,13 +2,16 @@ import { BufferImageSource, Container, Sprite, Texture } from 'pixi.js';
 import { Noise2D } from '../core/noise';
 import { hash2 } from '../core/rng';
 import type { TileMap } from '../world/mapgen';
-import { GROUND_BLEND_PRIORITY, Ground, isWater } from '../world/terrain';
+import { GROUND_BLEND_PRIORITY, Ground, isTree, isWater } from '../world/terrain';
 import { Season } from '../sim/time';
-import { ART_ICE, ART_SNOWPEAK, SHADOW_ALPHA, TILE, VARIANTS, buildSeasonArt, type SeasonArt } from './tileArt';
+import { ART_ICE, ART_SNOWPEAK, FSIZE, FVARIANTS, SHADOW_ALPHA, TILE, VARIANTS, buildSeasonArt, type SeasonArt } from './tileArt';
 
 export const CHUNK_TILES = 32;
 const CHUNK_PX = CHUNK_TILES * TILE;
 const BLEND = 5; // pixels of dithered blending at tile edges
+const WARP_CELL = 4; // resolution of the boundary warp field, in pixels
+const WARP_AMP = 7; // how far boundaries wander, in pixels
+const FEATURE_MARGIN = 2; // tiles outside a chunk whose sprites can reach into it
 
 interface Chunk {
   cx: number;
@@ -19,9 +22,12 @@ interface Chunk {
   dirty: boolean;
 }
 
+const FLOWER_COLORS = [0xffd8dcc8, 0xff4ac1e3, 0xffa88ac9, 0xffd6a68f, 0xff5a7ae0, 0xffe8e8f0].map((c) => c >>> 0);
+
 /**
  * Draws the ground and everything standing on it into large chunk textures.
- * Chunks are redrawn only when something changes: a season turns, a tree is cut.
+ * Ground boundaries are pushed around by a smooth warp field so they wander naturally
+ * instead of following tile edges. Chunks are redrawn only when something changes.
  */
 export class TerrainRenderer {
   readonly container = new Container();
@@ -30,16 +36,40 @@ export class TerrainRenderer {
   private readonly chunksY: number;
   private art!: SeasonArt;
   private season: Season | -1 = -1;
-  /** Per-tile brightness from hillshading and broad color drift. */
-  private readonly shade: Float32Array;
+  private readonly W: number;
+  private readonly H: number;
+  /** Brightness and color tint at tile corners, interpolated across each tile. */
+  private readonly vShade: Float32Array;
+  private readonly vTintR: Float32Array;
+  private readonly vTintB: Float32Array;
   private readonly variant: Uint8Array;
+  private readonly artId: Uint8Array;
+  private readonly flowerDensity: Uint8Array;
+  private readonly flowerColor: Uint8Array;
+  private readonly featureLook: Float32Array; // per-instance brightness
+  private readonly warpX: Int8Array;
+  private readonly warpY: Int8Array;
+  private readonly warpW: number;
 
   constructor(private readonly map: TileMap) {
-    this.chunksX = Math.ceil(map.width / CHUNK_TILES);
-    this.chunksY = Math.ceil(map.height / CHUNK_TILES);
-    this.shade = new Float32Array(map.width * map.height);
-    this.variant = new Uint8Array(map.width * map.height);
-    this.computeShading();
+    this.W = map.width;
+    this.H = map.height;
+    this.chunksX = Math.ceil(this.W / CHUNK_TILES);
+    this.chunksY = Math.ceil(this.H / CHUNK_TILES);
+    const N = this.W * this.H;
+    const V = (this.W + 1) * (this.H + 1);
+    this.vShade = new Float32Array(V);
+    this.vTintR = new Float32Array(V);
+    this.vTintB = new Float32Array(V);
+    this.variant = new Uint8Array(N);
+    this.artId = new Uint8Array(N);
+    this.flowerDensity = new Uint8Array(N);
+    this.flowerColor = new Uint8Array(N);
+    this.featureLook = new Float32Array(N);
+    this.warpW = Math.ceil((this.W * TILE) / WARP_CELL);
+    this.warpX = new Int8Array(this.warpW * this.warpW);
+    this.warpY = new Int8Array(this.warpW * this.warpW);
+    this.computeFields();
     for (let cy = 0; cy < this.chunksY; cy++) {
       for (let cx = 0; cx < this.chunksX; cx++) {
         const pixels = new Uint32Array(CHUNK_PX * CHUNK_PX);
@@ -63,30 +93,30 @@ export class TerrainRenderer {
   }
 
   get pixelWidth(): number {
-    return this.map.width * TILE;
+    return this.W * TILE;
   }
   get pixelHeight(): number {
-    return this.map.height * TILE;
+    return this.H * TILE;
   }
 
   setSeason(season: Season): void {
     if (season === this.season) return;
     this.season = season;
     this.art = buildSeasonArt(season, this.map.biome);
+    for (let i = 0; i < this.W * this.H; i++) this.artId[i] = this.artFor(i);
     for (const c of this.chunks) c.dirty = true;
   }
 
-  /** Marks the chunk holding a tile for redrawing, e.g. after a tree is felled. */
+  /** Marks the chunks a tile's drawing touches for redrawing, e.g. after a tree is felled. */
   invalidateTile(x: number, y: number): void {
-    const cx = Math.floor(x / CHUNK_TILES);
-    const cy = Math.floor(y / CHUNK_TILES);
-    const c = this.chunks[cy * this.chunksX + cx];
-    if (c) c.dirty = true;
-    // Edge blending reaches into neighbouring chunks.
-    if (x % CHUNK_TILES === 0 && cx > 0) this.chunks[cy * this.chunksX + cx - 1].dirty = true;
-    if (x % CHUNK_TILES === CHUNK_TILES - 1 && cx < this.chunksX - 1) this.chunks[cy * this.chunksX + cx + 1].dirty = true;
-    if (y % CHUNK_TILES === 0 && cy > 0) this.chunks[(cy - 1) * this.chunksX + cx].dirty = true;
-    if (y % CHUNK_TILES === CHUNK_TILES - 1 && cy < this.chunksY - 1) this.chunks[(cy + 1) * this.chunksX + cx].dirty = true;
+    const reach = FEATURE_MARGIN * TILE;
+    for (const c of this.chunks) {
+      const x0 = c.cx * CHUNK_PX - reach;
+      const y0 = c.cy * CHUNK_PX - reach;
+      const px = x * TILE;
+      const py = y * TILE;
+      if (px + TILE > x0 && px < x0 + CHUNK_PX + reach * 2 && py + TILE > y0 && py < y0 + CHUNK_PX + reach * 2) c.dirty = true;
+    }
   }
 
   get pendingChunks(): number {
@@ -95,10 +125,7 @@ export class TerrainRenderer {
     return n;
   }
 
-  /**
-   * Redraws dirty chunks within a time budget, visible ones first.
-   * The view rectangle is in world pixels.
-   */
+  /** Redraws dirty chunks within a time budget, nearest the view first. View is in world pixels. */
   update(view: { x: number; y: number; w: number; h: number }, budgetMs = 8): void {
     const start = performance.now();
     const dirty = this.chunks.filter((c) => c.dirty);
@@ -112,48 +139,78 @@ export class TerrainRenderer {
     }
   }
 
-  /** Draws everything now; used while the loading screen is up. */
-  drawAll(): void {
-    for (const c of this.chunks) if (c.dirty) this.drawChunk(c);
-  }
-
-  private computeShading(): void {
+  private computeFields(): void {
     const { width: W, height: H, elevation, ground, seed } = this.map;
     const drift = new Noise2D(seed ^ 0xabcdef);
+    const hue = new Noise2D(seed ^ 0x13579b);
+    const flowers = new Noise2D(seed ^ 0x24680a);
+    const warp = new Noise2D(seed ^ 0x777001);
+    const tileShade = new Float32Array(W * H);
+    const tileTintR = new Float32Array(W * H);
+    const tileTintB = new Float32Array(W * H);
     const e = (x: number, y: number): number => elevation[Math.min(H - 1, Math.max(0, y)) * W + Math.min(W - 1, Math.max(0, x))];
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) {
         const i = y * W + x;
         const g = ground[i];
-        let s = 1 + (drift.fbm(x / 18, y / 18, 3) - 0.5) * 0.12;
+        let s = 1 + (drift.fbm(x / 18, y / 18, 3) - 0.5) * 0.14 + (drift.value(x / 4 + 99, y / 4) - 0.5) * 0.05;
         if (!isWater(g)) {
           // Light from the upper left: slopes facing it are brighter.
           const dzdx = e(x + 1, y) - e(x - 1, y);
           const dzdy = e(x, y + 1) - e(x, y - 1);
           const k = g === Ground.Mountain || g === Ground.Rock ? 0.022 : 0.014;
           s += Math.max(-0.2, Math.min(0.2, -(dzdx + dzdy) * k));
-        } else if (g === Ground.DeepWater) {
-          s *= 0.94;
+          // Broad patches drift warmer (dry) or cooler (lush).
+          const h = (hue.fbm(x / 26, y / 26, 3) - 0.5) * 2;
+          tileTintR[i] = 1 + h * 0.07;
+          tileTintB[i] = 1 - h * 0.08;
+        } else {
+          if (g === Ground.DeepWater) s *= 0.94;
+          tileTintR[i] = 1;
+          tileTintB[i] = 1;
         }
-        this.shade[i] = s;
+        tileShade[i] = s;
         this.variant[i] = Math.floor(hash2(x, y, seed + 3) * VARIANTS);
+        // Flower meadows come in patches, each with a dominant color.
+        const fd = flowers.fbm(x / 12, y / 12, 3);
+        this.flowerDensity[i] = Math.round(Math.max(0, (fd - 0.55) / 0.45) * 255);
+        this.flowerColor[i] = Math.floor(flowers.value(x / 9 + 50, y / 9 + 50) * FLOWER_COLORS.length) % FLOWER_COLORS.length;
+        this.featureLook[i] = 0.86 + hash2(x, y, seed + 17) * 0.26;
       }
     }
-  }
-
-  /** Average shade of the (up to) four tiles meeting at a tile corner. */
-  private cornerShade(cx: number, cy: number): number {
-    const { width: W, height: H } = this.map;
-    let sum = 0;
-    let n = 0;
-    for (let y = cy - 1; y <= cy; y++) {
-      for (let x = cx - 1; x <= cx; x++) {
-        if (x < 0 || y < 0 || x >= W || y >= H) continue;
-        sum += this.shade[y * W + x];
-        n++;
+    // Corner values: the average of the tiles meeting there.
+    for (let vy = 0; vy <= H; vy++) {
+      for (let vx = 0; vx <= W; vx++) {
+        let s = 0;
+        let r = 0;
+        let b = 0;
+        let n = 0;
+        for (let y = vy - 1; y <= vy; y++) {
+          for (let x = vx - 1; x <= vx; x++) {
+            if (x < 0 || y < 0 || x >= W || y >= H) continue;
+            const i = y * W + x;
+            s += tileShade[i];
+            r += tileTintR[i];
+            b += tileTintB[i];
+            n++;
+          }
+        }
+        const v = vy * (W + 1) + vx;
+        this.vShade[v] = s / n;
+        this.vTintR[v] = r / n;
+        this.vTintB[v] = b / n;
       }
     }
-    return n ? sum / n : 1;
+    // The warp field that makes boundaries wander.
+    const ww = this.warpW;
+    for (let cy = 0; cy < ww; cy++) {
+      for (let cx = 0; cx < ww; cx++) {
+        const u = (cx * WARP_CELL) / 22;
+        const v = (cy * WARP_CELL) / 22;
+        this.warpX[cy * ww + cx] = Math.round((warp.fbm(u, v, 3) - 0.5) * 2 * WARP_AMP + (warp.value(u * 4, v * 4 + 40) - 0.5) * 3);
+        this.warpY[cy * ww + cx] = Math.round((warp.fbm(u + 70, v + 30, 3) - 0.5) * 2 * WARP_AMP + (warp.value(u * 4 + 40, v * 4) - 0.5) * 3);
+      }
+    }
   }
 
   /** Which art tile a ground tile uses this season. */
@@ -170,118 +227,126 @@ export class TerrainRenderer {
   }
 
   private drawChunk(c: Chunk): void {
-    const { width: W, height: H, ground, feature, seed } = this.map;
+    const W = this.W;
+    const H = this.H;
+    const { ground, feature, seed } = this.map;
     const art = this.art;
     const out = c.pixels;
-    const tx0 = c.cx * CHUNK_TILES;
-    const ty0 = c.cy * CHUNK_TILES;
+    const maxPX = W * TILE - 1;
+    const maxPY = H * TILE - 1;
     const foam = 0xffc8dcdc >>> 0;
+    const flowersOn = this.season === Season.Spring || this.season === Season.Summer;
+    const ww = this.warpW;
+    const V = W + 1;
 
-    for (let ty = ty0; ty < Math.min(H, ty0 + CHUNK_TILES); ty++) {
-      for (let tx = tx0; tx < Math.min(W, tx0 + CHUNK_TILES); tx++) {
+    // ---- ground, pixel by pixel ----
+    for (let py = 0; py < CHUNK_PX; py++) {
+      const wy = c.cy * CHUNK_PX + py;
+      if (wy > maxPY) break;
+      for (let px = 0; px < CHUNK_PX; px++) {
+        const wx = c.cx * CHUNK_PX + px;
+        if (wx > maxPX) break;
+        // Sample the map at a warped position, so tile boundaries wander.
+        const cell = (wy >> 2) * ww + (wx >> 2);
+        let sx = wx + this.warpX[cell];
+        let sy = wy + this.warpY[cell];
+        sx = sx < 0 ? 0 : sx > maxPX ? maxPX : sx;
+        sy = sy < 0 ? 0 : sy > maxPY ? maxPY : sy;
+        const tx = sx >> 4;
+        const ty = sy >> 4;
+        const lx = sx & 15;
+        const ly = sy & 15;
         const i = ty * W + tx;
         const g = ground[i] as Ground;
-        const a = this.artFor(i);
-        const own = art.ground[a][this.variant[i]];
+        const p = ly * TILE + lx;
+        let col = art.ground[this.artId[i]][this.variant[i]][p];
         const pri = GROUND_BLEND_PRIORITY[g];
-        // Shading is interpolated across the tile from its corners, so slopes look smooth.
-        const k00 = this.cornerShade(tx, ty);
-        const k10 = this.cornerShade(tx + 1, ty);
-        const k01 = this.cornerShade(tx, ty + 1);
-        const k11 = this.cornerShade(tx + 1, ty + 1);
-        const water = isWater(g);
+        const water = g === Ground.ShallowWater || g === Ground.DeepWater;
 
-        // Neighbours: left, right, up, down.
-        const nIdx = [tx > 0 ? i - 1 : -1, tx < W - 1 ? i + 1 : -1, ty > 0 ? i - W : -1, ty < H - 1 ? i + W : -1];
-        const nArt: (Uint32Array | null)[] = [null, null, null, null];
-        const nLand = [false, false, false, false];
-        const nMountain = [false, false, false, false];
-        for (let n = 0; n < 4; n++) {
-          const j = nIdx[n];
-          if (j < 0) continue;
-          const ng = ground[j] as Ground;
-          nLand[n] = !isWater(ng);
-          nMountain[n] = ng === Ground.Mountain;
-          if (GROUND_BLEND_PRIORITY[ng] > pri && ng !== Ground.Mountain) {
-            nArt[n] = art.ground[this.artFor(j)][this.variant[j]];
+        // Dithered blend toward higher-priority neighbours, near this tile's edges.
+        const dl = lx;
+        const dr = 15 - lx;
+        const du = ly;
+        const dd = 15 - ly;
+        let b = 0;
+        if (dl < BLEND && tx > 0) b = this.blendFrom(i - 1, pri, dl, wx, wy, 0, p);
+        if (!b && dr < BLEND && tx < W - 1) b = this.blendFrom(i + 1, pri, dr, wx, wy, 1, p);
+        if (!b && du < BLEND && ty > 0) b = this.blendFrom(i - W, pri, du, wx, wy, 2, p);
+        if (!b && dd < BLEND && ty < H - 1) b = this.blendFrom(i + W, pri, dd, wx, wy, 3, p);
+        if (b) col = b;
+
+        // Shading and tint interpolated from the tile corners.
+        const fx = (lx + 0.5) / TILE;
+        const fy = (ly + 0.5) / TILE;
+        const v00 = ty * V + tx;
+        const w00 = (1 - fx) * (1 - fy);
+        const w10 = fx * (1 - fy);
+        const w01 = (1 - fx) * fy;
+        const w11 = fx * fy;
+        let k = this.vShade[v00] * w00 + this.vShade[v00 + 1] * w10 + this.vShade[v00 + V] * w01 + this.vShade[v00 + V + 1] * w11;
+        const tr = this.vTintR[v00] * w00 + this.vTintR[v00 + 1] * w10 + this.vTintR[v00 + V] * w01 + this.vTintR[v00 + V + 1] * w11;
+        const tb = this.vTintB[v00] * w00 + this.vTintB[v00 + 1] * w10 + this.vTintB[v00 + V] * w01 + this.vTintB[v00 + V + 1] * w11;
+
+        if (water) {
+          // Foam where water meets land.
+          const land = (j: number): boolean => !isWater(ground[j]);
+          if ((dl <= 1 && tx > 0 && land(i - 1)) || (dr <= 1 && tx < W - 1 && land(i + 1)) || (du <= 1 && ty > 0 && land(i - W)) || (dd <= 1 && ty < H - 1 && land(i + W))) {
+            const edge = Math.min(tx > 0 && land(i - 1) ? dl : 9, tx < W - 1 && land(i + 1) ? dr : 9, ty > 0 && land(i - W) ? du : 9, ty < H - 1 && land(i + W) ? dd : 9);
+            if (edge === 0 || hash2(wx, wy, seed + 40) < 0.4) col = foam;
+          }
+        } else if (g === Ground.Mountain) {
+          // Cliffs: darken toward a drop, catch light at the top edge.
+          if (ty < H - 1 && ground[i + W] !== Ground.Mountain && ly >= TILE - 5) k *= 0.62 + (TILE - 1 - ly) * 0.07;
+          if (ty > 0 && ground[i - W] !== Ground.Mountain && ly <= 1) k *= 1.18;
+        } else {
+          if (ty > 0 && ground[i - W] === Ground.Mountain && ly <= 2) k *= 0.72 + ly * 0.08;
+          // Flower patches in spring and summer.
+          if (flowersOn && (g === Ground.Grass || g === Ground.Meadow) && this.flowerDensity[i] > 0 && this.artId[i] === g) {
+            const h = hash2(wx, wy, seed + 55);
+            if (h < (this.flowerDensity[i] / 255) * 0.05) {
+              col = FLOWER_COLORS[h < (this.flowerDensity[i] / 255) * 0.012 ? (this.flowerColor[i] + 2) % FLOWER_COLORS.length : this.flowerColor[i]];
+            }
           }
         }
-        const isMountain = g === Ground.Mountain;
-        const mountainAbove = nMountain[2];
-
-        const ox = (tx - tx0) * TILE;
-        const oy = (ty - ty0) * TILE;
-        for (let py = 0; py < TILE; py++) {
-          const wy = ty * TILE + py;
-          for (let px = 0; px < TILE; px++) {
-            const wx = tx * TILE + px;
-            const p = py * TILE + px;
-            let col = own[p];
-            const fx = (px + 0.5) / TILE;
-            const fy = (py + 0.5) / TILE;
-            let kk = (k00 * (1 - fx) + k10 * fx) * (1 - fy) + (k01 * (1 - fx) + k11 * fx) * fy;
-            // Dithered blending toward higher-priority neighbours.
-            const dist = [px, TILE - 1 - px, py, TILE - 1 - py];
-            for (let n = 0; n < 4; n++) {
-              const na = nArt[n];
-              if (!na || dist[n] >= BLEND) continue;
-              const chance = ((BLEND - dist[n]) / BLEND) * 0.7;
-              if (hash2(wx, wy, seed + n) < chance) {
-                col = na[p];
-                break;
-              }
-            }
-            // Shoreline foam on water next to land.
-            if (water) {
-              for (let n = 0; n < 4; n++) {
-                if (!nLand[n]) continue;
-                if (dist[n] === 0 || (dist[n] === 1 && hash2(wx, wy, seed + 40) < 0.35)) {
-                  col = foam;
-                }
-              }
-            }
-            // Cliffs: mountain tiles darken toward a drop and catch light at their top edge.
-            if (isMountain) {
-              if (!nMountain[3] && py >= TILE - 5) kk *= 0.62 + (TILE - 1 - py) * 0.07;
-              if (!mountainAbove && py <= 1) kk *= 1.18;
-            } else if (mountainAbove && py <= 2) {
-              kk *= 0.72 + py * 0.08; // shadow at the foot of a cliff
-            }
-            out[(oy + py) * CHUNK_PX + ox + px] = shadePixel(col, kk);
-          }
-        }
-
+        out[py * CHUNK_PX + px] = shadeTint(col, k, tr, tb);
       }
     }
 
-    // Features in a second pass, row by row so lower sprites overlap upper ones. Sprites are
-    // nudged off-center for a natural look, so tiles just outside the chunk can reach in.
-    const x0 = Math.max(0, tx0 - 1);
-    const x1 = Math.min(W - 1, tx0 + CHUNK_TILES);
-    const y0 = Math.max(0, ty0 - 1);
-    const y1 = Math.min(H - 1, ty0 + CHUNK_TILES);
+    // ---- features, row by row so lower sprites overlap upper ones ----
+    const tx0 = c.cx * CHUNK_TILES;
+    const ty0 = c.cy * CHUNK_TILES;
+    const x0 = Math.max(0, tx0 - FEATURE_MARGIN);
+    const x1 = Math.min(W - 1, tx0 + CHUNK_TILES + FEATURE_MARGIN - 1);
+    const y0 = Math.max(0, ty0 - FEATURE_MARGIN);
+    const y1 = Math.min(H - 1, ty0 + CHUNK_TILES + FEATURE_MARGIN - 1);
+    const half = FSIZE / 2;
     for (let ty = y0; ty <= y1; ty++) {
       for (let tx = x0; tx <= x1; tx++) {
         const i = ty * W + tx;
         const f = feature[i];
         if (!f) continue;
-        const spr = art.feature[f][(this.variant[i] + f) % VARIANTS];
-        const fk = 0.55 + 0.45 * this.shade[i];
-        const jx = Math.floor(hash2(tx, ty, seed + 71) * 7) - 3;
-        const jy = Math.floor(hash2(tx, ty, seed + 72) * 5) - 2;
-        const ox = (tx - tx0) * TILE + jx;
-        const oy = (ty - ty0) * TILE + jy;
-        for (let py = 0; py < TILE; py++) {
-          const yy = oy + py;
+        const v = Math.floor(hash2(tx, ty, seed + 70) * FVARIANTS);
+        const spr = art.feature[f][v];
+        // Trees wander well off the grid; small plants a little.
+        const reach = isTree(f) ? 6 : 4;
+        const jx = Math.floor(hash2(tx, ty, seed + 71) * (reach * 2 + 1)) - reach;
+        const jy = Math.floor(hash2(tx, ty, seed + 72) * (reach * 2 + 1)) - reach;
+        const ox = (tx - tx0) * TILE + TILE / 2 - half + jx;
+        const oy = (ty - ty0) * TILE + TILE / 2 - half + jy;
+        const vk = ty * V + tx;
+        const fk = (0.55 + 0.45 * this.vShade[vk]) * this.featureLook[i];
+        const tint = 0.94 + hash2(tx, ty, seed + 73) * 0.12; // slight warm/cool shift per plant
+        for (let sy = 0; sy < FSIZE; sy++) {
+          const yy = oy + sy;
           if (yy < 0 || yy >= CHUNK_PX) continue;
-          for (let px = 0; px < TILE; px++) {
-            const xx = ox + px;
+          for (let sx = 0; sx < FSIZE; sx++) {
+            const xx = ox + sx;
             if (xx < 0 || xx >= CHUNK_PX) continue;
-            const s = spr[py * TILE + px];
+            const s = spr[sy * FSIZE + sx];
             const alpha = s >>> 24;
             if (alpha === 0) continue;
             const o = yy * CHUNK_PX + xx;
-            out[o] = alpha === SHADOW_ALPHA ? shadePixel(out[o], 0.7) : shadePixel(s, fk);
+            out[o] = alpha === SHADOW_ALPHA ? shadeTint(out[o], 0.68, 1, 1.02) : shadeTint(s, fk, tint, 2 - tint);
           }
         }
       }
@@ -290,12 +355,20 @@ export class TerrainRenderer {
     c.sprite.visible = true;
     c.dirty = false;
   }
+
+  /** A neighbour's pixel to show near the shared edge (dithered), or 0 for none. */
+  private blendFrom(j: number, pri: number, dist: number, wx: number, wy: number, n: number, p: number): number {
+    const ng = this.map.ground[j];
+    if (GROUND_BLEND_PRIORITY[ng] <= pri || ng === Ground.Mountain) return 0;
+    const chance = ((BLEND - dist) / BLEND) * 0.7;
+    if (hash2(wx, wy, this.map.seed + n) >= chance) return 0;
+    return this.art.ground[this.artId[j]][this.variant[j]][p];
+  }
 }
 
-function shadePixel(c: number, k: number): number {
-  if (k === 1) return c;
-  const r = Math.min(255, (c & 255) * k);
+function shadeTint(c: number, k: number, tr: number, tb: number): number {
+  const r = Math.min(255, (c & 255) * k * tr);
   const g = Math.min(255, ((c >>> 8) & 255) * k);
-  const b = Math.min(255, ((c >>> 16) & 255) * k);
+  const b = Math.min(255, ((c >>> 16) & 255) * k * tb);
   return ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0;
 }

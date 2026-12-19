@@ -1,0 +1,56 @@
+import { Container, Sprite } from 'pixi.js';
+import { Activity, type Population } from '../sim/population';
+import { FRAME_LYING, buildPeopleAtlas, type PeopleAtlas } from './peopleArt';
+import { TILE } from './tileArt';
+
+/** One sprite per person, positioned, turned and animated every frame; off-screen ones are hidden. */
+export class PeopleRenderer {
+  readonly container = new Container();
+  private readonly atlas: PeopleAtlas;
+  private readonly sprites: Sprite[] = [];
+  selected = -1;
+
+  constructor(private readonly pop: Population) {
+    this.atlas = buildPeopleAtlas();
+    // Sorted by zIndex (screen height) so people overlap in the right order.
+    this.container.sortableChildren = true;
+  }
+
+  update(view: { x: number; y: number; w: number; h: number }): void {
+    const pop = this.pop;
+    while (this.sprites.length < pop.count) {
+      const s = new Sprite();
+      s.anchor.set(0.5, 0.5);
+      this.sprites.push(s);
+      this.container.addChild(s);
+    }
+    const margin = TILE * 2;
+    const x0 = view.x - margin;
+    const y0 = view.y - margin;
+    const x1 = view.x + view.w + margin;
+    const y1 = view.y + view.h + margin;
+    for (let i = 0; i < pop.count; i++) {
+      const s = this.sprites[i];
+      if (!pop.alive[i]) {
+        s.visible = false;
+        continue;
+      }
+      const px = pop.x[i] * TILE;
+      const py = pop.y[i] * TILE;
+      if (px < x0 || px > x1 || py < y0 || py > y1) {
+        s.visible = false;
+        continue;
+      }
+      s.visible = true;
+      s.position.set(px, py);
+      let frame = 0;
+      const act = pop.activity[i];
+      if (act === Activity.Sleeping) frame = FRAME_LYING;
+      else if (act === Activity.Walking) frame = 1 + (Math.floor(pop.anim[i] * 3.2) % 4 === 3 ? 1 : Math.floor(pop.anim[i] * 3.2) % 4);
+      else if (act === Activity.Eating) frame = Math.floor(pop.anim[i] + performance.now() / 400 + i) % 2 === 0 ? 0 : 2;
+      s.texture = this.atlas.frame(pop.race[i], pop.look[i], pop.dir[i], frame);
+      if (s.zIndex !== Math.round(py)) s.zIndex = Math.round(py);
+      s.tint = i === this.selected ? 0xfff0a0 : 0xffffff;
+    }
+  }
+}

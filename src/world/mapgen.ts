@@ -14,7 +14,7 @@ export interface TileMap {
   elevation: Uint8Array;
   /** 0..255 soil fertility for farming. */
   fertility: Uint8Array;
-  /** Tile where settlers arrive (on the map edge). */
+  /** Tile where the first people arrive (on the map edge). */
   landing: { x: number; y: number };
 }
 
@@ -165,41 +165,43 @@ export function generateMap(seed: number, biome: Biome, size = MAP_SIZE): TileMa
     }
   }
 
-  // Vegetation.
+  // Vegetation. Forests thin out gradually at their edges, have clearings and groves of
+  // different species, and lone trees and thickets dot the open land.
+  const speciesNoise = new Noise2D(seed ^ 0x3c3c);
+  const clearingNoise = new Noise2D(seed ^ 0x5a5a);
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       const i = y * W + x;
       const g = ground[i];
       if (isWater(g) || g === Ground.Mountain) continue;
-      const fn = forestNoise.fbm(x / 28, y / 28, 4);
+      const fn = forestNoise.fbm(x / 30, y / 30, 5) + (forestNoise.value(x / 5, y / 5) - 0.5) * 0.06;
       const h = hash2(x, y, seed);
       const h2 = hash2(x, y, seed + 99);
       const density = biome.forest;
-      // Forest patches: noise above a threshold set by the biome's forest cover.
       const threshold = 0.72 - density * 0.42;
-      const inForest = fn > threshold && g !== Ground.Sand && g !== Ground.Marsh;
-      if (inForest) {
-        const core = smoothstep(threshold, threshold + 0.12, fn);
-        if (h < 0.35 + core * 0.6) {
-          if (core > 0.45 && (g === Ground.Grass || g === Ground.Dirt || g === Ground.Meadow || g === Ground.Clay)) ground[i] = Ground.ForestFloor;
-          const coldBias = (elevation[i] / 255) * 0.5;
-          if (biome.warmth > 0.8 && h2 < 0.75) feature[i] = Feature.TreeJungle;
-          else if (h2 < biome.conifer + coldBias - 0.1) feature[i] = Feature.TreeConifer;
-          else feature[i] = h2 > 0.985 ? Feature.FruitTree : Feature.TreeBroadleaf;
-          continue;
-        }
-        if (h < 0.85 && h2 < 0.12) {
-          feature[i] = Feature.BerryBush;
-          continue;
-        }
+      // 0 outside, rising smoothly to 1 deep in the forest.
+      const core = smoothstep(threshold - 0.06, threshold + 0.14, fn);
+      const clearing = smoothstep(0.66, 0.76, clearingNoise.fbm(x / 14, y / 14, 3));
+      const cover = core * (1 - clearing * 0.9);
+      const canGrow = g !== Ground.Sand && g !== Ground.Marsh;
+      if (canGrow && h < cover * 0.92) {
+        if (cover > 0.55 && (g === Ground.Grass || g === Ground.Dirt || g === Ground.Meadow || g === Ground.Clay)) ground[i] = Ground.ForestFloor;
+        feature[i] = pickTree(biome, speciesNoise.fbm(x / 22, y / 22, 3), h2, elevation[i] / 255);
+        continue;
       }
-      // Scattered growth outside forests.
-      if (g === Ground.Marsh && h < 0.35) feature[i] = Feature.Reeds;
-      else if (g === Ground.Marsh && h < 0.38) feature[i] = Feature.DeadTree;
-      else if ((g === Ground.Grass || g === Ground.Meadow) && h < 0.012 + density * 0.02) {
-        feature[i] = biome.conifer > 0.6 ? Feature.TreeConifer : h2 < 0.15 ? Feature.FruitTree : Feature.TreeBroadleaf;
-      } else if ((g === Ground.Grass || g === Ground.Meadow || g === Ground.Tundra || g === Ground.Dirt) && h < 0.03 + (1 - density) * 0.02) {
-        feature[i] = h2 < 0.25 && biome.warmth > 0.2 ? Feature.BerryBush : Feature.Shrub;
+      if (canGrow && core > 0.15 && h < cover * 0.92 + (1 - cover * 0.92) * 0.5) {
+        // Undergrowth between the trunks and along forest edges.
+        feature[i] = h2 < 0.55 ? Feature.Fern : h2 < 0.75 && biome.warmth > 0.2 ? Feature.BerryBush : Feature.Shrub;
+        continue;
+      }
+      // Open land: lone trees, small copses and thickets.
+      const copse = smoothstep(0.7, 0.82, speciesNoise.value(x / 6 + 40, y / 6 + 40));
+      if (g === Ground.Marsh && h < 0.33) feature[i] = Feature.Reeds;
+      else if (g === Ground.Marsh && h < 0.36) feature[i] = Feature.DeadTree;
+      else if ((g === Ground.Grass || g === Ground.Meadow || g === Ground.Dirt) && h < 0.006 + density * 0.012 + copse * 0.35 * Math.max(0.2, density)) {
+        feature[i] = h2 < 0.12 && biome.warmth > 0.3 ? Feature.FruitTree : pickTree(biome, speciesNoise.fbm(x / 22, y / 22, 3), hash2(x, y, seed + 5), elevation[i] / 255);
+      } else if ((g === Ground.Grass || g === Ground.Meadow || g === Ground.Tundra || g === Ground.Dirt) && h < 0.015 + copse * 0.2 + (1 - density) * 0.01) {
+        feature[i] = h2 < 0.3 && biome.warmth > 0.2 ? Feature.BerryBush : Feature.Shrub;
       }
     }
   }
@@ -262,6 +264,17 @@ export function generateMap(seed: number, biome: Biome, size = MAP_SIZE): TileMa
   }
 
   return { width: W, height: H, seed, biome, ground, feature, elevation, fertility, landing };
+}
+
+/** Chooses a tree species from the biome, a grove-scale noise value and the height. */
+function pickTree(biome: Biome, grove: number, h: number, height: number): Feature {
+  if (biome.warmth > 0.8) return h < 0.8 ? Feature.TreeJungle : Feature.TreeBroadleaf;
+  // Conifers dominate cold places and high ground; groves of one kind form where the noise says.
+  const coniferShare = Math.min(1, biome.conifer + height * 0.4 + (grove - 0.5) * 0.9);
+  if (h < coniferShare) return grove > 0.55 && biome.warmth > 0.25 ? Feature.TreePine : Feature.TreeConifer;
+  if (biome.warmth < 0.6 && grove < 0.42 && h > 0.6) return Feature.TreeBirch;
+  if (h > 0.97) return Feature.FruitTree;
+  return Feature.TreeBroadleaf;
 }
 
 function touches(ground: Uint8Array, W: number, H: number, x: number, y: number, g: Ground): boolean {
@@ -406,7 +419,7 @@ function paintWater(ground: Uint8Array, moist: Float32Array, W: number, H: numbe
   }
 }
 
-/** Settlers arrive at a walkable, open spot on a map edge, preferring flat fertile ground. */
+/** The first people arrive at a walkable, open spot on a map edge, preferring flat fertile ground. */
 function findLanding(ground: Uint8Array, feature: Uint8Array, W: number, H: number, rng: Rng): { x: number; y: number } {
   let best = { x: W >> 1, y: H >> 1 };
   let bestScore = -Infinity;

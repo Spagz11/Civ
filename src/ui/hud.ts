@@ -19,6 +19,18 @@ export interface TileInfo {
   walkable: boolean;
 }
 
+export interface PersonInfo {
+  name: string;
+  race: string;
+  raceColor: string;
+  sex: string;
+  age: number;
+  doing: string;
+  hunger: number; // 0 full .. 1 starving
+  energy: number;
+  health: number;
+}
+
 const SEASON_COLORS = ['#8fc25a', '#d9c441', '#d9792e', '#c8dceb'];
 
 /** Pixel icons as tiny SVGs: each string row is one pixel row. */
@@ -83,8 +95,8 @@ export class Hud {
     const stats = h(
       'div',
       { class: 'stats panel' },
-      stat('population', 'people', ICONS.pop, 'Population: your settlers. More arrive through births and immigration.'),
-      stat('food', 'food', ICONS.food, 'Food in storage. Eight settlers eat about 8 a day.'),
+      stat('population', 'people', ICONS.pop, 'Population: everyone living in your settlement. More arrive through births and immigration.'),
+      stat('food', 'food', ICONS.food, 'Food in storage. Each person eats about 1 a day.'),
       stat('wood', 'wood', ICONS.wood, 'Wood for building and firewood.'),
       stat('stone', 'stone', ICONS.stone, 'Stone for building.'),
       stat('coin', 'coin', ICONS.coin, 'Coin for trade with other kingdoms.'),
@@ -139,6 +151,44 @@ export class Hud {
       [Season.Winter]: harsh ? 'Winter has come. Keep everyone fed and warm.' : 'The wet season begins.',
     };
     toast(this.root.parentElement!, lines[season], true, 4000);
+  }
+
+  /** Shows or refreshes the card for a person. Pass null to close it. */
+  showPerson(info: PersonInfo | null, onClose?: () => void): void {
+    if (!info) {
+      this.sheet?.remove();
+      this.sheet = null;
+      return;
+    }
+    const pct = (v: number): string => `${Math.round(Math.max(0, Math.min(1, v)) * 100)}%`;
+    const bar = (label: string, v: number, color: string): HTMLElement[] => [
+      h('span', { class: 'k' }, label),
+      h('div', { class: 'meter', style: { marginTop: '6px' } }, h('div', { style: { width: pct(v), background: color } })),
+    ];
+    const existing = this.sheet?.dataset.person === info.name ? this.sheet : null;
+    const body = h(
+      'div',
+      { class: 'kv' },
+      h('span', { class: 'k' }, 'Race'), h('span', {}, h('span', { class: 'swatch', style: { background: info.raceColor, display: 'inline-block', width: '9px', height: '9px', borderRadius: '2px', marginRight: '5px' } }), info.race),
+      h('span', { class: 'k' }, 'Age'), h('span', {}, `${Math.floor(info.age)} years, ${info.sex}`),
+      h('span', { class: 'k' }, 'Doing'), h('span', {}, info.doing),
+      ...bar('Fed', 1 - info.hunger, info.hunger > 0.8 ? 'var(--bad)' : 'var(--good)'),
+      ...bar('Rested', info.energy, '#6a9ac8'),
+      ...bar('Health', info.health, info.health < 0.5 ? 'var(--bad)' : '#c8a050'),
+    );
+    if (existing) {
+      existing.querySelector('.kv')!.replaceWith(body);
+      return;
+    }
+    this.sheet?.remove();
+    this.sheet = h(
+      'div',
+      { class: 'card-sheet panel' },
+      h('h4', {}, info.name, h('button', { class: 'x', onclick: () => { this.showPerson(null); onClose?.(); }, 'aria-label': 'Close' }, '×')),
+      body,
+    );
+    this.sheet.dataset.person = info.name;
+    this.root.append(this.sheet);
   }
 
   showTile(info: TileInfo | null): void {

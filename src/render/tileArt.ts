@@ -99,10 +99,6 @@ function put(buf: Pixels, x: number, y: number, c: number): void {
   if (x < 0 || y < 0 || x >= TILE || y >= TILE) return;
   buf[y * TILE + x] = c;
 }
-function get(buf: Pixels, x: number, y: number): number {
-  if (x < 0 || y < 0 || x >= TILE || y >= TILE) return 0;
-  return buf[y * TILE + x];
-}
 /** Clumpy noise inside a tile: mixes per-pixel and 2x2 grain. */
 function grain(x: number, y: number, seed: number): number {
   return hash2(x, y, seed) * 0.5 + hash2(x >> 1, y >> 1, seed + 1) * 0.3 + hash2(x >> 2, y >> 2, seed + 2) * 0.2;
@@ -152,7 +148,7 @@ function makeGround(art: number, season: Season, biome: Biome, variant: number):
       // Flowers in spring and summer.
       if ((season === Season.Spring || (season === Season.Summer && g === Ground.Meadow)) && g !== Ground.Tundra) {
         const colors = ['#e8e2c8', '#e3c14a', '#c98aa8', '#8fa6d6'];
-        const n = variant % 3 === 0 ? 1 : 0;
+        const n = 0; // flowers are now scattered in patches by the renderer
         for (let k = 0; k < n; k++) {
           put(buf, Math.floor(rnd(k + 20) * 14) + 1, Math.floor(rnd(k + 30) * 14) + 1, pack(hex(colors[Math.floor(rnd(k + 40) * colors.length)])));
         }
@@ -286,201 +282,317 @@ function makeGround(art: number, season: Season, biome: Biome, variant: number):
   return buf;
 }
 
-// ---------- feature sprites ----------
+// ---------- feature sprites (seen from above) ----------
 
+/** Feature sprites are 32 x 32 so big trees can spread over neighbouring tiles. */
+export const FSIZE = 32;
+export const FVARIANTS = 8;
+const FC = FSIZE / 2; // sprite center = tile center
 const SHADOW = (SHADOW_ALPHA << 24) >>> 0;
 
-function shadowEllipse(buf: Pixels, cx: number, cy: number, rx: number, ry: number): void {
-  for (let y = 0; y < TILE; y++) {
-    for (let x = 0; x < TILE; x++) {
-      const d = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2;
-      if (d <= 1 && get(buf, x, y) === 0) put(buf, x, y, SHADOW);
+function fput(buf: Pixels, x: number, y: number, c: number): void {
+  x = Math.floor(x);
+  y = Math.floor(y);
+  if (x < 0 || y < 0 || x >= FSIZE || y >= FSIZE) return;
+  buf[y * FSIZE + x] = c;
+}
+function fget(buf: Pixels, x: number, y: number): number {
+  if (x < 0 || y < 0 || x >= FSIZE || y >= FSIZE) return 0;
+  return buf[y * FSIZE + x];
+}
+const solid = (c: number): boolean => c >>> 24 === 255;
+
+interface Lobe {
+  x: number;
+  y: number;
+  r: number;
+}
+
+/** Lumpy outline: a central mass with lobes around it, different for every variant. */
+function makeLobes(R: number, count: number, rnd: (k: number) => number, spread = 0.5): Lobe[] {
+  const lobes: Lobe[] = [{ x: 0, y: 0, r: R * (0.62 + rnd(1) * 0.12) }];
+  const phase = rnd(2) * Math.PI * 2;
+  for (let k = 0; k < count; k++) {
+    const a = phase + (k / count) * Math.PI * 2 + (rnd(k + 10) - 0.5) * 0.9;
+    const d = R * (spread * (0.7 + rnd(k + 20) * 0.6));
+    lobes.push({ x: Math.cos(a) * d, y: Math.sin(a) * d, r: R * (0.32 + rnd(k + 30) * 0.28) });
+  }
+  return lobes;
+}
+
+/** How deep inside the lobes a point is (0 = outside), and the lobe it belongs to. */
+function lobeDepth(lobes: Lobe[], x: number, y: number): { depth: number; lobe: Lobe | null } {
+  let best = 0;
+  let lobe: Lobe | null = null;
+  for (const l of lobes) {
+    const d = 1 - Math.hypot(x - l.x, y - l.y) / l.r;
+    if (d > best) {
+      best = d;
+      lobe = l;
+    }
+  }
+  return { depth: best, lobe };
+}
+
+/** Draws a shadow of any shape: everything the canopy covers, shifted down and right. */
+function castShadow(buf: Pixels, inside: (x: number, y: number) => boolean, ox: number, oy: number): void {
+  for (let y = 0; y < FSIZE; y++) {
+    for (let x = 0; x < FSIZE; x++) {
+      if (inside(x - FC + 0.5 - ox, y - FC + 0.5 - oy)) fput(buf, x, y, SHADOW);
     }
   }
 }
 
-/** A shaded blob lit from the top left, with a darker rim. */
-function blob(buf: Pixels, cx: number, cy: number, rx: number, ry: number, shades: RGB[], seed: number, texture = 0.25): void {
+/**
+ * A broadleaf canopy from above: lobes like clumps of leaves, each lit from the upper left,
+ * with dark gaps between clumps and a darker rim.
+ */
+function canopy(buf: Pixels, lobes: Lobe[], shades: RGB[], seed: number, airy = 0): void {
   const n = shades.length;
-  for (let y = 0; y < TILE; y++) {
-    for (let x = 0; x < TILE; x++) {
-      const dx = (x + 0.5 - cx) / rx;
-      const dy = (y + 0.5 - cy) / ry;
-      const d = dx * dx + dy * dy;
-      if (d > 1) continue;
-      const lightDir = (-dx - dy) * 0.5 + 0.5; // 1 at top-left
-      let t = lightDir * 0.8 + (1 - d) * 0.25 + (hash2(x, y, seed) - 0.5) * texture;
-      if (d > 0.72) t -= 0.35; // rim
-      put(buf, x, y, pack(shades[Math.max(0, Math.min(n - 1, Math.floor(t * n)))]));
+  for (let y = 0; y < FSIZE; y++) {
+    for (let x = 0; x < FSIZE; x++) {
+      const lx = x - FC + 0.5;
+      const ly = y - FC + 0.5;
+      const { depth, lobe } = lobeDepth(lobes, lx, ly);
+      if (!lobe || depth <= 0) continue;
+      if (airy > 0 && depth < 0.35 && hash2(x, y, seed + 3) < airy) continue;
+      const nx = (lx - lobe.x) / lobe.r;
+      const ny = (ly - lobe.y) / lobe.r;
+      let t = 0.55 + (-nx - ny) * 0.38 + depth * 0.25;
+      // Leaf-cluster texture at 2-pixel grain.
+      t += (hash2(x >> 1, y >> 1, seed) - 0.5) * 0.35 + (hash2(x, y, seed + 1) - 0.5) * 0.12;
+      if (depth < 0.12) t -= 0.3;
+      fput(buf, x, y, pack(shades[Math.max(0, Math.min(n - 1, Math.floor(t * n)))]));
     }
   }
 }
 
 const LEAVES: Record<string, RGB[]> = {
-  spring: pal('#3f6526', '#527c30', '#6a963c', '#89b04c'),
-  summer: pal('#24401a', '#305222', '#3e652a', '#517a34'),
-  orange: pal('#6b3414', '#8c4b1c', '#b06a26', '#d08f36'),
-  yellow: pal('#6a5414', '#8a701c', '#ac8f26', '#cbb03c'),
-  red: pal('#5a1d14', '#7a2a1c', '#9c3c26', '#bc5634'),
-  wet: pal('#1f4618', '#2b5a20', '#3a7028', '#4e8834'),
-  conifer: pal('#1a3020', '#223d27', '#2c4b2f', '#3b5e3a'),
-  jungle: pal('#1c4a1e', '#286024', '#357a2c', '#4a9438'),
-  bush: pal('#28401c', '#344f22', '#43602a', '#557334'),
+  spring: pal('#2f4f1e', '#3f6526', '#527c30', '#6a963c', '#89b04c'),
+  summer: pal('#1d3415', '#26401a', '#305222', '#3e652a', '#517a34'),
+  summer2: pal('#22381a', '#2c4620', '#385a26', '#476e2e', '#5c8638'),
+  orange: pal('#4e260e', '#6b3414', '#8c4b1c', '#b06a26', '#d08f36'),
+  yellow: pal('#4e3e0e', '#6a5414', '#8a701c', '#ac8f26', '#cbb03c'),
+  red: pal('#401610', '#5a1d14', '#7a2a1c', '#9c3c26', '#bc5634'),
+  brown: pal('#3e2c18', '#56401f', '#6e5428', '#866a34', '#9a7e42'),
+  wet: pal('#163614', '#1f4618', '#2b5a20', '#3a7028', '#4e8834'),
+  birch: pal('#3e5a22', '#4e6e28', '#628632', '#7a9e3e', '#98b852'),
+  birchAutumn: pal('#6a5a14', '#8a7618', '#aa9422', '#c8b034', '#e0cc58'),
+  conifer: pal('#132419', '#1a3020', '#223d27', '#2c4b2f', '#3b5e3a'),
+  pine: pal('#18301c', '#213e22', '#2c4e2a', '#3a6034', '#4c7440'),
+  jungle: pal('#143a16', '#1c4a1e', '#286024', '#357a2c', '#4a9438'),
+  bush: pal('#1e3216', '#28401c', '#344f22', '#43602a', '#557334'),
+  fern: pal('#2a4a1c', '#386024', '#4a782c', '#5e9036'),
 };
-const BARK = hex('#4a3524');
-const BARK_DARK = hex('#33241a');
-const BRANCH = hex('#5a4838');
+const BRANCH = hex('#4f4033');
+const BRANCH_LIGHT = hex('#6a5a48');
 
-function leavesFor(season: Season, biome: Biome, variant: number): RGB[] {
-  if (biome.winter < 0.1) return season === Season.Winter ? LEAVES.wet : LEAVES.summer;
+function broadleafShades(season: Season, biome: Biome, variant: number): RGB[] {
+  if (biome.winter < 0.1) return season === Season.Winter ? LEAVES.wet : variant % 2 ? LEAVES.summer : LEAVES.summer2;
   if (season === Season.Spring) return LEAVES.spring;
-  if (season === Season.Summer) return LEAVES.summer;
-  if (season === Season.Autumn) return [LEAVES.orange, LEAVES.yellow, LEAVES.red, LEAVES.orange, LEAVES.yellow, LEAVES.summer][variant % 6];
+  if (season === Season.Summer) return variant % 3 === 0 ? LEAVES.summer2 : LEAVES.summer;
+  if (season === Season.Autumn) return [LEAVES.orange, LEAVES.yellow, LEAVES.red, LEAVES.orange, LEAVES.brown, LEAVES.yellow, LEAVES.summer2, LEAVES.red][variant % 8];
   return LEAVES.summer;
 }
 
-function trunk(buf: Pixels, x: number, top: number, bottom: number): void {
-  for (let y = top; y <= bottom; y++) {
-    put(buf, x, y, pack(BARK));
-    put(buf, x + 1, y, pack(BARK_DARK));
+/** Bare branches seen from above: limbs radiating from the trunk, forking toward the tips. */
+function bareBranches(buf: Pixels, R: number, rnd: (k: number) => number, snow: number, seed: number): void {
+  const limbs = 5 + Math.floor(rnd(50) * 3);
+  const draw = (x0: number, y0: number, ang: number, len: number, depth: number): void => {
+    for (let s = 0; s <= len; s++) {
+      const x = FC + x0 + Math.cos(ang) * s;
+      const y = FC + y0 + Math.sin(ang) * s;
+      fput(buf, x, y, pack(depth === 0 ? BRANCH : BRANCH_LIGHT));
+      if (snow > 0.3 && hash2(Math.floor(x), Math.floor(y), seed + 8) < snow * 0.5) fput(buf, x, y - 1, pack(SNOW[3]));
+    }
+    if (depth < 1) {
+      const ex = x0 + Math.cos(ang) * len;
+      const ey = y0 + Math.sin(ang) * len;
+      draw(ex, ey, ang + 0.6, len * 0.5, depth + 1);
+      draw(ex, ey, ang - 0.6, len * 0.5, depth + 1);
+    }
+  };
+  // Shadow first, then branches.
+  for (let k = 0; k < limbs; k++) {
+    const ang = (k / limbs) * Math.PI * 2 + rnd(k + 60) * 0.8;
+    const len = R * (0.45 + rnd(k + 70) * 0.25);
+    for (let s = 0; s <= len * 1.4; s++) fput(buf, FC + 3 + Math.cos(ang) * s, FC + 3 + Math.sin(ang) * s, SHADOW);
   }
+  for (let k = 0; k < limbs; k++) {
+    const ang = (k / limbs) * Math.PI * 2 + rnd(k + 60) * 0.8;
+    draw(0, 0, ang, R * (0.45 + rnd(k + 70) * 0.25), 0);
+  }
+  fput(buf, FC, FC, pack(hex('#3a2e24')));
+  fput(buf, FC - 1, FC, pack(hex('#3a2e24')));
 }
 
-function bareCrown(buf: Pixels, cx: number, cy: number, seed: number, snow: number): void {
-  // Branches spreading up and out from the trunk top.
-  const branches = 5;
-  for (let b = 0; b < branches; b++) {
-    const ang = -Math.PI / 2 + (b - (branches - 1) / 2) * 0.45 + (hash2(b, 1, seed) - 0.5) * 0.3;
-    const len = 3.5 + hash2(b, 2, seed) * 2.5;
-    for (let s = 1; s <= len; s++) {
-      const x = Math.round(cx + Math.cos(ang) * s);
-      const y = Math.round(cy + Math.sin(ang) * s);
-      put(buf, x, y, pack(s > len - 1.5 ? scale(BRANCH, 1.15) : BRANCH));
-      if (snow > 0.3 && hash2(x, y, seed + 3) < snow * 0.7) put(buf, x, y - 1, pack(SNOW[3]));
+/** Snow resting on the upper-left, sunlit parts of whatever was drawn. */
+function snowTop(buf: Pixels, snow: number, seed: number, amount = 1): void {
+  if (snow <= 0.25) return;
+  for (let y = 0; y < FSIZE; y++) {
+    for (let x = 0; x < FSIZE; x++) {
+      const c = fget(buf, x, y);
+      if (!solid(c)) continue;
+      const exposed = !solid(fget(buf, x, y - 1)) || !solid(fget(buf, x - 1, y));
+      const lum = (c & 255) + ((c >>> 8) & 255);
+      if ((exposed || lum > 150) && hash2(x, y, seed + 9) < snow * amount * (exposed ? 0.95 : 0.4)) {
+        fput(buf, x, y, pack(SNOW[2 + (hash2(x, y, seed + 10) < 0.5 ? 1 : 0)]));
+      }
     }
   }
 }
 
+const SIZES = [0.62, 0.74, 0.84, 0.92, 1.0, 1.08, 1.18, 1.32];
+
 function makeFeature(f: Feature, season: Season, biome: Biome, variant: number): Pixels {
-  const buf = new Uint32Array(TILE * TILE);
+  const buf = new Uint32Array(FSIZE * FSIZE);
   const seed = f * 977 + variant * 31 + 5;
-  const r = (k: number): number => hash2(variant, k, seed);
+  const rnd = (k: number): number => hash2(variant, k, seed);
+  const size = SIZES[(variant * 5 + f) % SIZES.length];
   const snow = snowCover(biome, season);
-  const deciduousBare = season === Season.Winter && biome.winter >= 0.1;
+  const bare = season === Season.Winter && biome.winter >= 0.1;
 
   switch (f) {
     case Feature.TreeBroadleaf:
-    case Feature.FruitTree: {
-      const big = f === Feature.TreeBroadleaf;
-      const cx = 8 + (r(1) - 0.5) * 2;
-      const rad = big ? 5 + r(2) * 1.3 : 4 + r(2);
-      const cy = 6.5 - (big ? 0 : -1);
-      shadowEllipse(buf, cx + 2, 13.5, rad + 0.5, 2.2);
-      if (deciduousBare) {
-        trunk(buf, Math.round(cx) - 1, 7, 14);
-        bareCrown(buf, Math.round(cx) - 0.5, 7, seed, snow);
+    case Feature.FruitTree:
+    case Feature.TreeBirch: {
+      const birch = f === Feature.TreeBirch;
+      const R = (f === Feature.FruitTree ? 5.2 : birch ? 5 : 7) * size;
+      const lobes = makeLobes(R, birch ? 6 : 4 + Math.floor(rnd(3) * 3), rnd, birch ? 0.6 : 0.5);
+      if (bare) {
+        bareBranches(buf, R * 1.2, rnd, snow, seed);
+        if (birch) fput(buf, FC, FC - 1, pack(hex('#d8d4c8')));
         break;
       }
-      trunk(buf, Math.round(cx) - 1, 10, 14);
-      blob(buf, cx, cy, rad, rad * 0.92, leavesFor(season, biome, variant), seed);
+      const sh = R * 0.4 + 1.5;
+      castShadow(buf, (x, y) => lobeDepth(lobes, x, y).depth > 0, sh, sh);
+      const shades = birch ? (season === Season.Autumn ? LEAVES.birchAutumn : season === Season.Spring ? LEAVES.spring : LEAVES.birch) : broadleafShades(season, biome, variant);
+      canopy(buf, lobes, shades, seed, birch ? 0.35 : 0.08);
       if (f === Feature.FruitTree) {
-        const fruit = season === Season.Spring ? '#f0d8e0' : season === Season.Summer ? '#c6402e' : season === Season.Autumn ? '#d9862e' : '';
-        if (fruit) {
-          for (let k = 0; k < 5; k++) put(buf, Math.round(cx - rad + 1 + r(k + 10) * (rad * 2 - 2)), Math.round(cy - rad + 2 + r(k + 20) * (rad * 2 - 3)), pack(hex(fruit)));
-        }
-      }
-      if (snow > 0.3) {
-        for (let x = 0; x < TILE; x++) {
-          for (let y = 0; y < TILE; y++) {
-            if (get(buf, x, y) >>> 24 === 255 && get(buf, x, y - 1) === 0 && hash2(x, y, seed + 9) < snow) {
-              put(buf, x, y, pack(SNOW[3]));
-            }
-          }
+        const fruit = season === Season.Spring ? ['#f2dce4', '#ffffff'] : season === Season.Summer ? ['#c6402e', '#e0603a'] : season === Season.Autumn ? ['#d9862e', '#e8b040'] : [];
+        for (let k = 0; k < fruit.length * 4; k++) {
+          const a = rnd(k + 80) * Math.PI * 2;
+          const d = rnd(k + 90) * R * 0.85;
+          const x = FC + Math.cos(a) * d;
+          const y = FC + Math.sin(a) * d;
+          if (solid(fget(buf, Math.floor(x), Math.floor(y)))) fput(buf, x, y, pack(hex(fruit[k % fruit.length])));
         }
       }
       break;
     }
     case Feature.TreeConifer: {
-      const cx = 8 + (r(1) - 0.5) * 2;
-      const h = 11 + Math.floor(r(2) * 3);
-      const top = 14 - h;
-      shadowEllipse(buf, cx + 2, 13.5, 4.5, 2);
-      trunk(buf, Math.round(cx) - 1, 12, 14);
-      const shades = LEAVES.conifer;
-      // Three tiers, each a triangle a little wider than the one above.
-      const tiers = 3;
-      for (let t = 0; t < tiers; t++) {
-        const ty0 = top + Math.floor((t * h) / (tiers + 0.6));
-        const ty1 = ty0 + Math.floor(h / 2.2);
-        for (let y = ty0; y <= Math.min(12, ty1); y++) {
-          const frac = (y - ty0) / Math.max(1, ty1 - ty0);
-          const half = 0.6 + frac * (2.2 + t * 1.1);
-          for (let x = Math.floor(cx - half); x <= Math.ceil(cx + half - 1); x++) {
-            const side = (x + 0.5 - cx) / half; // -1 left .. 1 right
-            let s = 2 - side * 1.4 + (hash2(x, y, seed) - 0.5) * 0.8;
-            if (y === Math.min(12, ty1)) s -= 1.2;
-            const shade = Math.max(0, Math.min(3, Math.floor(s)));
-            put(buf, x, y, pack(shades[shade]));
-            if (snow > 0.25 && y === ty0 + Math.floor(frac) && hash2(x, y, seed + 4) < snow) put(buf, x, y, pack(SNOW[3]));
-          }
-        }
-        if (snow > 0.25) {
-          // Snow rests on the upper-left slope of each tier.
-          for (let y = ty0; y <= Math.min(12, ty1); y++) {
-            const frac = (y - ty0) / Math.max(1, ty1 - ty0);
-            const half = 0.6 + frac * (2.2 + t * 1.1);
-            const x = Math.floor(cx - half);
-            if (hash2(x, y, seed + 6) < snow + 0.2) put(buf, x, y, pack(SNOW[2]));
-            if (hash2(x + 1, y, seed + 7) < snow * 0.6) put(buf, x + 1, y, pack(SNOW[3]));
-          }
+      // A spruce from above: a spiky star, darker toward the tips, lit on the upper left.
+      const R = 5.6 * size;
+      const spikes = 9 + Math.floor(rnd(1) * 4);
+      const phase = rnd(2) * 6.28;
+      const radiusAt = (ang: number): number => R * (0.8 + 0.2 * Math.sin(spikes * ang + phase) + (hash2(Math.floor((ang + 4) * 3), variant, seed) - 0.5) * 0.12);
+      const inside = (x: number, y: number): boolean => Math.hypot(x, y) < radiusAt(Math.atan2(y, x));
+      castShadow(buf, inside, R * 0.55 + 1.5, R * 0.55 + 1.5);
+      const shades = biome.winter < 0.1 && season === Season.Winter ? LEAVES.wet : LEAVES.conifer;
+      for (let y = 0; y < FSIZE; y++) {
+        for (let x = 0; x < FSIZE; x++) {
+          const lx = x - FC + 0.5;
+          const ly = y - FC + 0.5;
+          const ang = Math.atan2(ly, lx);
+          const d = Math.hypot(lx, ly) / radiusAt(ang);
+          if (d >= 1) continue;
+          // Rings of branches: brighter at each ring's inner edge, dark between.
+          const ring = (d * 3.2) % 1;
+          let t = 0.75 - d * 0.45 + (-lx - ly) / (R * 2.4) - (ring > 0.75 ? 0.22 : 0) + (hash2(x, y, seed) - 0.5) * 0.2;
+          if (d < 0.18) t = 0.95;
+          fput(buf, x, y, pack(shades[Math.max(0, Math.min(4, Math.floor(t * 5)))]));
         }
       }
+      snowTop(buf, snow, seed, 1.1);
+      break;
+    }
+    case Feature.TreePine: {
+      // A pine from above: separate tufts of needles with gaps between them.
+      const R = 6.2 * size;
+      const lobes = makeLobes(R, 5 + Math.floor(rnd(3) * 3), rnd, 0.72).map((l, k) => (k === 0 ? { ...l, r: l.r * 0.7 } : l));
+      castShadow(buf, (x, y) => lobeDepth(lobes, x, y).depth > 0, R * 0.55 + 1.5, R * 0.55 + 1.5);
+      canopy(buf, lobes, biome.winter < 0.1 && season === Season.Winter ? LEAVES.wet : LEAVES.pine, seed, 0.15);
+      // Visible trunk and limbs in the gaps.
+      for (let s = 0; s < 3; s++) if (!solid(fget(buf, FC + s, FC + s))) fput(buf, FC + s, FC + s, pack(hex('#5a3a26')));
+      snowTop(buf, snow, seed, 1);
       break;
     }
     case Feature.TreeJungle: {
-      const cx = 8 + (r(1) - 0.5) * 1.5;
-      shadowEllipse(buf, cx + 2, 13.5, 6.5, 2.4);
-      trunk(buf, Math.round(cx) - 1, 9, 14);
+      // Big fronds radiating from the crown.
+      const R = 8.5 * size;
+      const fronds = 7 + Math.floor(rnd(1) * 3);
       const shades = season === Season.Winter ? LEAVES.wet : LEAVES.jungle;
-      blob(buf, cx - 2.5, 6.5, 4, 3.6, shades, seed);
-      blob(buf, cx + 2.5, 6, 4, 3.6, shades, seed + 1);
-      blob(buf, cx, 4, 4.2, 3.5, shades, seed + 2);
-      break;
-    }
-    case Feature.DeadTree: {
-      const cx = 7 + Math.floor(r(1) * 2);
-      shadowEllipse(buf, cx + 2, 13.5, 3, 1.4);
-      for (let y = 6; y <= 14; y++) {
-        put(buf, cx, y, pack(hex('#5d554c')));
-        put(buf, cx + 1, y, pack(hex('#433d37')));
+      const frondAt = (x: number, y: number): number => {
+        const d = Math.hypot(x, y);
+        if (d > R) return 0;
+        const a = Math.atan2(y, x);
+        let best = 0;
+        for (let k = 0; k < fronds; k++) {
+          const fa = (k / fronds) * Math.PI * 2 + rnd(k + 5) * 0.5;
+          let da = Math.abs(a - fa - (d / R) * 0.3);
+          da = Math.min(da, Math.PI * 2 - da);
+          const width = 0.42 * (1 - d / R) + 0.06;
+          if (da < width) best = Math.max(best, 1 - da / width);
+        }
+        return d < R * 0.28 ? 1 : best;
+      };
+      castShadow(buf, (x, y) => frondAt(x, y) > 0, 3.5, 3.5);
+      for (let y = 0; y < FSIZE; y++) {
+        for (let x = 0; x < FSIZE; x++) {
+          const lx = x - FC + 0.5;
+          const ly = y - FC + 0.5;
+          const v = frondAt(lx, ly);
+          if (v <= 0) continue;
+          const t = 0.35 + v * 0.45 + (-lx - ly) / (R * 3) + (hash2(x, y, seed) - 0.5) * 0.15;
+          fput(buf, x, y, pack(shades[Math.max(0, Math.min(4, Math.floor(t * 5)))]));
+        }
       }
-      bareCrown(buf, cx + 0.5, 6, seed, snow);
       break;
     }
+    case Feature.DeadTree:
+      bareBranches(buf, 6 * size, rnd, snow, seed);
+      break;
     case Feature.BerryBush:
     case Feature.Shrub: {
-      const cx = 8 + (r(1) - 0.5) * 4;
-      const cy = 10.5 + (r(2) - 0.5) * 2;
-      const rad = f === Feature.BerryBush ? 3.6 : 2.6 + r(3);
-      shadowEllipse(buf, cx + 1.5, cy + 2.5, rad, 1.6);
-      if (deciduousBare && f === Feature.BerryBush) {
-        for (let k = 0; k < 6; k++) {
-          const ang = -Math.PI / 2 + (k - 2.5) * 0.5;
-          for (let s = 0; s < rad + 0.5; s++) put(buf, Math.round(cx + Math.cos(ang) * s), Math.round(cy + 2 + Math.sin(ang) * s), pack(BRANCH));
-        }
-      } else {
-        const shades = season === Season.Autumn && biome.winter >= 0.1 ? (f === Feature.Shrub ? LEAVES.yellow : LEAVES.red) : leavesFor(season === Season.Autumn ? Season.Summer : season, biome, variant).map((c) => lerp(c, LEAVES.bush[1], 0.4));
-        blob(buf, cx, cy, rad, rad * 0.85, shades, seed, 0.35);
-        if (f === Feature.BerryBush && (season === Season.Summer || season === Season.Autumn || biome.winter < 0.1)) {
-          const berry = variant % 2 ? '#b8323a' : '#4a4fa0';
-          for (let k = 0; k < 5; k++) put(buf, Math.round(cx - rad + 1 + r(k + 10) * (rad * 2 - 2)), Math.round(cy - rad + 1 + r(k + 20) * (rad * 1.6)), pack(hex(berry)));
+      const R = (f === Feature.BerryBush ? 3.8 : 3) * (0.8 + size * 0.3);
+      const lobes = makeLobes(R, 3 + Math.floor(rnd(3) * 3), rnd, 0.6).map((l) => ({ ...l, x: l.x + (rnd(40) - 0.5) * 6, y: l.y + (rnd(41) - 0.5) * 6 }));
+      if (bare && f === Feature.BerryBush) {
+        bareBranches(buf, R * 1.1, rnd, snow, seed);
+        break;
+      }
+      castShadow(buf, (x, y) => lobeDepth(lobes, x, y).depth > 0, 1.5, 1.5);
+      const autumnal = season === Season.Autumn && biome.winter >= 0.1;
+      const shades = autumnal ? (f === Feature.Shrub ? LEAVES.brown : LEAVES.red) : bare ? LEAVES.brown : LEAVES.bush;
+      canopy(buf, lobes, shades, seed, 0.1);
+      if (f === Feature.BerryBush && (season === Season.Summer || season === Season.Autumn || biome.winter < 0.1)) {
+        const berry = variant % 2 ? '#c03a40' : '#5a5fb0';
+        for (let k = 0; k < 7; k++) {
+          const x = FC + (rnd(k + 10) - 0.5) * R * 2;
+          const y = FC + (rnd(k + 20) - 0.5) * R * 2;
+          if (solid(fget(buf, Math.floor(x), Math.floor(y)))) fput(buf, x, y, pack(hex(berry)));
         }
       }
-      if (snow > 0.4) {
-        for (let x = 0; x < TILE; x++) {
-          for (let y = 0; y < TILE; y++) {
-            if (get(buf, x, y) >>> 24 === 255 && (get(buf, x, y - 1) >>> 24) !== 255 && hash2(x, y, seed + 9) < snow) put(buf, x, y, pack(SNOW[3]));
-          }
+      snowTop(buf, snow, seed, 1.2);
+      break;
+    }
+    case Feature.Fern: {
+      if (bare && snow > 0.5) break; // buried under snow
+      const n = 6 + Math.floor(rnd(1) * 3);
+      const L = 3 + size * 1.5;
+      const ox = (rnd(2) - 0.5) * 6;
+      const oy = (rnd(3) - 0.5) * 6;
+      const col = season === Season.Autumn && biome.winter >= 0.1 ? LEAVES.brown : bare ? LEAVES.brown : LEAVES.fern;
+      for (let k = 0; k < n; k++) {
+        const a = (k / n) * Math.PI * 2 + rnd(k + 5) * 0.6;
+        for (let s = 0; s <= L; s++) {
+          const x = FC + ox + Math.cos(a) * s;
+          const y = FC + oy + Math.sin(a) * s;
+          fput(buf, x + 1, y + 1, SHADOW);
+        }
+        for (let s = 0; s <= L; s++) {
+          const x = FC + ox + Math.cos(a) * s;
+          const y = FC + oy + Math.sin(a) * s;
+          fput(buf, x, y, pack(col[Math.min(col.length - 1, 1 + Math.floor((1 - s / L) * 2 + (Math.cos(a) + Math.sin(a) < 0 ? 1 : 0)))]));
         }
       }
       break;
@@ -490,48 +602,60 @@ function makeFeature(f: Feature, season: Season, biome: Biome, variant: number):
     case Feature.IronDeposit:
     case Feature.CoalDeposit:
     case Feature.GoldDeposit: {
-      const rocks = f === Feature.Boulder ? 1 : 3;
       const base =
-        f === Feature.CoalDeposit ? pal('#2a2826', '#363330', '#45413c', '#57524b')
-          : f === Feature.IronDeposit ? pal('#4e3e36', '#5e4a3f', '#705a4b', '#836b5a')
-            : pal('#56524c', '#67625b', '#7a746b', '#8f887d');
+        f === Feature.CoalDeposit ? pal('#22201e', '#2a2826', '#363330', '#45413c', '#57524b')
+          : f === Feature.IronDeposit ? pal('#3e3029', '#4e3e36', '#5e4a3f', '#705a4b', '#836b5a')
+            : pal('#46423d', '#56524c', '#67625b', '#7a746b', '#8f887d');
+      const rocks = f === Feature.Boulder ? 1 + Math.floor(rnd(4) * 2) : 3 + Math.floor(rnd(4) * 2);
+      const all: Lobe[] = [];
       for (let k = 0; k < rocks; k++) {
-        const cx = rocks === 1 ? 8 + (r(1) - 0.5) * 3 : 4.5 + k * 3.5 + (r(k + 1) - 0.5) * 2;
-        const cy = rocks === 1 ? 10 : 9 + (r(k + 4) - 0.5) * 5;
-        const rad = rocks === 1 ? 3.5 + r(2) * 1.5 : 2.3 + r(k + 7) * 1.2;
-        shadowEllipse(buf, cx + 1.5, cy + rad * 0.7, rad, rad * 0.5);
-        blob(buf, cx, cy, rad, rad * 0.8, base, seed + k, 0.3);
+        const r = (f === Feature.Boulder ? 3.6 : 2.6) * (0.7 + rnd(k + 7) * 0.6) * (k === 0 ? 1.15 : 0.85);
+        all.push({ x: (rnd(k + 1) - 0.5) * (rocks > 1 ? 9 : 2), y: (rnd(k + 4) - 0.5) * (rocks > 1 ? 8 : 2), r });
+      }
+      castShadow(buf, (x, y) => lobeDepth(all, x, y).depth > 0, 1.8, 1.8);
+      // Faceted rocks: a hard light/dark split along the diagonal reads as stone, not foliage.
+      for (let y = 0; y < FSIZE; y++) {
+        for (let x = 0; x < FSIZE; x++) {
+          const lx = x - FC + 0.5;
+          const ly = y - FC + 0.5;
+          const { depth, lobe } = lobeDepth(all, lx, ly);
+          if (!lobe || depth <= 0) continue;
+          const nx = (lx - lobe.x) / lobe.r;
+          const ny = (ly - lobe.y) / lobe.r;
+          let t = nx + ny < -0.2 ? 0.85 : nx + ny < 0.4 ? 0.55 : 0.3;
+          if (depth < 0.15) t -= 0.25;
+          t += (hash2(x, y, seed) - 0.5) * 0.15;
+          fput(buf, x, y, pack(base[Math.max(0, Math.min(4, Math.floor(t * 5)))]));
+        }
       }
       const speck =
-        f === Feature.IronDeposit ? ['#b0572a', '#c9733a'] : f === Feature.CoalDeposit ? ['#111111', '#6b6b78'] : f === Feature.GoldDeposit ? ['#e6c040', '#fff0a0'] : [];
+        f === Feature.IronDeposit ? ['#b0572a', '#c9733a'] : f === Feature.CoalDeposit ? ['#0e0e0e', '#6b6b78'] : f === Feature.GoldDeposit ? ['#e6c040', '#fff0a0'] : [];
       if (speck.length) {
-        for (let k = 0; k < 8; k++) {
-          const x = Math.floor(r(k + 30) * 16);
-          const y = Math.floor(r(k + 40) * 16);
-          if (get(buf, x, y) >>> 24 === 255) put(buf, x, y, pack(hex(speck[k % speck.length])));
+        for (let k = 0; k < 14; k++) {
+          const x = Math.floor(FC + (rnd(k + 30) - 0.5) * 14);
+          const y = Math.floor(FC + (rnd(k + 40) - 0.5) * 12);
+          if (solid(fget(buf, x, y))) fput(buf, x, y, pack(hex(speck[k % speck.length])));
         }
       }
-      if (snow > 0.35) {
-        for (let x = 0; x < TILE; x++) {
-          for (let y = 0; y < TILE; y++) {
-            if (get(buf, x, y) >>> 24 === 255 && (get(buf, x, y - 1) >>> 24) !== 255 && hash2(x, y, seed + 9) < snow) put(buf, x, y, pack(SNOW[3]));
-          }
-        }
-      }
+      snowTop(buf, snow, seed, 1);
       break;
     }
     case Feature.Reeds: {
       const stalk =
-        season === Season.Autumn ? pal('#7d7038', '#988a4a') : season === Season.Winter && biome.winter >= 0.1 ? pal('#8f8466', '#a89c7c') : pal('#3f5a26', '#55752e');
-      const n = 6 + Math.floor(r(1) * 4);
+        season === Season.Autumn ? pal('#6a5e2e', '#7d7038', '#988a4a') : bare ? pal('#7a7056', '#8f8466', '#a89c7c') : pal('#30481e', '#3f5a26', '#55752e');
+      const n = 7 + Math.floor(rnd(1) * 6);
+      const ox = (rnd(2) - 0.5) * 6;
+      const oy = (rnd(3) - 0.5) * 6;
       for (let k = 0; k < n; k++) {
-        const x = 2 + Math.floor(r(k + 10) * 12);
-        const base = 12 + Math.floor(r(k + 20) * 3);
-        const h = 4 + Math.floor(r(k + 30) * 5);
-        for (let y = base - h; y <= base; y++) put(buf, x, y, pack(stalk[y < base - h / 2 ? 1 : 0]));
-        if ((season === Season.Summer || season === Season.Autumn) && r(k + 40) < 0.4) {
-          put(buf, x, base - h - 1, pack(hex('#5a3a22')));
-          put(buf, x, base - h, pack(hex('#5a3a22')));
+        const x = FC + ox + (rnd(k + 10) - 0.5) * 11;
+        const base = FC + oy + (rnd(k + 20) - 0.5) * 9 + 3;
+        const h = 3 + Math.floor(rnd(k + 30) * 4);
+        const lean = (rnd(k + 50) - 0.5) * 0.5;
+        fput(buf, x + 1, base + 1, SHADOW);
+        for (let s = 0; s <= h; s++) fput(buf, x + lean * s, base - s, pack(stalk[s > h * 0.6 ? 2 : s > h * 0.3 ? 1 : 0]));
+        if ((season === Season.Summer || season === Season.Autumn) && rnd(k + 40) < 0.35) {
+          fput(buf, x + lean * h, base - h - 1, pack(hex('#5a3a22')));
+          fput(buf, x + lean * h, base - h - 2, pack(hex('#4a2e1a')));
         }
       }
       break;
@@ -544,9 +668,9 @@ function makeFeature(f: Feature, season: Season, biome: Biome, variant: number):
 
 export interface SeasonArt {
   season: Season;
-  /** ground[art][variant] -> 256 pixels */
+  /** ground[art][variant] -> 16 x 16 pixels */
   ground: Pixels[][];
-  /** feature[feature][variant] -> 256 pixels (alpha 0 = empty, SHADOW_ALPHA = shadow) */
+  /** feature[feature][variant] -> 32 x 32 pixels (alpha 0 = empty, SHADOW_ALPHA = shadow) */
   feature: Pixels[][];
 }
 
@@ -559,7 +683,7 @@ export function buildSeasonArt(season: Season, biome: Biome): SeasonArt {
   const feature: Pixels[][] = [];
   for (let f = 0; f < FEATURE_COUNT; f++) {
     feature.push([]);
-    for (let v = 0; v < VARIANTS; v++) feature[f].push(f === Feature.None ? new Uint32Array(TILE * TILE) : makeFeature(f, season, biome, v));
+    for (let v = 0; v < FVARIANTS; v++) feature[f].push(f === Feature.None ? new Uint32Array(FSIZE * FSIZE) : makeFeature(f, season, biome, v));
   }
   return { season, ground, feature };
 }

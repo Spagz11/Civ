@@ -65,8 +65,11 @@ export enum Feature {
   Shrub = 11,
   DeadTree = 12,
   FruitTree = 13,
+  TreeBirch = 14,
+  TreePine = 15,
+  Fern = 16,
 }
-export const FEATURE_COUNT = 14;
+export const FEATURE_COUNT = 17;
 
 export const FEATURE_NAMES: Record<number, string> = {
   [Feature.None]: '',
@@ -83,6 +86,9 @@ export const FEATURE_NAMES: Record<number, string> = {
   [Feature.Shrub]: 'Shrub',
   [Feature.DeadTree]: 'Dead tree',
   [Feature.FruitTree]: 'Wild fruit tree',
+  [Feature.TreeBirch]: 'Birch',
+  [Feature.TreePine]: 'Pine',
+  [Feature.Fern]: 'Undergrowth',
 };
 
 export const isTree = (f: Feature): boolean =>
@@ -90,4 +96,6 @@ export const isTree = (f: Feature): boolean =>
   f === Feature.TreeConifer ||
   f === Feature.TreeJungle ||
   f === Feature.DeadTree ||
-  f === Feature.FruitTree;
+  f === Feature.FruitTree ||
+  f === Feature.TreeBirch ||
+  f === Feature.TreePine;
