@@ -8,8 +8,14 @@ export enum Item {
   Fruit = 5,
   Grain = 6,
   Fish = 7,
+  Vegetables = 8,
+  Meat = 9,
+  Milk = 10,
+  Eggs = 11,
+  Fodder = 12,
+  Wool = 13,
 }
-export const ITEM_COUNT = 8;
+export const ITEM_COUNT = 14;
 
 export const ITEM_NAMES: Record<number, string> = {
   [Item.None]: '',
@@ -20,10 +26,23 @@ export const ITEM_NAMES: Record<number, string> = {
   [Item.Fruit]: 'Fruit',
   [Item.Grain]: 'Grain',
   [Item.Fish]: 'Fish',
+  [Item.Vegetables]: 'Vegetables',
+  [Item.Meat]: 'Meat',
+  [Item.Milk]: 'Milk',
+  [Item.Eggs]: 'Eggs',
+  [Item.Fodder]: 'Fodder',
+  [Item.Wool]: 'Wool',
 };
 
-export const FOODS: readonly Item[] = [Item.Rations, Item.Berries, Item.Fruit, Item.Grain, Item.Fish];
-export const isFood = (it: number): boolean => it >= Item.Rations && it <= Item.Fish && it !== Item.Wood && it !== Item.Stone;
+/** What people eat, in the order they reach for it: things that spoil first. */
+export const FOODS: readonly Item[] = [Item.Milk, Item.Eggs, Item.Fish, Item.Meat, Item.Berries, Item.Fruit, Item.Vegetables, Item.Rations, Item.Grain];
+const FOOD_SET = new Set<number>(FOODS);
+export const isFood = (it: number): boolean => FOOD_SET.has(it);
+
+/** What farm animals eat, best first. Grain and vegetables are shared with people. */
+export const FEEDS: readonly Item[] = [Item.Fodder, Item.Vegetables, Item.Grain];
+const FEED_SET = new Set<number>(FEEDS);
+export const isFeed = (it: number): boolean => FEED_SET.has(it);
 
 /** How many of one item a single stockpile tile holds. */
 export const TILE_CAPACITY = 40;

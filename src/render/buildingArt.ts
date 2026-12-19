@@ -1,13 +1,21 @@
 import { Texture } from 'pixi.js';
+import { grade } from '../core/palette';
 import { hash2 } from '../core/rng';
 import type { Facing, HouseLayout, Rect, Rotation } from '../sim/colony';
 import { TILE } from './tileArt';
 
 /**
- * Detailed pixel art for buildings, drawn pixel by pixel in code: plank floors with grain and
- * nails, timber walls with stone corner posts, beds turned to face their wall, a stone hearth,
- * a table with stools on a woven rug, and crops in their furrows.
+ * Pixel art for buildings, drawn pixel by pixel in code at twice the world resolution
+ * (32 texture pixels per tile, shown at half scale) so furniture can be small and fine:
+ * narrow plank floors, dark-outlined timber walls, beds turned to face their wall, a stone
+ * hearth, a set table, storage corners, fences and troughs for pens, and crops in furrows.
+ * Every texture passes through the shared color grade.
  */
+
+/** Texture pixels per world pixel. Sprites using these textures are drawn at 1 / ART_SCALE. */
+export const ART_SCALE = 2;
+const T = TILE * ART_SCALE; // texture pixels per tile
+const OUTLINE = 0x1a130e;
 
 /** A pixel canvas. Colors are 0xRRGGBB; alpha is separate. */
 export class Pix {
@@ -29,25 +37,60 @@ export class Pix {
     return ((p & 255) << 16) | (p & 0xff00) | ((p >> 16) & 255);
   }
   alpha(x: number, y: number): number {
+    if (x < 0 || y < 0 || x >= this.w || y >= this.h) return 0;
     return this.data[y * this.w + x] >>> 24;
   }
   /** Darkens (k < 1) or lightens (k > 1) an existing pixel. */
   shade(x: number, y: number, k: number): void {
+    x = Math.floor(x);
+    y = Math.floor(y);
     if (x < 0 || y < 0 || x >= this.w || y >= this.h) return;
     const a = this.alpha(x, y);
     if (!a) return;
     this.set(x, y, mul(this.get(x, y), k), a);
   }
-  rect(x: number, y: number, w: number, h: number, c: number): void {
-    for (let yy = y; yy < y + h; yy++) for (let xx = x; xx < x + w; xx++) this.set(xx, yy, c);
+  rect(x: number, y: number, w: number, h: number, c: number, a = 255): void {
+    for (let yy = y; yy < y + h; yy++) for (let xx = x; xx < x + w; xx++) this.set(xx, yy, c, a);
   }
-  toTexture(): Texture {
+  /** A filled ellipse. */
+  oval(cx: number, cy: number, rx: number, ry: number, c: number | ((dx: number, dy: number) => number), a = 255): void {
+    for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++) {
+      for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
+        const dx = (x + 0.5 - cx) / rx;
+        const dy = (y + 0.5 - cy) / ry;
+        if (dx * dx + dy * dy > 1) continue;
+        this.set(x, y, typeof c === 'number' ? c : c(dx, dy), a);
+      }
+    }
+  }
+  /** Draws a dark outline around everything drawn so far on a clear background. */
+  outline(color = OUTLINE): void {
+    const add: number[] = [];
+    for (let y = 0; y < this.h; y++) {
+      for (let x = 0; x < this.w; x++) {
+        if (this.alpha(x, y)) continue;
+        if (this.alpha(x - 1, y) === 255 || this.alpha(x + 1, y) === 255 || this.alpha(x, y - 1) === 255 || this.alpha(x, y + 1) === 255) add.push(x, y);
+      }
+    }
+    for (let k = 0; k < add.length; k += 2) this.set(add[k], add[k + 1], color);
+  }
+  toTexture(graded = true): Texture {
     const canvas = document.createElement('canvas');
     canvas.width = this.w;
     canvas.height = this.h;
     const ctx = canvas.getContext('2d')!;
     const img = ctx.createImageData(this.w, this.h);
-    new Uint32Array(img.data.buffer).set(this.data);
+    const px = new Uint32Array(img.data.buffer);
+    px.set(this.data);
+    if (graded) {
+      for (let i = 0; i < px.length; i++) {
+        const p = px[i];
+        const a = p >>> 24;
+        if (!a) continue;
+        const c = grade(((p & 255) << 16) | (p & 0xff00) | ((p >>> 16) & 255));
+        px[i] = ((a << 24) | ((c & 255) << 16) | (c & 0xff00) | ((c >> 16) & 255)) >>> 0;
+      }
+    }
     ctx.putImageData(img, 0, 0);
     const tex = Texture.from(canvas);
     tex.source.scaleMode = 'nearest';
@@ -62,160 +105,171 @@ export function mul(c: number, k: number): number {
   return (r << 16) | (g << 8) | b;
 }
 
-const BLANKETS = [0x8a3a32, 0x3a5a8a, 0x5a7a3a, 0x8a6a2a, 0x6a3a7a, 0x2e6a6a, 0x9a5a2a];
-export const WALL_T = 4; // wall thickness in pixels
+const BLANKETS = [0x7a4034, 0x465a70, 0x5a6840, 0x7a6640, 0x5e4860, 0x3e6262, 0x805a3a, 0x6a6a5a];
+export const WALL_T = 4; // wall thickness in world pixels
+const WT = WALL_T * ART_SCALE; // in texture pixels
 
 // ---------------------------------------------------------------- floors
 
-function plankFloor(p: Pix, ox: number, oy: number, w: number, h: number, vertical: boolean, seed: number, base = 0x8a6842): void {
+function plankFloor(p: Pix, w: number, h: number, vertical: boolean, seed: number): void {
   const L = vertical ? h : w; // along the boards
   const A = vertical ? w : h; // across
+  const BOARD = 5; // 4 pixels of board and a 1 pixel gap
+  const base = 0x7a5c3e;
   for (let a = 0; a < A; a++) {
-    const board = Math.floor(a / 4);
-    const row = a % 4;
-    // Each board is cut into lengths that start at different places.
-    let start = -Math.floor(hash2(board, 7, seed) * 22);
+    const board = Math.floor(a / BOARD);
+    const row = a % BOARD;
+    let start = -Math.floor(hash2(board, 7, seed) * 40);
     while (start < L) {
-      const len = 12 + Math.floor(hash2(board, start, seed + 1) * 22);
-      const tone = 0.86 + hash2(board, start, seed + 2) * 0.24;
-      const warm = hash2(board, start, seed + 3) < 0.3 ? 0x8f6a40 : base;
+      const len = 26 + Math.floor(hash2(board, start, seed + 1) * 40);
+      const tone = 0.88 + hash2(board, start, seed + 2) * 0.2;
+      const warm = hash2(board, start, seed + 3) < 0.25 ? 0x7e5a38 : hash2(board, start, seed + 6) < 0.2 ? 0x6e5440 : base;
       for (let u = Math.max(0, start); u < Math.min(L, start + len); u++) {
         let c = mul(warm, tone);
-        if (row === 0) c = mul(c, 1.1);
-        if (row === 3) c = mul(c, 0.6); // the gap between boards
-        if (u === start + len - 1 && row !== 3) c = mul(c, 0.62); // board end
-        else if (row !== 3 && hash2(u, a, seed + 4) < 0.07) c = mul(c, 0.86); // grain
-        if ((u === start + 1 || u === start + len - 2) && row === 1 && hash2(board, start, seed + 5) < 0.3) c = mul(c, 0.55); // nail heads
-        const x = vertical ? a : u;
-        const y = vertical ? u : a;
-        p.set(ox + x, oy + y, c);
+        if (row === 0) c = mul(c, 1.07);
+        if (row === BOARD - 1) c = mul(c, 0.55); // the gap between boards
+        else if (u === start || u === start + len - 1) c = mul(c, 0.68); // board ends
+        else if (hash2(u >> 2, a, seed + 4) < 0.08) c = mul(c, 0.9); // grain streaks
+        if ((u === start + 2 || u === start + len - 3) && (row === 1 || row === 2) && hash2(board, start, seed + 5) < 0.35) c = mul(c, 0.6); // pegs
+        p.set(vertical ? a : u, vertical ? u : a, c);
       }
       start += len;
+    }
+  }
+  // Wear: a paler path through the middle of the room, dust in the corners.
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const n = hash2(x >> 3, y >> 3, seed + 8) * 0.5 + hash2(x >> 1, y >> 1, seed + 9) * 0.5;
+      if (n < 0.08) p.shade(x, y, 0.92);
+      else if (n > 0.95) p.shade(x, y, 1.05);
     }
   }
 }
 
 function rug(p: Pix, x: number, y: number, w: number, h: number, seed: number): void {
   const palettes = [
-    [0x7a2a22, 0xb04a32, 0xd8a050],
-    [0x2a3a6a, 0x4a6a9a, 0xd0b070],
-    [0x4a5a2a, 0x7a8a3a, 0xc89048],
+    [0x5a2e26, 0x7a4434, 0xa88a58],
+    [0x2e3a50, 0x485a72, 0xa89868],
+    [0x45482c, 0x606238, 0xa08850],
   ];
   const [edge, field, motif] = palettes[Math.floor(hash2(x, y, seed) * palettes.length)];
   for (let yy = 0; yy < h; yy++) {
     for (let xx = 0; xx < w; xx++) {
-      const border = xx < 2 || yy < 2 || xx >= w - 2 || yy >= h - 2;
+      const border = xx < 3 || yy < 3 || xx >= w - 3 || yy >= h - 3;
       let c = border ? edge : field;
-      if (!border && (xx + yy) % 6 === 0) c = motif;
-      if (!border && (xx - yy + 600) % 6 === 0) c = motif;
-      if ((xx === 2 || yy === 2 || xx === w - 3 || yy === h - 3) && !border) c = mul(motif, 0.85);
-      if (hash2(x + xx, y + yy, seed + 9) < 0.08) c = mul(c, 0.88);
+      if (border && (xx === 1 || yy === 1 || xx === w - 2 || yy === h - 2)) c = mul(motif, 0.8);
+      if (!border && ((xx + yy) % 8 === 0 || (xx - yy + 800) % 8 === 0) && (xx + yy) % 2 === 0) c = mul(motif, 0.9);
+      if (hash2(x + xx, y + yy, seed + 9) < 0.12) c = mul(c, 0.9);
       p.set(x + xx, y + yy, c);
     }
-    // Fringe on the short ends.
     if (yy % 2 === 0) {
-      p.set(x - 1, y + yy, mul(motif, 0.9));
-      p.set(x + w, y + yy, mul(motif, 0.9));
+      p.set(x - 1, y + yy, mul(motif, 0.8));
+      p.set(x + w, y + yy, mul(motif, 0.8));
     }
   }
 }
 
 // ---------------------------------------------------------------- furniture
 
-/** Draws a 10 x 14 bed whose head points toward `facing`, centered in a tile, head against the wall. */
-function bed(p: Pix, tileX: number, tileY: number, facing: Facing, color: number, seed: number): void {
-  const BW = 10;
-  const BH = 14;
-  const wood = 0x5a3820;
-  const dark = 0x3a2414;
-  const art = (u: number, v: number): number | -1 => {
-    // u across (0..9), v from head (0) to foot (13)
-    if (u === 0 || u === BW - 1) return v === 0 ? dark : mul(wood, 0.85);
-    if (v <= 1) return v === 0 ? dark : mul(wood, 1.15); // headboard
-    if (v === BH - 1) return dark; // footboard
-    if (v >= 2 && v <= 4 && u >= 2 && u <= 7) return v === 4 ? 0xc0b8a2 : u === 2 || u === 7 ? 0xd8d0bc : 0xeee8d8; // pillow
-    if (v <= 4) return 0xd8d0bc; // sheet showing beside the pillow
-    if (v === 5) return 0xe8e2d2; // turned-down sheet
-    let c = color;
-    if (v === 6) c = mul(color, 1.18);
-    if ((v - 6) % 4 === 3) c = mul(color, 0.78); // woven stripes
-    if (u === BW - 2) c = mul(c, 0.82);
-    if (u === 1) c = mul(c, 1.08);
-    if (hash2(u, v, seed) < 0.06) c = mul(c, 0.9);
-    return c;
+/** Places a piece drawn in its own (u across, v from the wall) frame onto the floor. */
+function placer(p: Pix, tileX: number, tileY: number, facing: Facing, width: number): (u: number, v: number, c: number) => void {
+  const x0 = tileX * T;
+  const y0 = tileY * T;
+  const off = Math.floor((T - width) / 2);
+  return (u, v, c) => {
+    // The piece's back stands against the wall the bed head (facing) points at.
+    if (facing === 0) p.set(x0 + off + u, y0 + WT + v, c);
+    else if (facing === 2) p.set(x0 + off + width - 1 - u, y0 + T - WT - 1 - v, c);
+    else if (facing === 3) p.set(x0 + WT + v, y0 + off + width - 1 - u, c);
+    else p.set(x0 + T - WT - 1 - v, y0 + off + u, c);
   };
-  // Place so the head touches the wall.
-  const cx = tileX * TILE + TILE / 2;
-  const cy = tileY * TILE + TILE / 2;
-  for (let v = 0; v < BH; v++) {
+}
+
+/** A single bed, 14 x 23 texture pixels, head against the wall it faces. */
+function bed(p: Pix, tileX: number, tileY: number, facing: Facing, color: number, seed: number): void {
+  const BW = 14;
+  const BL = 23;
+  const put = placer(p, tileX, tileY, facing, BW);
+  const frame = 0x5a3e26;
+  for (let v = 0; v < BL; v++) {
     for (let u = 0; u < BW; u++) {
-      const c = art(u, v);
-      if (c < 0) continue;
-      let x: number;
-      let y: number;
-      if (facing === 0) {
-        x = cx - BW / 2 + u;
-        y = tileY * TILE + WALL_T + v;
-      } else if (facing === 2) {
-        x = cx + BW / 2 - 1 - u;
-        y = (tileY + 1) * TILE - WALL_T - 1 - v;
-      } else if (facing === 3) {
-        x = tileX * TILE + WALL_T + v;
-        y = cy + BW / 2 - 1 - u;
-      } else {
-        x = (tileX + 1) * TILE - WALL_T - 1 - v;
-        y = cy - BW / 2 + u;
+      let c: number;
+      const edgeU = u === 0 || u === BW - 1;
+      if (edgeU || v === BL - 1) c = OUTLINE;
+      else if (v <= 2) c = v === 0 ? OUTLINE : v === 1 ? mul(frame, 1.2) : frame; // headboard
+      else if (u === 1 || u === BW - 2) c = mul(frame, u === 1 ? 1.1 : 0.8); // side rails
+      else if (v === BL - 2) c = mul(frame, 0.85); // footboard
+      else if (v >= 3 && v <= 7) {
+        // Pillow, a little narrower than the mattress.
+        const inP = u >= 3 && u <= BW - 4 && v >= 4 && v <= 6;
+        c = inP ? (v === 4 ? 0xd8d2c0 : v === 6 ? 0xa8a290 : 0xc8c2b0) : 0xb0a890;
+        if (inP && (u === 3 || u === BW - 4)) c = mul(c, 0.9);
+      } else if (v === 8) c = 0xd0c8b4; // turned-down sheet
+      else {
+        c = color;
+        if (v === 9) c = mul(color, 1.15);
+        if ((v - 9) % 5 === 4) c = mul(color, 0.82); // woven bands
+        if (u === BW - 3) c = mul(c, 0.82);
+        if (u === 2) c = mul(c, 1.06);
+        if (hash2(u, v, seed) < 0.08) c = mul(c, 0.9); // creases
       }
-      p.set(x, y, c);
+      put(u, v, c);
     }
   }
-  // A soft shadow on the floor along one side.
-  for (let k = 0; k < BH; k++) {
-    if (facing === 0) p.shade(cx + BW / 2, tileY * TILE + WALL_T + k, 0.75);
-    else if (facing === 2) p.shade(cx + BW / 2, (tileY + 1) * TILE - WALL_T - 1 - k, 0.75);
-    else if (facing === 3) p.shade(tileX * TILE + WALL_T + k, cy + BW / 2, 0.75);
-    else p.shade((tileX + 1) * TILE - WALL_T - 1 - k, cy + BW / 2, 0.75);
+  // Shadow on the floor along the open side and the foot.
+  const sh = (u: number, v: number): void => {
+    const x0 = tileX * T;
+    const y0 = tileY * T;
+    const off = Math.floor((T - BW) / 2);
+    if (facing === 0) p.shade(x0 + off + u, y0 + WT + v, 0.62);
+    else if (facing === 2) p.shade(x0 + off + BW - 1 - u, y0 + T - WT - 1 - v, 0.62);
+    else if (facing === 3) p.shade(x0 + WT + v, y0 + off + BW - 1 - u, 0.62);
+    else p.shade(x0 + T - WT - 1 - v, y0 + off + u, 0.62);
+  };
+  for (let v = 1; v <= BL; v++) sh(BW, v);
+  for (let u = 1; u <= BW; u++) sh(u, BL);
+}
+
+/** A small chest at the foot of a bed or by a wall. */
+function chest(p: Pix, x: number, y: number, seed: number): void {
+  const w = 9;
+  const h = 6;
+  for (let yy = 0; yy < h; yy++) {
+    for (let xx = 0; xx < w; xx++) {
+      let c = xx === 0 || yy === 0 || xx === w - 1 || yy === h - 1 ? OUTLINE : yy === 1 ? 0x8a6440 : 0x6a4a2c;
+      if ((xx === 3 || xx === 5) && yy > 0 && yy < h - 1) c = 0x4a4642; // iron bands
+      if (xx === 4 && yy === 3) c = 0xa89a70; // lock
+      p.set(x + xx, y + yy, c);
+    }
   }
+  for (let k = 1; k <= w; k++) p.shade(x + k, y + h, 0.65);
+  void seed;
 }
 
 function hearth(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
-  // Drawn as if against the top wall, then turned.
-  const W = 14;
-  const D = 9;
-  const put = (u: number, v: number, c: number): void => {
-    let x: number;
-    let y: number;
-    const bx = tileX * TILE + 1;
-    const by = tileY * TILE;
-    if (facing === 2) {
-      x = bx + u;
-      y = by + WALL_T - 1 + v;
-    } else if (facing === 0) {
-      x = bx + W - 1 - u;
-      y = by + TILE - WALL_T - v;
-    } else if (facing === 3) {
-      x = tileX * TILE + WALL_T - 1 + v;
-      y = by + 1 + u;
-    } else {
-      x = tileX * TILE + TILE - WALL_T - v;
-      y = by + 1 + W - 1 - u;
-    }
-    p.set(x, y, c);
-  };
-  for (let v = 0; v < D; v++) {
+  const W = 26;
+  const D = 15;
+  const put = placer(p, tileX, tileY, facing, W);
+  for (let v = -2; v < D; v++) {
     for (let u = 0; u < W; u++) {
-      const du = (u - (W - 1) / 2) / (W / 2);
-      const dv = v / D;
-      if (du * du + dv * dv > 1.05) continue;
-      // Stones with mortar between them.
-      const sx = Math.floor((u + (Math.floor(v / 3) % 2) * 2) / 4);
-      const mortar = v % 3 === 2 || (u + (Math.floor(v / 3) % 2) * 2) % 4 === 3;
-      let c = mortar ? 0x4a4642 : mul(0x8a857c, 0.85 + hash2(sx, Math.floor(v / 3), seed) * 0.3);
-      if (v === 0) c = mul(c, 1.15);
+      const du = (u + 0.5 - W / 2) / (W / 2);
+      const dv = (v + 2.5) / (D + 2);
+      const d = du * du + dv * dv;
+      if (d > 1) continue;
+      let c: number;
+      if (d > 0.82) c = OUTLINE;
+      else {
+        // Stones with mortar between them.
+        const row = Math.floor((v + 2) / 4);
+        const sx = Math.floor((u + (row % 2) * 3) / 5);
+        const mortar = (v + 2) % 4 === 3 || (u + (row % 2) * 3) % 5 === 4;
+        c = mortar ? 0x3e3a36 : mul(0x7e7870, 0.85 + hash2(sx, row, seed) * 0.3);
+        if (!mortar && (v + 2) % 4 === 0) c = mul(c, 1.12);
+      }
       // The fire box in the middle.
-      if (Math.abs(du) < 0.45 && v >= 1 && v <= 5) {
+      if (Math.abs(du) < 0.42 && v >= 1 && v <= 9 && d < 0.6) {
         const h = hash2(u, v, seed + 3);
-        c = v >= 4 ? 0x1a1210 : h < 0.35 ? 0xe86a1a : h < 0.6 ? 0xf0b040 : h < 0.8 ? 0xa83010 : 0x3a2214;
+        c = v >= 8 ? 0x18100c : v <= 2 ? 0x2a1c14 : h < 0.3 ? 0xd85a18 : h < 0.5 ? 0xe89a38 : h < 0.75 ? 0x8a2a10 : 0x3a2214;
       }
       put(u, v, c);
     }
@@ -223,67 +277,104 @@ function hearth(p: Pix, tileX: number, tileY: number, facing: Facing, seed: numb
 }
 
 function table(p: Pix, tx: number, ty: number, tw: number, th: number, seed: number): void {
-  const x0 = tx * TILE + 3;
-  const y0 = ty * TILE + 3;
-  const w = tw * TILE - 6;
-  const h = th * TILE - 6;
-  // Stools first, half under the table.
-  const stool = (x: number, y: number): void => {
-    for (let yy = 0; yy < 4; yy++) for (let xx = 0; xx < 4; xx++) if (!((xx === 0 || xx === 3) && (yy === 0 || yy === 3))) p.set(x + xx, y + yy, yy === 0 ? 0x7a5432 : 0x5a3a22);
+  const x0 = tx * T + 6;
+  const y0 = ty * T + 9;
+  const w = tw * T - 12;
+  const h = th * T - 18;
+  // Stools, round, half under the table.
+  const stool = (cx: number, cy: number): void => {
+    p.oval(cx, cy, 3.6, 3.6, OUTLINE);
+    p.oval(cx, cy, 2.6, 2.6, (dx, dy) => (dx + dy < -0.4 ? 0x8a6440 : 0x664628));
   };
-  for (let k = 0; k < Math.max(1, tw); k++) {
-    stool(x0 + 3 + k * TILE, y0 - 3);
-    stool(x0 + 3 + k * TILE, y0 + h - 1);
+  for (let k = 0; k < tw * 2; k++) {
+    const sx = x0 + 6 + k * Math.floor((w - 12) / Math.max(1, tw * 2 - 1));
+    stool(sx, y0 - 3);
+    stool(sx, y0 + h + 3);
   }
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      let c = 0x7a5232;
-      if (y === 0 || x === 0) c = 0x9a7048;
-      if (y === h - 1 || x === w - 1) c = 0x4a3020;
-      if (y % 3 === 1 && hash2(x >> 2, y, seed) < 0.4) c = mul(c, 0.9);
+  for (let y = -1; y <= h; y++) {
+    for (let x = -1; x <= w; x++) {
+      let c: number;
+      if (x < 0 || y < 0 || x === w || y === h) c = OUTLINE;
+      else {
+        c = 0x6e4a2c;
+        if (y === 0) c = 0x8a6440;
+        if (y === h - 1) c = 0x4e3420;
+        if (y % 4 === 3) c = mul(c, 0.8); // boards
+        if (hash2(x >> 3, y >> 2, seed) < 0.25) c = mul(c, 0.92);
+      }
       p.set(x0 + x, y0 + y, c);
     }
   }
-  // A bowl and a cup.
-  const bx = x0 + 3;
-  const by = y0 + 2;
-  for (const [dx, dy, c] of [[1, 0, 0x8a6a4a], [2, 0, 0x8a6a4a], [0, 1, 0x8a6a4a], [1, 1, 0xd8b060], [2, 1, 0xc89848], [3, 1, 0x6a4a2a], [1, 2, 0x6a4a2a], [2, 2, 0x6a4a2a]] as const) p.set(bx + dx, by + dy, c);
-  p.set(x0 + w - 4, y0 + 3, 0xb8b0a0);
-  p.set(x0 + w - 4, y0 + 4, 0x8a8478);
+  for (let x = 0; x <= w + 1; x++) p.shade(x0 + x, y0 + h + 1, 0.6);
+  // Bowls, a cup, a loaf and a candle.
+  const bowl = (bx: number, by: number, fill: number): void => {
+    p.oval(bx, by, 2.6, 2.2, 0x5a4636);
+    p.oval(bx, by, 1.6, 1.3, fill);
+  };
+  bowl(x0 + 6, y0 + 5, 0xc8a060);
+  bowl(x0 + w - 7, y0 + 6, 0x9a5a3a);
+  p.oval(x0 + w / 2, y0 + 5, 1.3, 1.3, 0x8a8478); // cup
+  p.set(x0 + w / 2, y0 + 5, 0x3a3634);
+  p.oval(x0 + w / 2 - 6, y0 + h - 5, 2.8, 1.6, 0xa07a40); // bread
+  p.set(x0 + w / 2 + 5, y0 + h - 5, 0xe8dcb0); // candle
+  p.set(x0 + w / 2 + 5, y0 + h - 6, 0xf0c060);
+}
+
+/** Barrels, a sack and a crate in an empty corner. */
+function storageCorner(p: Pix, x: number, y: number, seed: number): void {
+  const barrel = (cx: number, cy: number): void => {
+    p.oval(cx, cy, 4.4, 4.4, OUTLINE);
+    p.oval(cx, cy, 3.5, 3.5, (dx, dy) => {
+      const r = Math.hypot(dx, dy);
+      if (r > 0.8) return 0x4a4642; // iron hoop
+      return dx + dy < -0.3 ? 0x8a6440 : 0x6a4a2c;
+    });
+    p.set(cx, cy, 0x3a2a1a);
+  };
+  const r = hash2(x, y, seed);
+  barrel(x + 6, y + 6);
+  if (r < 0.6) barrel(x + 15, y + 5);
+  if (r > 0.3) {
+    // A grain sack.
+    p.oval(x + 7, y + 16, 4, 3.4, OUTLINE);
+    p.oval(x + 7, y + 16, 3.1, 2.6, (dx, dy) => (dx + dy < -0.3 ? 0xb8a478 : 0x968458));
+    p.set(x + 7, y + 13, 0x5a4a30);
+  }
+  if (r < 0.45) chest(p, x + 13, y + 13, seed);
 }
 
 // ---------------------------------------------------------------- walls
 
 export interface WallSeg extends Rect {}
 
-/** Wall pieces of a house in world pixels, leaving a gap at the door. */
-export function wallSegments(r: Rect, door: { x: number; y: number }, rot: Rotation): WallSeg[] {
+/** Wall pieces of a house or a pen's fence in world pixels, leaving a gap at the door. */
+export function wallSegments(r: Rect, door: { x: number; y: number }, rot: Rotation, thick = WALL_T): WallSeg[] {
   const X = r.x * TILE;
   const Y = r.y * TILE;
   const W = r.w * TILE;
   const H = r.h * TILE;
-  const T = WALL_T;
+  const t = thick;
   const segs: WallSeg[] = [];
   const gapA = (rot === 0 || rot === 2 ? door.x : door.y) * TILE + 3;
   const gapB = gapA + TILE - 6;
   const horiz = (y: number, gap: boolean): void => {
-    if (!gap) segs.push({ x: X, y, w: W, h: T });
+    if (!gap) segs.push({ x: X, y, w: W, h: t });
     else {
-      segs.push({ x: X, y, w: gapA - X, h: T });
-      segs.push({ x: gapB, y, w: X + W - gapB, h: T });
+      segs.push({ x: X, y, w: gapA - X, h: t });
+      segs.push({ x: gapB, y, w: X + W - gapB, h: t });
     }
   };
   const vert = (x: number, gap: boolean): void => {
-    if (!gap) segs.push({ x, y: Y + T, w: T, h: H - 2 * T });
+    if (!gap) segs.push({ x, y: Y + t, w: t, h: H - 2 * t });
     else {
-      segs.push({ x, y: Y + T, w: T, h: gapA - Y - T });
-      segs.push({ x, y: gapB, w: T, h: Y + H - T - gapB });
+      segs.push({ x, y: Y + t, w: t, h: gapA - Y - t });
+      segs.push({ x, y: gapB, w: t, h: Y + H - t - gapB });
     }
   };
   horiz(Y, rot === 2);
-  horiz(Y + H - T, rot === 0);
+  horiz(Y + H - t, rot === 0);
   vert(X, rot === 1);
-  vert(X + W - T, rot === 3);
+  vert(X + W - t, rot === 3);
   return segs.filter((s) => s.w > 0 && s.h > 0);
 }
 
@@ -293,27 +384,35 @@ function drawWalls(p: Pix, r: Rect, lay: HouseLayout, rot: Rotation, seed: numbe
   const Y = r.y * TILE;
   for (const s of segs) {
     const horiz = s.w >= s.h;
-    for (let yy = 0; yy < s.h; yy++) {
-      for (let xx = 0; xx < s.w; xx++) {
-        const u = horiz ? s.x + xx : s.y + yy; // along the wall
-        const v = horiz ? yy : xx; // across, 0..3
-        // A squared timber beam seen from above, lit from the top-left.
-        let c = [0xa8825a, 0x8c6842, 0x7a5836, 0x553a22][v];
-        if (hash2(u, v, seed) < 0.12) c = mul(c, 0.88);
-        if (u % TILE === 0) c = mul(c, 0.7); // joints between beams
-        if (hash2(Math.floor(u / 5), v, seed + 1) < 0.05) c = 0x4a3020; // knot
-        p.set(s.x - X + xx, s.y - Y + yy, c);
+    const sx = (s.x - X) * ART_SCALE;
+    const sy = (s.y - Y) * ART_SCALE;
+    const sw = s.w * ART_SCALE;
+    const sh = s.h * ART_SCALE;
+    for (let yy = 0; yy < sh; yy++) {
+      for (let xx = 0; xx < sw; xx++) {
+        const u = horiz ? sx + xx : sy + yy; // along the wall
+        const v = horiz ? yy : xx; // across, 0..WT-1
+        // Wall top seen from above: dark edges, a log cap lit from the top-left.
+        let c: number;
+        if (v === 0 || v === WT - 1) c = OUTLINE;
+        else c = [0, 0x8e6c48, 0x7a5a3a, 0x6c4e32, 0x6c4e32, 0x5c422a, 0x4a3420][v];
+        if (v > 0 && v < WT - 1) {
+          if (hash2(u >> 1, v, seed) < 0.1) c = mul(c, 0.88);
+          if (u % T === 0 || u % T === T - 1) c = mul(c, 0.6); // joints between logs
+          if (hash2(Math.floor(u / 9), v >> 1, seed + 1) < 0.04) c = 0x3a2818; // knot
+        }
+        p.set(sx + xx, sy + yy, c);
       }
     }
-    // Windows: a pane of glass every few tiles in long walls.
-    const len = horiz ? s.w : s.h;
-    if (len >= TILE * 3) {
-      for (let k = Math.floor(TILE * 1.5); k < len - TILE; k += TILE * 3) {
-        for (let d = -3; d <= 3; d++) {
-          for (let v = 1; v <= 2; v++) {
-            const c = d === 0 ? 0x553a22 : v === 1 ? 0xb8d0d8 : 0x7a98a8;
-            if (horiz) p.set(s.x - X + k + d, s.y - Y + v, c);
-            else p.set(s.x - X + v, s.y - Y + k + d, c);
+    // Windows: shutters and a pane every few tiles in long walls.
+    const len = horiz ? sw : sh;
+    if (len >= T * 3) {
+      for (let k = Math.floor(T * 1.5); k < len - T; k += T * 3) {
+        for (let d = -5; d <= 5; d++) {
+          for (let v = 2; v <= 5; v++) {
+            const c = Math.abs(d) === 5 ? 0x3a2818 : d === 0 ? 0x4a3420 : v <= 3 ? 0x8aa0a8 : 0x5a7080;
+            if (horiz) p.set(sx + k + d, sy + v, c);
+            else p.set(sx + v, sy + k + d, c);
           }
         }
       }
@@ -321,108 +420,226 @@ function drawWalls(p: Pix, r: Rect, lay: HouseLayout, rot: Rotation, seed: numbe
   }
   // Stone posts at the corners and beside the door.
   const post = (px: number, py: number): void => {
-    for (let yy = -1; yy < WALL_T + 1; yy++) {
-      for (let xx = -1; xx < WALL_T + 1; xx++) {
-        let c = 0x8a857c;
-        if (yy === -1 || xx === -1) c = 0xb0aba0;
-        if (yy === WALL_T || xx === WALL_T) c = 0x5a5650;
-        p.set(px - X + xx, py - Y + yy, c);
+    const s = WT + 2;
+    for (let yy = 0; yy < s; yy++) {
+      for (let xx = 0; xx < s; xx++) {
+        let c = mul(0x7a766e, 0.9 + hash2(xx >> 1, yy >> 1, seed + px) * 0.2);
+        if (yy === 1 || xx === 1) c = 0x9a958a;
+        if (yy === 0 || xx === 0 || yy === s - 1 || xx === s - 1) c = OUTLINE;
+        p.set(px + xx, py + yy, c);
       }
     }
   };
-  const W = r.w * TILE;
-  const H = r.h * TILE;
-  post(X + 1, Y + 1);
-  post(X + W - WALL_T - 1, Y + 1);
-  post(X + 1, Y + H - WALL_T - 1);
-  post(X + W - WALL_T - 1, Y + H - WALL_T - 1);
+  const W = r.w * T;
+  const H = r.h * T;
+  post(0, 0);
+  post(W - WT - 2, 0);
+  post(0, H - WT - 2);
+  post(W - WT - 2, H - WT - 2);
   // Door: posts either side, a stone threshold, and the door swung open inward.
   const d = lay.door;
-  const gx = d.x * TILE;
-  const gy = d.y * TILE;
+  const gx = (d.x - r.x) * T;
+  const gy = (d.y - r.y) * T;
+  const doorWood = (k: number, t: number): number => (t === 0 || t === 3 ? OUTLINE : k % 5 === 4 ? 0x4a3420 : 0x7e5a38);
   if (rot === 0 || rot === 2) {
-    const wy = rot === 0 ? Y + H - WALL_T : Y;
-    post(gx + 1, wy);
-    post(gx + TILE - WALL_T - 1, wy);
-    for (let xx = 4; xx < TILE - 4; xx++) for (let v = 0; v < WALL_T; v++) p.set(gx - X + xx, wy - Y + v, v === 0 || v === 3 ? 0x6a665e : 0x8a8478);
+    const wy = rot === 0 ? H - WT : 0;
+    post(gx + 4, wy - 1);
+    post(gx + T - WT - 6, wy - 1);
+    for (let xx = 10; xx < T - 10; xx++) for (let v = 0; v < WT; v++) p.set(gx + xx, wy + v, v === 0 || v === WT - 1 ? 0x4a4642 : 0x7a766e);
     const dir = rot === 0 ? -1 : 1;
-    const base = rot === 0 ? wy - 1 : wy + WALL_T;
-    for (let k = 0; k < 8; k++) for (let t = 0; t < 2; t++) p.set(gx - X + 4 + t, base - Y + dir * k, t === 0 ? 0x9a7048 : 0x6a4a2a);
+    const base = rot === 0 ? wy - 1 : wy + WT;
+    for (let k = 0; k < 14; k++) for (let t = 0; t < 4; t++) p.set(gx + 10 + t, base + dir * k, doorWood(k, t));
   } else {
-    const wx = rot === 1 ? X : X + W - WALL_T;
-    post(wx, gy + 1);
-    post(wx, gy + TILE - WALL_T - 1);
-    for (let yy = 4; yy < TILE - 4; yy++) for (let v = 0; v < WALL_T; v++) p.set(wx - X + v, gy - Y + yy, v === 0 || v === 3 ? 0x6a665e : 0x8a8478);
+    const wx = rot === 1 ? 0 : W - WT;
+    post(wx - 1, gy + 4);
+    post(wx - 1, gy + T - WT - 6);
+    for (let yy = 10; yy < T - 10; yy++) for (let v = 0; v < WT; v++) p.set(wx + v, gy + yy, v === 0 || v === WT - 1 ? 0x4a4642 : 0x7a766e);
     const dir = rot === 1 ? 1 : -1;
-    const base = rot === 1 ? wx + WALL_T : wx - 1;
-    for (let k = 0; k < 8; k++) for (let t = 0; t < 2; t++) p.set(base - X + dir * k, gy - Y + 4 + t, t === 0 ? 0x9a7048 : 0x6a4a2a);
+    const base = rot === 1 ? wx + WT : wx - 1;
+    for (let k = 0; k < 14; k++) for (let t = 0; t < 4; t++) p.set(base + dir * k, gy + 10 + t, doorWood(k, t));
   }
 }
 
 /** Floor with furniture, and walls on their own layer (above shadows), for one house. */
 export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: number): { floor: Texture; walls: Texture } {
-  const W = r.w * TILE;
-  const H = r.h * TILE;
+  const W = r.w * T;
+  const H = r.h * T;
   const floor = new Pix(W, H);
-  plankFloor(floor, 0, 0, W, H, rot === 1 || rot === 3, seed);
-  // Darker floor near the walls, where feet seldom go.
+  plankFloor(floor, W, H, rot === 1 || rot === 3, seed);
+  // The walls throw a soft shadow onto the floor along their inner side.
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
-      const e = Math.min(x, y, W - 1 - x, H - 1 - y);
-      if (e < WALL_T + 2) floor.shade(x, y, 0.82 + (e / (WALL_T + 2)) * 0.18);
+      const e = Math.min(x, y, W - 1 - x, H - 1 - y) - WT;
+      if (e < 6) floor.shade(x, y, 0.58 + Math.max(0, e) * 0.07);
     }
   }
   const local = (tx: number, ty: number): [number, number] => [tx - r.x, ty - r.y];
   if (lay.table) {
     const [tx, ty] = local(lay.table.x, lay.table.y);
-    rug(floor, tx * TILE - 2, ty * TILE - 5, lay.table.w * TILE + 4, lay.table.h * TILE + 10, seed);
+    rug(floor, tx * T - 2, ty * T + 1, lay.table.w * T + 4, lay.table.h * T - 2, seed);
     table(floor, tx, ty, lay.table.w, lay.table.h, seed);
   }
   if (lay.hearth) {
     const [hx, hy] = local(lay.hearth.x, lay.hearth.y);
     hearth(floor, hx, hy, lay.hearth.facing, seed);
   }
+  const used = new Set<string>();
   lay.beds.forEach((b, k) => {
     const [bx, by] = local(Math.floor(b.x), Math.floor(b.y));
+    used.add(`${bx},${by}`);
     bed(floor, bx, by, b.facing, BLANKETS[Math.floor(hash2(k, seed, 5) * BLANKETS.length)], seed + k);
   });
+  if (lay.hearth) used.add(local(lay.hearth.x, lay.hearth.y).join(','));
+  // Empty corners away from the door become storage.
+  const dl = local(lay.door.x, lay.door.y);
+  for (const [cx, cy] of [
+    [0, 0],
+    [r.w - 1, 0],
+    [0, r.h - 1],
+    [r.w - 1, r.h - 1],
+  ]) {
+    if (used.has(`${cx},${cy}`) || Math.abs(cx - dl[0]) + Math.abs(cy - dl[1]) <= 1) continue;
+    storageCorner(floor, cx * T + WT + 1 + (cx ? 4 : 0), cy * T + WT + 1 + (cy ? 4 : 0), seed + cx * 7 + cy);
+  }
   const walls = new Pix(W, H);
   drawWalls(walls, r, lay, rot, seed);
   return { floor: floor.toTexture(), walls: walls.toTexture() };
 }
 
-// ---------------------------------------------------------------- torch
+// ---------------------------------------------------------------- pens
 
-/** A torch on an iron stand: 16 x 16, stand only (the flame is animated separately). */
-export function torchTexture(): Texture {
-  const p = new Pix(16, 16);
-  // Stone footing, iron pole seen from above, and the basket.
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
-      const d = Math.hypot(x - 7.5, y - 9.5);
-      if (d < 4.2) p.set(x, y, d < 3 ? mul(0x8a857c, 0.9 + hash2(x, y, 3) * 0.2) : 0x5a5650);
+/** Where the gate and the feed trough go in a pen. */
+export interface PenLayout {
+  gate: { x: number; y: number };
+  trough: { x: number; y: number };
+}
+
+/** Smooth value noise, 0..1. */
+function smooth(x: number, y: number, seed: number): number {
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const fx = x - x0;
+  const fy = y - y0;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const a = hash2(x0, y0, seed) + (hash2(x0 + 1, y0, seed) - hash2(x0, y0, seed)) * sx;
+  const b = hash2(x0, y0 + 1, seed) + (hash2(x0 + 1, y0 + 1, seed) - hash2(x0, y0 + 1, seed)) * sx;
+  return a + (b - a) * sy;
+}
+
+/** Trampled ground with straw and a trough, and the fence on its own layer. */
+export function penTextures(r: Rect, lay: PenLayout, rot: Rotation, seed: number): { floor: Texture; walls: Texture } {
+  const W = r.w * T;
+  const H = r.h * T;
+  const floor = new Pix(W, H);
+  // Trampled earth in patches, with straw strewn about; the grass shows through elsewhere.
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const n = smooth(x / 9, y / 9, seed) * 0.6 + smooth(x / 3.5, y / 3.5, seed + 1) * 0.25 + hash2(x, y, seed + 2) * 0.15;
+      const edge = Math.min(x, y, W - 1 - x, H - 1 - y) / T;
+      if (n < 0.42 + edge * 0.08) floor.set(x, y, mul(0x5e4a34, 0.85 + hash2(x, y, seed + 3) * 0.25), 235);
+      if (hash2(x, y, seed + 4) < 0.018) {
+        const len = 2 + Math.floor(hash2(x, y, seed + 5) * 3);
+        const dx = hash2(x, y, seed + 6) < 0.5 ? 1 : 0;
+        for (let k = 0; k < len; k++) floor.set(x + k * dx, y + k * (1 - dx), 0xb8a060);
+      }
     }
   }
-  p.rect(7, 3, 2, 7, 0x3a3634);
-  p.set(7, 3, 0x6a6460);
-  for (let x = 5; x <= 10; x++) {
-    p.set(x, 2, 0x2a2624);
-    p.set(x, 4, 0x2a2624);
+  // The trough: a hollowed log on legs, with water and fodder.
+  const tx = (lay.trough.x - r.x) * T;
+  const ty = (lay.trough.y - r.y) * T;
+  const horiz = rot === 0 || rot === 2;
+  const tw = horiz ? 24 : 9;
+  const th = horiz ? 9 : 24;
+  const ox = tx + (T - tw) / 2;
+  const oy = ty + (T - th) / 2;
+  for (let y = 0; y < th; y++) {
+    for (let x = 0; x < tw; x++) {
+      const rim = x === 0 || y === 0 || x === tw - 1 || y === th - 1;
+      const inner = x === 1 || y === 1 || x === tw - 2 || y === th - 2;
+      let c = rim ? OUTLINE : inner ? 0x7a5636 : hash2(x, y, seed + 7) < 0.5 ? 0x8a7a40 : 0x6a7a3a;
+      if (!rim && !inner && ((horiz && x > tw * 0.65) || (!horiz && y > th * 0.65))) c = 0x3a5868; // water end
+      floor.set(ox + x, oy + y, c);
+    }
+  }
+  for (let k = 1; k <= Math.max(tw, th); k++) floor.shade(horiz ? ox + k : ox + tw, horiz ? oy + th : oy + k, 0.6);
+
+  // Fence: posts and two rails, on the wall layer.
+  const fence = new Pix(W, H);
+  const segs = wallSegments(r, lay.gate, rot, 3);
+  const X = r.x * TILE;
+  const Y = r.y * TILE;
+  for (const s of segs) {
+    const hz = s.w >= s.h;
+    const sx = (s.x - X) * ART_SCALE;
+    const sy = (s.y - Y) * ART_SCALE;
+    const len = (hz ? s.w : s.h) * ART_SCALE;
+    for (let u = 0; u < len; u++) {
+      for (const [v, c] of [
+        [1, OUTLINE],
+        [2, 0x8a6a48],
+        [3, OUTLINE],
+      ] as const) {
+        if (hz) fence.set(sx + u, sy + v, c);
+        else fence.set(sx + v, sy + u, c);
+      }
+    }
+    for (let u = 0; u < len; u += 11) {
+      for (let a = 0; a < 5; a++) {
+        for (let b = 0; b < 5; b++) {
+          const c = a === 0 || b === 0 || a === 4 || b === 4 ? OUTLINE : a + b < 4 ? 0x8a6a48 : 0x5e4630;
+          if (hz) fence.set(sx + u + a, sy + b, c);
+          else fence.set(sx + b, sy + u + a, c);
+        }
+      }
+    }
+  }
+  // Gate posts.
+  const gx = (lay.gate.x - r.x) * T;
+  const gy = (lay.gate.y - r.y) * T;
+  const gpost = (x: number, y: number): void => {
+    for (let a = 0; a < 6; a++) for (let b = 0; b < 6; b++) fence.set(x + a, y + b, a === 0 || b === 0 || a === 5 || b === 5 ? OUTLINE : a + b < 5 ? 0x9a7a54 : 0x6a4e34);
+  };
+  if (horiz) {
+    const wy = rot === 0 ? H - 6 : 0;
+    gpost(gx + 3, wy);
+    gpost(gx + T - 9, wy);
+  } else {
+    const wx = rot === 1 ? 0 : W - 6;
+    gpost(wx, gy + 3);
+    gpost(wx, gy + T - 9);
+  }
+  return { floor: floor.toTexture(), walls: fence.toTexture() };
+}
+
+// ---------------------------------------------------------------- torch
+
+/** A torch on an iron stand: one tile, stand only (the flame is animated separately). */
+export function torchTexture(): Texture {
+  const p = new Pix(T, T);
+  p.oval(16, 19, 8, 7, OUTLINE);
+  p.oval(16, 19, 7, 6, (dx, dy) => mul(dx + dy < -0.4 ? 0x8a857c : 0x6a665e, 0.9 + hash2(Math.round(dx * 9), Math.round(dy * 9), 3) * 0.2));
+  p.rect(14, 6, 4, 14, OUTLINE);
+  p.rect(15, 6, 2, 13, 0x4a4644);
+  for (let x = 10; x <= 21; x++) {
+    p.set(x, 4, OUTLINE);
+    p.set(x, 8, OUTLINE);
+    if (x % 3 === 0) for (let y = 4; y <= 8; y++) p.set(x, y, 0x2a2624);
   }
   return p.toTexture();
 }
 
-/** Flame frames, 8 x 10. */
+/** Flame frames, 8 x 10 world pixels (16 x 20 texture). Not color graded: fire stays bright. */
 export function flameTextures(): Texture[] {
   const out: Texture[] = [];
   for (let f = 0; f < 4; f++) {
-    const p = new Pix(8, 10);
-    for (let y = 0; y < 10; y++) {
-      for (let x = 0; x < 8; x++) {
-        const t = y / 9; // 0 tip .. 1 base
-        const wob = Math.sin(y * 1.3 + f * 1.7) * 0.8 * (1 - t);
-        const half = 0.6 + t * 2.6;
-        const d = Math.abs(x - 3.5 - wob);
+    const p = new Pix(16, 20);
+    for (let y = 0; y < 20; y++) {
+      for (let x = 0; x < 16; x++) {
+        const t = y / 19; // 0 tip .. 1 base
+        const wob = Math.sin(y * 0.65 + f * 1.7) * 1.6 * (1 - t);
+        const half = 1 + t * 5.4;
+        const d = Math.abs(x + 0.5 - 8 - wob);
         if (d > half) continue;
         const k = d / half;
         const c = k < 0.35 && t > 0.3 ? 0xfff0b0 : k < 0.7 ? 0xf8b030 : 0xd85a18;
@@ -430,61 +647,205 @@ export function flameTextures(): Texture[] {
         p.set(x, y, c);
       }
     }
-    out.push(p.toTexture());
+    out.push(p.toTexture(false));
   }
   return out;
 }
 
 // ---------------------------------------------------------------- crops
 
+/** Crops a farm can grow. The number is what is stored per tile. */
+export const CROP_KINDS = 3; // 0 wheat, 1 vegetables, 2 clover
+
 /**
- * Farm tile art. Stage 0 is tilled soil; 1..4 are growing crops (sprouts to green to
- * yellowing); 5 is ripe grain. Three variants each.
+ * Farm tile art, one tile each: [crop][stage][variant]. Stage 0 is tilled soil; 1..4 are
+ * growing; 5 is ripe. Wheat ripens gold, cabbages swell blue-green, clover flowers.
  */
-export function cropTextures(): Texture[][] {
-  const stages: Texture[][] = [];
-  for (let stage = 0; stage <= 5; stage++) {
-    const vs: Texture[] = [];
-    for (let v = 0; v < 3; v++) {
-      const p = new Pix(16, 16);
-      const seed = stage * 31 + v * 7;
-      for (let y = 0; y < 16; y++) {
-        for (let x = 0; x < 16; x++) {
-          let c = [0x7e5a38, 0x6a4a2e, 0x583c24, 0x3e2a18][y % 4];
-          c = mul(c, 0.9 + hash2(x, y, seed) * 0.2);
-          if (hash2(x, y, seed + 1) < 0.05) c = 0x8a6a48; // clods
-          p.set(x, y, c);
+export function cropTextures(): Texture[][][] {
+  const crops: Texture[][][] = [];
+  for (let crop = 0; crop < CROP_KINDS; crop++) {
+    const stages: Texture[][] = [];
+    for (let stage = 0; stage <= 5; stage++) {
+      const vs: Texture[] = [];
+      for (let v = 0; v < 3; v++) {
+        const p = new Pix(T, T);
+        const seed = crop * 211 + stage * 31 + v * 7;
+        soil(p, seed, crop === 1);
+        if (stage > 0) {
+          if (crop === 0) wheat(p, stage, seed);
+          else if (crop === 1) cabbages(p, stage, seed);
+          else clover(p, stage, seed);
         }
+        vs.push(p.toTexture());
       }
-      if (stage > 0) {
-        const greens = [0, 0x4a8a2a, 0x4a9030, 0x3e7a24, 0x9aa03a, 0xd8b048];
-        const height = [0, 1, 3, 5, 6, 6][stage];
-        for (let row = 0; row < 4; row++) {
-          const by = row * 4 + 2; // plants stand on the ridges
-          for (let x = 0; x < 16; x += stage <= 1 ? 3 : 2) {
-            const jx = x + Math.floor(hash2(x, row, seed + 2) * 2);
-            const hgt = Math.max(1, height - Math.floor(hash2(x, row, seed + 3) * 2));
-            for (let k = 0; k < hgt; k++) {
-              const yy = by - k;
-              let c = greens[stage];
-              if (k === hgt - 1) c = mul(c, 1.2);
-              if (k === 0) c = mul(c, 0.75);
-              p.set(jx, yy, c);
-              if (stage >= 3 && k === hgt - 2 && hash2(jx, row, seed + 4) < 0.5) p.set(jx + 1, yy, mul(c, 0.9)); // leaf
-            }
-            if (stage === 5) {
-              // Heavy ears of grain.
-              p.set(jx, by - hgt, 0xf0d070);
-              p.set(jx, by - hgt - 1, 0xe8c060);
-              p.set(jx + 1, by - hgt, 0xc89838);
-            }
-          }
-        }
-      }
-      vs.push(p.toTexture());
+      stages.push(vs);
     }
-    stages.push(vs);
+    crops.push(stages);
   }
-  return stages;
+  return crops;
 }
 
+/** Furrowed earth: ridges every 8 texture pixels (or raised beds for vegetables). */
+function soil(p: Pix, seed: number, beds: boolean): void {
+  for (let y = 0; y < T; y++) {
+    for (let x = 0; x < T; x++) {
+      const r = beds ? (x % 16 < 13 ? 1 : 3) : [0, 1, 1, 2, 2, 2, 3, 3][y % 8];
+      let c = [0x6e5034, 0x5e4430, 0x4e3a26, 0x3a2a1a][r];
+      c = mul(c, 0.9 + hash2(x, y, seed) * 0.18);
+      if (hash2(x, y, seed + 1) < 0.04) c = 0x7a5e40; // clods
+      if (hash2(x >> 1, y >> 1, seed + 2) < 0.03) c = 0x8a8070; // pebbles
+      p.set(x, y, c);
+    }
+  }
+}
+
+function wheat(p: Pix, stage: number, seed: number): void {
+  const greens = [0, 0x4a7a2a, 0x4e8030, 0x46722a, 0x8a8a3a, 0xc8a048];
+  const height = [0, 2, 5, 8, 10, 10][stage];
+  for (let row = 0; row < 4; row++) {
+    const by = row * 8 + 5; // plants stand on the ridges
+    for (let x = 1; x < T; x += stage <= 1 ? 4 : 2) {
+      const jx = x + Math.floor(hash2(x, row, seed + 2) * 2);
+      const hgt = Math.max(1, height - Math.floor(hash2(x, row, seed + 3) * 3));
+      for (let k = 0; k < hgt; k++) {
+        let c = greens[stage];
+        if (k === hgt - 1) c = mul(c, 1.18);
+        if (k === 0) c = mul(c, 0.7);
+        p.set(jx, by - k, c);
+        if (stage >= 3 && k === hgt - 3 && hash2(jx, row, seed + 4) < 0.5) p.set(jx + 1, by - k, mul(c, 0.85)); // leaf
+      }
+      if (stage === 5) {
+        // Heavy ears, bending.
+        p.set(jx, by - hgt, 0xe8c868);
+        p.set(jx, by - hgt - 1, 0xd8b058);
+        p.set(jx + 1, by - hgt, 0xb08838);
+        p.set(jx + 1, by - hgt + 1, 0xa07830);
+      }
+    }
+  }
+}
+
+function cabbages(p: Pix, stage: number, seed: number): void {
+  const R = [0, 1.4, 2.4, 3.4, 4.4, 5.2][stage];
+  for (let bed = 0; bed < 2; bed++) {
+    for (let k = 0; k < 3; k++) {
+      const cx = bed * 16 + 6.5 + (hash2(bed, k, seed) - 0.5) * 1.5;
+      const cy = 5.5 + k * 10.5 + (hash2(k, bed, seed + 1) - 0.5) * 1.5;
+      if (stage === 1) {
+        p.set(cx, cy, 0x5a8a3a);
+        p.set(cx + 1, cy, 0x4a7a30);
+        continue;
+      }
+      // Outer leaves, then the head.
+      p.oval(cx, cy + 0.6, R + 0.9, R + 0.6, 0x1e2a16);
+      p.oval(cx, cy, R, R * 0.92, (dx, dy) => {
+        const ring = Math.hypot(dx, dy);
+        let c = stage >= 4 ? 0x6a8a6a : 0x5a8a40;
+        if (ring > 0.7) c = mul(c, 0.82);
+        if (Math.abs(Math.atan2(dy, dx) * 3) % 2 < 0.35) c = mul(c, 0.88); // leaf veins
+        if (dx + dy < -0.5) c = mul(c, 1.15);
+        return c;
+      });
+      if (stage >= 4) p.oval(cx - 0.4, cy - 0.4, R * 0.5, R * 0.45, stage === 5 ? 0xa0b890 : 0x8aa080);
+    }
+  }
+}
+
+function clover(p: Pix, stage: number, seed: number): void {
+  const cover = [0, 0.12, 0.3, 0.55, 0.8, 0.9][stage];
+  for (let y = 0; y < T; y++) {
+    for (let x = 0; x < T; x++) {
+      const n = hash2(x >> 1, y >> 1, seed + 5) * 0.6 + hash2(x, y, seed + 6) * 0.4;
+      if (n > cover) continue;
+      let c = hash2(x, y, seed + 7) < 0.5 ? 0x4a7a34 : 0x3e6a2c;
+      if (hash2(x >> 1, y >> 1, seed + 8) < 0.2) c = mul(c, 1.2);
+      p.set(x, y, c);
+    }
+  }
+  if (stage >= 4) {
+    // Flower heads: pale and pink.
+    for (let k = 0; k < (stage === 5 ? 11 : 4); k++) {
+      const x = Math.floor(hash2(k, 1, seed) * (T - 2));
+      const y = Math.floor(hash2(k, 2, seed) * (T - 2));
+      const c = hash2(k, 3, seed) < 0.6 ? 0xa86a78 : 0xc0b8a8;
+      p.set(x, y, c);
+      p.set(x + 1, y, mul(c, 0.85));
+      p.set(x, y + 1, mul(c, 0.8));
+    }
+  }
+}
+
+// ---------------------------------------------------------------- the starting camp
+
+/** A ridge tent seen from above, 30 x 32 texture pixels; the opening faces down. */
+export function tentTexture(seed = 1): Texture {
+  const p = new Pix(30, 32);
+  const cloth = [0xa89870, 0x8e7e58, 0x6e6044];
+  for (let y = 3; y < 28; y++) {
+    for (let x = 4; x < 26; x++) {
+      const left = x < 15;
+      let c = left ? cloth[0] : cloth[1];
+      if (x === 14 || x === 15) c = 0x5a4a32; // ridge pole
+      if ((y - 3) % 7 === 6) c = mul(c, 0.9); // seams
+      if (hash2(x, y, seed) < 0.06) c = mul(c, 0.93);
+      if (hash2(x >> 2, y >> 2, seed + 1) < 0.15) c = mul(c, 0.94); // patches of wear
+      p.set(x, y, c);
+    }
+  }
+  // The open flap at the front.
+  for (let y = 22; y < 28; y++) for (let x = 15 - (y - 22); x <= 14 + (y - 22); x++) p.set(x, y, y > 25 ? 0x1e1812 : 0x2e2418);
+  p.outline();
+  // Guy ropes and pegs.
+  for (const [x0, y0, dx, dy] of [
+    [4, 4, -1, -1],
+    [25, 4, 1, -1],
+    [4, 27, -1, 1],
+    [25, 27, 1, 1],
+  ]) {
+    for (let k = 1; k < 4; k++) p.set(x0 + dx * k, y0 + dy * k, 0x8a7a5a);
+    p.set(x0 + dx * 4, y0 + dy * 4, 0x3a2a1a);
+  }
+  return p.toTexture();
+}
+
+/** The handcart from above, 32 x 22 texture pixels: planks, sacks and crates, two wheels. */
+export function cartTexture(): Texture {
+  const p = new Pix(32, 22);
+  // Shafts reaching right.
+  p.rect(22, 7, 9, 1, 0x5a4026);
+  p.rect(22, 14, 9, 1, 0x5a4026);
+  // Wheels stick out on both sides.
+  p.rect(8, 1, 8, 3, 0x2e2418);
+  p.rect(8, 18, 8, 3, 0x2e2418);
+  for (let y = 4; y < 18; y++) {
+    for (let x = 2; x < 23; x++) {
+      let c = (y - 4) % 4 === 3 ? 0x4e3622 : 0x7a5a38;
+      if (x === 2 || x === 22) c = 0x5a4026;
+      p.set(x, y, c);
+    }
+  }
+  // Load: two sacks and a crate.
+  p.oval(7, 9, 3.6, 3, 0xb0a070);
+  p.oval(8, 14, 3.4, 2.8, 0x988a5e);
+  p.rect(13, 7, 7, 7, 0x6a4a2c);
+  p.rect(13, 7, 7, 1, 0x8a6a44);
+  p.rect(16, 7, 1, 7, 0x4a3420);
+  p.outline();
+  return p.toTexture();
+}
+
+/** A ring of stones and a few logs for the camp fire, 20 x 18 texture pixels. */
+export function fireRingTexture(): Texture {
+  const p = new Pix(20, 18);
+  for (let k = 0; k < 10; k++) {
+    const a = (k / 10) * Math.PI * 2;
+    const x = 10 + Math.cos(a) * 7;
+    const y = 9 + Math.sin(a) * 6;
+    p.oval(x, y, 2, 1.7, (dx, dy) => (dx + dy < -0.3 ? 0x8a857c : 0x5e5a54));
+  }
+  p.oval(10, 9, 4.5, 3.8, 0x1e1612);
+  p.rect(6, 8, 8, 2, 0x5a3a22);
+  p.rect(9, 5, 2, 8, 0x4a3020);
+  p.outline();
+  return p.toTexture();
+}

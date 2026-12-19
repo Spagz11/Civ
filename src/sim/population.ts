@@ -1,8 +1,10 @@
 import { Rng, hash2 } from '../core/rng';
 import { RACE_IDS } from '../render/peopleArt';
 import type { TileMap } from '../world/mapgen';
-import { type Colony, type Site, type Zone, ZONE_INFO } from './colony';
-import { CARRY, ITEM_NAMES, Item, isFood } from './items';
+import { type Skill, TRAITS, skillOf } from '../world/races';
+import { AnimalState, type Animals, SPECIES } from './animals';
+import { type Building, type Colony, CROPS, type Site, TROUGH_CAP, type Zone, ZONE_INFO } from './colony';
+import { CARRY, FEEDS, ITEM_NAMES, Item, isFood } from './items';
 import { PathFinder, buildCostGrid, tileCost } from './pathfinding';
 import { DAY_SECONDS, SUNRISE, SUNSET } from './time';
 
@@ -36,8 +38,21 @@ export enum Task {
   Deliver = 5, // bring them to the site
   Build = 6, // put in construction work
   Pickup = 7, // pick up goods lying loose
-  Farm = 8, // till, sow, harvest or clear a farm tile
+  Farm = 8, // till, sow, weed, harvest or clear a farm tile
+  HerdCollect = 9, // collect milk, eggs or wool at a pen's trough
+  HerdFetch = 10, // pick up feed from storage
+  HerdFeed = 11, // fill the trough
+  HerdCatch = 12, // walk up to a wild animal and rope it
+  HerdLead = 13, // lead it home to the pen
+  HerdSlaughter = 14, // slaughter a surplus animal for meat
 }
+
+/** People grow up at this age (years). */
+export const ADULT_AGE = 16;
+/** Years of age gained per game day, so a childhood lasts 40 days. */
+export const AGE_PER_DAY = 0.4;
+const APPETITE = RACE_IDS.map((r) => TRAITS[r].appetite);
+const ZONE_SKILL: Record<string, Skill> = { farm: 'farming', logging: 'logging', gathering: 'gathering', quarry: 'mining', fishing: 'fishing', clear: 'building' };
 
 const TASK_TEXT: Record<number, string> = {
   [Task.Harvest]: 'Harvesting',
@@ -48,8 +63,14 @@ const TASK_TEXT: Record<number, string> = {
   [Task.Build]: 'Building',
   [Task.Pickup]: 'Picking up goods',
   [Task.Farm]: 'Farming',
+  [Task.HerdCollect]: 'Collecting',
+  [Task.HerdFetch]: 'Fetching feed',
+  [Task.HerdFeed]: 'Filling the trough',
+  [Task.HerdCatch]: 'Catching',
+  [Task.HerdLead]: 'Leading home',
+  [Task.HerdSlaughter]: 'Slaughtering',
 };
-const FARM_TEXT: Record<string, string> = { clear: 'Clearing a field', till: 'Tilling the soil', plant: 'Sowing grain', harvest: 'Harvesting grain' };
+const FARM_TEXT: Record<string, string> = { clear: 'Clearing a field', till: 'Tilling the soil', plant: 'Sowing', tend: 'Weeding', harvest: 'Harvesting' };
 
 // Needs, per game second. One meal a day; about 9 hours of sleep restores a day's energy.
 const HUNGER_RATE = 0.62 / DAY_SECONDS;
@@ -119,6 +140,8 @@ export class Population {
   readonly carryItem: Uint8Array;
   readonly carryAmt: Uint16Array;
   readonly reserved: Uint16Array; // amount promised at taskTile (pickup or drop)
+  readonly taskAnimal: Int32Array; // the animal a herder is after
+  readonly tries: Uint8Array;
   private readonly paths: (Int32Array | null)[];
   private readonly pathPos: Int32Array;
   private readonly pathTarget: Int32Array;
@@ -128,6 +151,9 @@ export class Population {
   aliveCount = 0;
   /** When true (stress test), people eat without needing stored food. */
   freeFood = false;
+  /** The settlement's animals, for herders. */
+  animals: Animals | null = null;
+  private readonly free: number[] = [];
   private assignTimer = 0;
 
   constructor(
@@ -171,6 +197,8 @@ export class Population {
     this.carryItem = new Uint8Array(capacity);
     this.carryAmt = new Uint16Array(capacity);
     this.reserved = new Uint16Array(capacity);
+    this.taskAnimal = new Int32Array(capacity).fill(-1);
+    this.tries = new Uint8Array(capacity);
     this.paths = new Array(capacity).fill(null);
     this.pathPos = new Int32Array(capacity);
     this.pathTarget = new Int32Array(capacity);
@@ -179,8 +207,19 @@ export class Population {
   }
 
   spawn(race: number, x: number, y: number, opts: { bedX?: number; bedY?: number; roam?: number; age?: number } = {}): number {
-    if (this.count >= this.capacity) return -1;
-    const id = this.count++;
+    const id = this.count < this.capacity ? this.count++ : (this.free.pop() ?? -1);
+    if (id < 0) return -1;
+    this.house[id] = -1;
+    this.bedFacing[id] = 255;
+    this.job[id] = -1;
+    this.task[id] = Task.None;
+    this.taskTile[id] = -1;
+    this.taskSite[id] = -1;
+    this.taskAnimal[id] = -1;
+    this.carryAmt[id] = 0;
+    this.carryItem[id] = Item.None;
+    this.reserved[id] = 0;
+    this.goal[id] = Goal.None;
     const r = this.rng;
     this.x[id] = x;
     this.y[id] = y;
@@ -193,7 +232,7 @@ export class Population {
     this.energy[id] = r.range(0.7, 1);
     this.health[id] = 1;
     this.warmth[id] = 1;
-    this.age[id] = opts.age ?? r.range(2.5, 9);
+    this.age[id] = opts.age ?? r.range(18, Math.min(42, TRAITS[RACE_IDS[race]].lifespan * 0.6));
     this.female[id] = r.chance(0.5) ? 1 : 0;
     this.alive[id] = 1;
     this.homeX[id] = x;
@@ -224,7 +263,27 @@ export class Population {
       if (this.task[id] === Task.Harvest && z) return ZONE_INFO[z.kind].verb;
       if (this.task[id] === Task.Farm) {
         const t = this.taskTile[id] >= 0 ? this.colony.farmTask(this.taskTile[id]) : null;
-        return t ? FARM_TEXT[t.kind] : 'Farming';
+        if (!t) return 'Farming';
+        const crop = t.kind === 'harvest' ? CROPS[this.colony.cropType[this.taskTile[id]]] : t.kind === 'plant' ? CROPS[this.colony.zoneCropAt(this.taskTile[id])] : null;
+        return FARM_TEXT[t.kind] + (crop ? ` ${crop.name.toLowerCase()}` : '');
+      }
+      if (this.task[id] >= Task.HerdCollect) {
+        const b = this.colony.buildingById(this.taskSite[id]);
+        const sp = b?.pen ? SPECIES[b.pen.species] : null;
+        const a = this.taskAnimal[id];
+        const one = this.animals && a >= 0 ? SPECIES[this.animals.species[a]].name.toLowerCase() : (sp?.name.toLowerCase() ?? 'animal');
+        switch (this.task[id]) {
+          case Task.HerdCollect:
+            return `Collecting ${sp ? ITEM_NAMES[sp.product].toLowerCase() : 'produce'}`;
+          case Task.HerdCatch:
+            return `Catching a wild ${one}`;
+          case Task.HerdLead:
+            return `Leading a ${one} to the pen`;
+          case Task.HerdSlaughter:
+            return `Slaughtering a ${one}`;
+          case Task.HerdFeed:
+            return `Feeding the ${sp ? sp.plural.toLowerCase() : 'animals'}`;
+        }
       }
       const carry = this.carryAmt[id] ? ` (${this.carryAmt[id]} ${ITEM_NAMES[this.carryItem[id]].toLowerCase()})` : '';
       return TASK_TEXT[this.task[id]] + carry;
@@ -234,8 +293,21 @@ export class Population {
   }
 
   jobName(id: number): string {
+    if (this.isChild(id)) return 'Child';
     const z = this.job[id] >= 0 ? this.colony.zoneById(this.job[id]) : undefined;
-    return z ? ZONE_INFO[z.kind].name : 'Laborer';
+    if (z) return ZONE_INFO[z.kind].name;
+    const b = this.job[id] >= 0 ? this.colony.buildingById(this.job[id]) : undefined;
+    if (b?.pen) return `Herder (${SPECIES[b.pen.species].plural.toLowerCase()})`;
+    return 'Laborer';
+  }
+
+  isChild(id: number): boolean {
+    return this.age[id] < ADULT_AGE;
+  }
+
+  /** How fast this person does a kind of work. */
+  skill(id: number, s: Skill): number {
+    return skillOf(RACE_IDS[this.race[id]], s);
   }
 
   pick(x: number, y: number, radius = 0.7): number {
@@ -271,7 +343,9 @@ export class Population {
     for (let i = 0; i < this.count; i++) {
       if (!this.alive[i]) continue;
       const act = this.activity[i];
-      this.hunger[i] = Math.min(1, this.hunger[i] + HUNGER_RATE * dt);
+      const child = this.age[i] < ADULT_AGE;
+      this.age[i] += (AGE_PER_DAY * dt) / DAY_SECONDS;
+      this.hunger[i] = Math.min(1, this.hunger[i] + HUNGER_RATE * dt * APPETITE[this.race[i]] * (child ? 0.6 : 1));
       if (act === Activity.Sleeping) this.energy[i] = Math.min(1, this.energy[i] + ENERGY_GAIN * dt);
       else this.energy[i] = Math.max(0, this.energy[i] - ENERGY_DRAIN * dt);
       if (c.cold) {
@@ -331,23 +405,26 @@ export class Population {
 
   // ---------- jobs ----------
 
-  /** Fills and trims each zone's workforce to what the player asked for. */
+  /** Fills and trims each zone's and pen's workforce to what the player asked for. */
   assignJobs(): void {
     const c = this.colony;
-    const zoneIds = new Set(c.zones.map((z) => z.id));
-    // People whose zone was removed go back to the labor pool.
-    for (let i = 0; i < this.count; i++) if (this.alive[i] && this.job[i] >= 0 && !zoneIds.has(this.job[i])) this.job[i] = -1;
-    for (const z of c.zones) {
-      z.workers = z.workers.filter((p) => this.alive[p] && this.job[p] === z.id);
+    const places: Array<{ id: number; wanted: number; workers: number[]; cx: number; cy: number }> = [];
+    for (const z of c.zones) places.push({ id: z.id, wanted: z.wanted, workers: z.workers, cx: z.x + z.w / 2, cy: z.y + z.h / 2 });
+    for (const b of c.buildings) if (b.pen) places.push({ id: b.id, wanted: b.pen.wanted, workers: b.pen.workers, cx: b.x + b.w / 2, cy: b.y + b.h / 2 });
+    const ids = new Set(places.map((p) => p.id));
+    // People whose workplace was removed go back to the labor pool; children don't work.
+    for (let i = 0; i < this.count; i++) if (this.alive[i] && this.job[i] >= 0 && (!ids.has(this.job[i]) || this.isChild(i))) this.job[i] = -1;
+    for (const z of places) {
+      const kept = z.workers.filter((p) => this.alive[p] && this.job[p] === z.id);
+      z.workers.length = 0;
+      z.workers.push(...kept);
       while (z.workers.length > z.wanted) this.job[z.workers.pop()!] = -1;
       while (z.workers.length < z.wanted) {
-        const cx = z.x + z.w / 2;
-        const cy = z.y + z.h / 2;
         let best = -1;
         let bestD = Infinity;
         for (let i = 0; i < this.count; i++) {
-          if (!this.alive[i] || this.job[i] >= 0) continue;
-          const d = (this.x[i] - cx) ** 2 + (this.y[i] - cy) ** 2;
+          if (!this.alive[i] || this.job[i] >= 0 || this.isChild(i)) continue;
+          const d = (this.x[i] - z.cx) ** 2 + (this.y[i] - z.cy) ** 2;
           if (d < bestD) {
             bestD = d;
             best = i;
@@ -358,11 +435,53 @@ export class Population {
         z.workers.push(best);
       }
     }
+    this.assignBeds();
+  }
+
+  /** Gives free beds to people sleeping rough: adults first, then children, nearest first. */
+  assignBeds(): void {
+    const c = this.colony;
+    let homeless = 0;
+    for (let i = 0; i < this.count; i++) if (this.alive[i] && this.house[i] < 0) homeless++;
+    if (!homeless) return;
+    for (const b of c.buildings) {
+      if (b.kind !== 'house') continue;
+      for (const bed of b.beds) {
+        if (bed.owner >= 0 && this.alive[bed.owner] && this.house[bed.owner] === b.id) continue;
+        bed.owner = -1;
+        let best = -1;
+        let bestD = Infinity;
+        for (let i = 0; i < this.count; i++) {
+          if (!this.alive[i] || this.house[i] >= 0) continue;
+          const d = (this.x[i] - bed.x) ** 2 + (this.y[i] - bed.y) ** 2 + (this.isChild(i) ? 1e6 : 0);
+          if (d < bestD) {
+            bestD = d;
+            best = i;
+          }
+        }
+        if (best < 0) return;
+        bed.owner = best;
+        this.house[best] = b.id;
+        this.bedX[best] = bed.x;
+        this.bedY[best] = bed.y;
+        this.homeX[best] = bed.x;
+        this.homeY[best] = bed.y;
+        this.bedFacing[best] = bed.facing;
+        if (--homeless <= 0) return;
+      }
+    }
+  }
+
+  /** Beds nobody sleeps in. */
+  freeBeds(): number {
+    let n = 0;
+    for (const b of this.colony.buildings) for (const bed of b.beds) if (bed.owner < 0 || !this.alive[bed.owner] || this.house[bed.owner] !== b.id) n++;
+    return n;
   }
 
   laborers(): number {
     let n = 0;
-    for (let i = 0; i < this.count; i++) if (this.alive[i] && this.job[i] < 0) n++;
+    for (let i = 0; i < this.count; i++) if (this.alive[i] && this.job[i] < 0 && !this.isChild(i)) n++;
     return n;
   }
 
@@ -402,13 +521,17 @@ export class Population {
       this.request(i, bed, Goal.Bed);
       return;
     }
-    // 3. Work: finish carrying first, then the job, then labor.
+    // 3. Work: finish carrying first, then the job, then labor. Children play instead.
     if (this.carryAmt[i] > 0 && this.continueCarry(i)) return;
-    if (this.job[i] >= 0) {
-      const z = this.colony.zoneById(this.job[i]);
-      if (z && this.planHarvest(i, z)) return;
+    if (!this.isChild(i)) {
+      if (this.job[i] >= 0) {
+        const z = this.colony.zoneById(this.job[i]);
+        if (z && this.planHarvest(i, z)) return;
+        const b = z ? undefined : this.colony.buildingById(this.job[i]);
+        if (b?.pen && this.planHerd(i, b)) return;
+      }
+      if (this.planLabor(i)) return;
     }
-    if (this.planLabor(i)) return;
     // 4. Nothing to do: wander near home.
     this.planWander(i);
   }
@@ -517,6 +640,105 @@ export class Population {
     return false;
   }
 
+  // ---------- herding ----------
+
+  /** Is another herder of this pen already doing this? */
+  private penBusy(b: Building, task: Task, except: number): number {
+    let n = 0;
+    for (const w of b.pen!.workers) if (w !== except && this.alive[w] && this.task[w] === task && this.taskSite[w] === b.id) n++;
+    return n;
+  }
+
+  private planHerd(i: number, b: Building): boolean {
+    const a = this.animals;
+    if (!a) return false;
+    const c = this.colony;
+    const pen = b.pen!;
+    const spec = SPECIES[pen.species];
+    const W = this.map.width;
+    const trough = this.approach(pen.trough.y * W + pen.trough.x);
+    const count = a.penCount(b);
+    this.taskSite[i] = b.id;
+    this.tries[i] = 0;
+    // 1. Collect milk, eggs or wool.
+    if (spec.product !== Item.None && pen.products >= 3 && !this.penBusy(b, Task.HerdCollect, i)) {
+      this.task[i] = Task.HerdCollect;
+      this.request(i, trough, Goal.Work);
+      return true;
+    }
+    // 2. Keep two days of feed in the trough.
+    const daily = Math.max(0.5, count.need - count.graze);
+    if (count.total > 0 && pen.feed < Math.min(TROUGH_CAP - 4, daily * 2.5) && !this.penBusy(b, Task.HerdFetch, i) && !this.penBusy(b, Task.HerdFeed, i)) {
+      // Grain and vegetables are people's food too: leave them three days' worth.
+      const spare = c.foodTotal() - this.aliveCount * 3;
+      for (const it of FEEDS) {
+        if (it !== Item.Fodder && spare <= 0) continue;
+        const src = c.findItem(this.x[i], this.y[i], (t) => t === it, true);
+        const from = src >= 0 ? src : c.findItem(this.x[i], this.y[i], (t) => t === it, false);
+        if (from < 0) continue;
+        let n = Math.min(CARRY * 2, Math.ceil(TROUGH_CAP - pen.feed), c.itemAmt[from] - c.outgoing[from]);
+        if (it !== Item.Fodder) n = Math.min(n, Math.floor(spare));
+        if (n <= 0) continue;
+        c.reservePickup(from, n);
+        this.reserved[i] = n;
+        this.taskTile[i] = from;
+        this.carryItem[i] = it;
+        this.task[i] = Task.HerdFetch;
+        this.request(i, from, Goal.Work);
+        return true;
+      }
+    }
+    // 3. Bring in wild animals until there are enough to breed and keep.
+    const want = Math.min(Math.max(2, pen.keep), count.capacity);
+    const catching = this.penBusy(b, Task.HerdCatch, i) + this.penBusy(b, Task.HerdLead, i);
+    if (count.total + catching < want) {
+      const id = a.nearestWild(pen.species, this.x[i], this.y[i], a.penWants(b));
+      if (id >= 0 && (a.x[id] - this.x[i]) ** 2 + (a.y[id] - this.y[i]) ** 2 < 160 ** 2) {
+        a.claimed[id] = i;
+        this.taskAnimal[i] = id;
+        this.task[i] = Task.HerdCatch;
+        this.request(i, this.approach(Math.floor(a.y[id]) * W + Math.floor(a.x[id])), Goal.Work);
+        return true;
+      }
+    }
+    // 4. Slaughter the surplus, always keeping a breeding pair.
+    if (!this.penBusy(b, Task.HerdSlaughter, i)) {
+      const id = a.pickSlaughter(b);
+      if (id >= 0) {
+        a.claimed[id] = i;
+        this.taskAnimal[i] = id;
+        this.task[i] = Task.HerdSlaughter;
+        this.request(i, this.approach(Math.floor(a.y[id]) * W + Math.floor(a.x[id])), Goal.Work);
+        return true;
+      }
+    }
+    this.task[i] = Task.None;
+    this.taskSite[i] = -1;
+    return false;
+  }
+
+  /** Lets go of an animal a herder was after or holding. */
+  private releaseAnimal(i: number): void {
+    const a = this.animals;
+    const id = this.taskAnimal[i];
+    this.taskAnimal[i] = -1;
+    if (!a || id < 0 || !a.alive[id]) return;
+    if (a.claimed[id] === i) a.claimed[id] = -1;
+    if (a.leader[id] === i) a.letGo(id);
+  }
+
+  /** Close enough to a moving animal to work it? If not, walk after it again (a few tries). */
+  private reachAnimal(i: number, id: number): boolean {
+    const a = this.animals!;
+    const d = Math.hypot(a.x[id] - this.x[i], a.y[id] - this.y[i]);
+    if (d <= 2.2) return true;
+    if (this.tries[i]++ < 4) {
+      const W = this.map.width;
+      this.request(i, this.approach(Math.floor(a.y[id]) * W + Math.floor(a.x[id])), Goal.Work);
+    } else this.abandon(i);
+    return false;
+  }
+
   private planWander(i: number): void {
     const W = this.map.width;
     const here = this.tileOf(i);
@@ -550,7 +772,7 @@ export class Population {
         }
         this.faceTile(i, t);
         this.activity[i] = Activity.Working;
-        this.timer[i] = y.seconds * this.rng.range(0.85, 1.15);
+        this.timer[i] = (y.seconds * this.rng.range(0.85, 1.15)) / this.skill(i, ZONE_SKILL[kind] ?? 'building');
         return;
       }
       case Task.Farm: {
@@ -561,7 +783,7 @@ export class Population {
         }
         this.faceTile(i, t);
         this.activity[i] = Activity.Working;
-        this.timer[i] = f.seconds * this.rng.range(0.85, 1.15);
+        this.timer[i] = (f.seconds * this.rng.range(0.85, 1.15)) / this.skill(i, 'farming');
         return;
       }
       case Task.Store: {
@@ -632,9 +854,81 @@ export class Population {
         } else this.rest(i, 0.5);
         return;
       }
+      case Task.HerdCollect: {
+        this.faceTile(i, this.penTrough(i));
+        this.activity[i] = Activity.Working;
+        this.timer[i] = 6;
+        return;
+      }
+      case Task.HerdFetch: {
+        const want = this.reserved[i];
+        c.releasePickup(t, want);
+        this.reserved[i] = 0;
+        const got = c.itemType[t] === this.carryItem[i] ? c.take(t, want) : 0;
+        const b = c.buildingById(this.taskSite[i]);
+        if (!got || !b?.pen) {
+          if (got) {
+            this.carryAmt[i] = got;
+            this.task[i] = Task.None;
+          } else this.abandon(i);
+          this.rest(i, 0.5);
+          return;
+        }
+        this.carryAmt[i] = got;
+        this.task[i] = Task.HerdFeed;
+        this.request(i, this.approach(this.penTrough(i)), Goal.Work);
+        return;
+      }
+      case Task.HerdFeed: {
+        const b = c.buildingById(this.taskSite[i]);
+        this.task[i] = Task.None;
+        if (b?.pen) {
+          b.pen.feed = Math.min(TROUGH_CAP, b.pen.feed + this.carryAmt[i]);
+          this.carryAmt[i] = 0;
+          this.carryItem[i] = Item.None;
+        }
+        this.faceTile(i, this.penTrough(i));
+        this.rest(i, 1);
+        return;
+      }
+      case Task.HerdCatch:
+      case Task.HerdSlaughter: {
+        const a = this.animals;
+        const id = this.taskAnimal[i];
+        const wild = this.task[i] === Task.HerdCatch;
+        if (!a || id < 0 || !a.alive[id] || a.state[id] !== (wild ? AnimalState.Wild : AnimalState.Penned)) {
+          this.abandon(i);
+          return;
+        }
+        if (!this.reachAnimal(i, id)) return;
+        a.state[id] = AnimalState.Held;
+        a.leader[id] = i;
+        this.dir[i] = dirOf(a.x[id] - this.x[i], a.y[id] - this.y[i]);
+        this.activity[i] = Activity.Working;
+        this.timer[i] = (wild ? 7 : 12) / this.skill(i, 'herding');
+        return;
+      }
+      case Task.HerdLead: {
+        const a = this.animals;
+        const id = this.taskAnimal[i];
+        const b = c.buildingById(this.taskSite[i]);
+        if (a && id >= 0 && a.alive[id] && b?.pen && a.leader[id] === i) a.release(id, b);
+        else this.releaseAnimal(i);
+        this.taskAnimal[i] = -1;
+        this.task[i] = Task.None;
+        this.rest(i, 1);
+        return;
+      }
       default:
         this.rest(i, 1);
     }
+  }
+
+  /** The trough tile of the pen this herder works. */
+  private penTrough(i: number): number {
+    const b = this.colony.buildingById(this.taskSite[i]);
+    if (!b?.pen) return this.tileOf(i);
+    return b.pen.trough.y * this.map.width + b.pen.trough.x;
   }
 
   private finishWork(i: number): void {
@@ -644,10 +938,14 @@ export class Population {
       const s = c.siteById(this.taskSite[i]);
       this.task[i] = Task.None;
       if (s) {
-        s.work += BUILD_STINT;
+        s.work += BUILD_STINT * this.skill(i, 'building');
         if (s.work >= s.workNeeded) this.completeSite(s);
       }
       this.rest(i, 0.5);
+      return;
+    }
+    if (this.task[i] >= Task.HerdCollect) {
+      this.finishHerd(i);
       return;
     }
     if (this.task[i] === Task.Farm) {
@@ -694,6 +992,67 @@ export class Population {
     if (!this.continueCarry(i)) this.rest(i, 0.5);
   }
 
+  private finishHerd(i: number): void {
+    const c = this.colony;
+    const a = this.animals;
+    const b = c.buildingById(this.taskSite[i]);
+    const task = this.task[i];
+    this.task[i] = Task.None;
+    if (task === Task.HerdCollect) {
+      if (b?.pen) {
+        const spec = SPECIES[b.pen.species];
+        const n = Math.min(Math.floor(b.pen.products), CARRY * 2);
+        b.pen.products -= n;
+        if (n > 0 && spec.product !== Item.None) {
+          this.carryItem[i] = spec.product;
+          this.carryAmt[i] = n;
+          if (this.continueCarry(i)) return;
+        }
+      }
+      this.rest(i, 0.5);
+      return;
+    }
+    const id = this.taskAnimal[i];
+    if (!a || id < 0 || !a.alive[id] || a.leader[id] !== i) {
+      this.releaseAnimal(i);
+      this.rest(i, 1);
+      return;
+    }
+    if (task === Task.HerdCatch) {
+      if (b?.pen && this.rng.chance(Math.min(0.95, 0.7 * this.skill(i, 'herding')))) {
+        // Roped: lead it home.
+        a.state[id] = AnimalState.Led;
+        this.task[i] = Task.HerdLead;
+        this.taskSite[i] = b.id;
+        this.request(i, this.approach(this.penTrough(i)), Goal.Work);
+        return;
+      }
+      // It slipped the rope and bolted.
+      a.state[id] = AnimalState.Wild;
+      a.leader[id] = -1;
+      a.claimed[id] = -1;
+      a.flee(id, this.x[i], this.y[i]);
+      this.taskAnimal[i] = -1;
+      this.rest(i, 2);
+      return;
+    }
+    if (task === Task.HerdSlaughter) {
+      const spec = SPECIES[a.species[id]];
+      const meat = Math.max(1, Math.round(a.isAdult(id) ? spec.meat : spec.meat / 3));
+      const t = Math.floor(a.y[id]) * this.map.width + Math.floor(a.x[id]);
+      a.kill(id);
+      this.taskAnimal[i] = -1;
+      const carry = Math.min(meat, CARRY * 2);
+      if (meat > carry) c.drop(t, Item.Meat, meat - carry);
+      this.carryItem[i] = Item.Meat;
+      this.carryAmt[i] = carry;
+      if (!this.continueCarry(i)) this.rest(i, 0.5);
+      return;
+    }
+    this.releaseAnimal(i);
+    this.rest(i, 1);
+  }
+
   private completeSite(s: Site): void {
     const b = this.colony.complete(s);
     const W = this.map.width;
@@ -703,25 +1062,14 @@ export class Population {
       // Furniture you can't walk through.
       if (b.hearth) this.finder.cost[b.hearth.y * W + b.hearth.x] = 0;
     }
-    // Give the new beds to people who have none, nearest first.
-    for (const bed of b.beds) {
-      let best = -1;
-      let bestD = Infinity;
-      for (let i = 0; i < this.count; i++) {
-        if (!this.alive[i] || this.house[i] >= 0) continue;
-        const d = (this.x[i] - bed.x) ** 2 + (this.y[i] - bed.y) ** 2;
-        if (d < bestD) {
-          bestD = d;
-          best = i;
-        }
-      }
-      if (best < 0) break;
-      bed.owner = best;
-      this.house[best] = b.id;
-      this.bedX[best] = bed.x;
-      this.bedY[best] = bed.y;
-      this.bedFacing[best] = bed.facing;
+    if (b.pen) {
+      // The fence walls the pen in; the gate is the way through. The trough stands in the way.
+      for (let y = b.y; y < b.y + b.h; y++) for (let x = b.x; x < b.x + b.w; x++) this.finder.room[y * W + x] = b.id;
+      this.finder.door[b.pen.gate.y * W + b.pen.gate.x] = 1;
+      this.finder.cost[b.pen.trough.y * W + b.pen.trough.x] = 0;
     }
+    // Give the new beds to people who have none.
+    this.assignBeds();
     this.events.onBuilt?.(s);
   }
 
@@ -731,9 +1079,7 @@ export class Population {
     const t = this.taskTile[i];
     if (t >= 0 && c.claimedBy[t] === i) c.claimedBy[t] = -1;
     this.releaseReservation(i);
-    if (this.carryAmt[i] && this.task[i] !== Task.Deliver && this.task[i] !== Task.Store) {
-      // keep carrying; decide() will store it
-    }
+    this.releaseAnimal(i);
     this.task[i] = Task.None;
     this.rest(i, this.rng.range(1, 3));
   }
@@ -752,6 +1098,7 @@ export class Population {
           if (s) s.incoming[it] = Math.max(0, (s.incoming[it] ?? 0) - n);
           if (!this.carryAmt[i]) this.carryItem[i] = Item.None;
         }
+        if (this.task[i] === Task.HerdFetch && !this.carryAmt[i]) this.carryItem[i] = Item.None;
       }
     }
     this.reserved[i] = 0;
@@ -941,9 +1288,12 @@ export class Population {
     this.dir[i] = dirOf((t % W) + 0.5 - this.x[i], Math.floor(t / W) + 0.5 - this.y[i]);
   }
 
-  private kill(i: number, cause: string): void {
+  /** Someone dies: what they held is dropped, their bed and job freed. */
+  kill(i: number, cause: string): void {
+    if (!this.alive[i]) return;
     const c = this.colony;
     this.releaseReservation(i);
+    this.releaseAnimal(i);
     const t = this.taskTile[i];
     if (t >= 0 && c.claimedBy[t] === i) c.claimedBy[t] = -1;
     if (this.carryAmt[i]) c.drop(this.tileOf(i), this.carryItem[i], this.carryAmt[i]);
@@ -956,7 +1306,9 @@ export class Population {
     }
     this.alive[i] = 0;
     this.paths[i] = null;
+    this.house[i] = -1;
     this.aliveCount--;
+    this.free.push(i);
     this.events.onDeath?.(i, cause);
   }
 }

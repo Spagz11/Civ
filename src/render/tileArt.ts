@@ -7,6 +7,7 @@ import { hash2 } from '../core/rng';
 import type { Biome } from '../world/biomes';
 import { Feature, FEATURE_COUNT, Ground, GROUND_COUNT } from '../world/terrain';
 import { Season } from '../sim/time';
+import { gradeBuffer } from '../core/palette';
 
 export const TILE = 16;
 export const VARIANTS = 6;
@@ -678,12 +679,20 @@ export function buildSeasonArt(season: Season, biome: Biome): SeasonArt {
   const ground: Pixels[][] = [];
   for (let a = 0; a < ART_COUNT; a++) {
     ground.push([]);
-    for (let v = 0; v < VARIANTS; v++) ground[a].push(makeGround(a, season, biome, v));
+    for (let v = 0; v < VARIANTS; v++) {
+      const px = makeGround(a, season, biome, v);
+      gradeBuffer(px);
+      ground[a].push(px);
+    }
   }
   const feature: Pixels[][] = [];
   for (let f = 0; f < FEATURE_COUNT; f++) {
     feature.push([]);
-    for (let v = 0; v < FVARIANTS; v++) feature[f].push(f === Feature.None ? new Uint32Array(FSIZE * FSIZE) : makeFeature(f, season, biome, v));
+    for (let v = 0; v < FVARIANTS; v++) {
+      const px = f === Feature.None ? new Uint32Array(FSIZE * FSIZE) : makeFeature(f, season, biome, v);
+      gradeBuffer(px, SHADOW_ALPHA);
+      feature[f].push(px);
+    }
   }
   return { season, ground, feature };
 }

@@ -4,6 +4,7 @@
  * Every race has its own build, colors and features. Sprites are generated in code into
  * one texture atlas: race x look x 8 directions x 5 frames (stand, 3 walk steps, lying down).
  */
+import { gradeBuffer } from '../core/palette';
 import { Rectangle, Texture } from 'pixi.js';
 import { hash2 } from '../core/rng';
 import { RACE_LIST, type RaceId } from '../world/races';
@@ -258,6 +259,7 @@ export function buildPeopleAtlas(): PeopleAtlas {
       }
     }
   }
+  gradeBuffer(new Uint32Array(img.data.buffer), 70);
   ctx.putImageData(img, 0, 0);
   const base = Texture.from(canvas);
   base.source.scaleMode = 'nearest';

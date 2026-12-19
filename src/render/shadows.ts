@@ -1,3 +1,4 @@
+import { type Animals, SPECIES } from '../sim/animals';
 import { Container, Graphics, Rectangle, type Renderer, RenderTexture, Sprite, Texture } from 'pixi.js';
 import type { Population } from '../sim/population';
 import type { TileMap } from '../world/mapgen';
@@ -25,6 +26,8 @@ const HEIGHT: Partial<Record<Feature, number>> = {
   [Feature.Reeds]: 0.25,
   [Feature.Fern]: 0.12,
 };
+/** Body length of each animal kind, world pixels, for its shadow. */
+const ANIMAL_SIZE = [11, 8, 3.5, 8, 7];
 const PX_PER_HEIGHT = 10;
 const WALL_HEIGHT = 0.7;
 const PERSON_HEIGHT = 0.55;
@@ -166,6 +169,7 @@ export class ShadowLayer {
     night: number,
     lights: ReadonlyArray<{ light: Light; level: number }>,
     pop: Population,
+    animals: Animals | null,
     walls: ReadonlyArray<{ x: number; y: number; w: number; h: number }>,
     props: ReadonlyArray<ShadowCaster>,
     world: Container,
@@ -265,6 +269,27 @@ export class ShadowLayer {
         b.rotation = Math.atan2(d.dy, d.dx);
         b.scale.set((4 + shift) / 16, 0.55);
         b.alpha = d.a;
+      }
+
+      // ---- animals ----
+      if (animals) {
+        for (let i = 0; i < animals.count; i++) {
+          if (!animals.alive[i]) continue;
+          const px = animals.x[i] * TILE;
+          const py = animals.y[i] * TILE;
+          if (px < x0 || px > x1 || py < y0 || py > y1) continue;
+          const d = dirAt(px, py);
+          if (!d) continue;
+          const size = ANIMAL_SIZE[animals.species[i]] * Math.min(1, 0.55 + (0.45 * animals.age[i]) / SPECIES[animals.species[i]].adultAt);
+          const shift = size * 0.09 * PX_PER_HEIGHT * d.len;
+          const b = this.blob();
+          b.texture = this.blobTex;
+          b.anchor.set(0.12, 0.5);
+          b.position.set(px, py + 1);
+          b.rotation = Math.atan2(d.dy, d.dx);
+          b.scale.set((size + shift) / 16, size / 14);
+          b.alpha = d.a;
+        }
       }
 
       // ---- props (tents, cart, torches) ----

@@ -1,3 +1,4 @@
+import { gradeCanvas } from '../core/palette';
 import { Texture } from 'pixi.js';
 import { Item } from '../sim/items';
 
@@ -15,6 +16,7 @@ function canvasTexture(w: number, h: number, draw: (px: Px) => void): Texture {
     ctx.fillStyle = c;
     ctx.fillRect(x, y, 1, 1);
   });
+  gradeCanvas(canvas);
   const tex = Texture.from(canvas);
   tex.source.scaleMode = 'nearest';
   return tex;
@@ -56,6 +58,29 @@ function fish(px: Px, x: number, y: number): void {
   rows.forEach((r, dy) => [...r].forEach((ch, dx) => ch !== '.' && px(x + dx, y + dy, col[ch])));
 }
 
+function draw(px: Px, x: number, y: number, rows: string[], col: Record<string, string>): void {
+  rows.forEach((r, dy) => [...r].forEach((ch, dx) => ch !== '.' && px(x + dx, y + dy, col[ch])));
+}
+function meat(px: Px, x: number, y: number): void {
+  draw(px, x, y, ['.aab.', 'abbba', 'abcba', '.aaa.'], { a: '#8a2a22', b: '#b8483a', c: '#e8d0b8' });
+}
+function jug(px: Px, x: number, y: number): void {
+  draw(px, x, y, ['.aa.', 'abba', 'acca', 'acca', '.dd.'], { a: '#6a5a48', b: '#f0ece0', c: '#a88a68', d: '#4a3e30' });
+}
+function hay(px: Px, x: number, y: number): void {
+  draw(px, x, y, ['abaaba', 'aacaab', 'baaaca', 'acabaa', 'dddddd'], { a: '#c8b060', b: '#a89040', c: '#e0cc80', d: '#6a5a2a' });
+}
+function wool(px: Px, x: number, y: number): void {
+  draw(px, x, y, ['.aba.', 'abaab', 'aabaa', '.ccc.'], { a: '#e8e0d0', b: '#c8c0b0', c: '#9a9080' });
+}
+function eggs(px: Px, x: number, y: number): void {
+  for (let dx = 0; dx < 6; dx++) {
+    px(x + dx, y + 2, '#8a6a3a');
+    px(x + dx, y + 3, dx % 2 ? '#6e5230' : '#9a7a48');
+  }
+  draw(px, x + 1, y, ['a.b.', 'abab'], { a: '#f0e8d8', b: '#d8b890' });
+}
+
 function basket(px: Px, x: number, y: number, fruit: string[]): void {
   for (let dx = 0; dx < 6; dx++) {
     px(x + dx, y + 2, '#8a6a3a');
@@ -92,6 +117,12 @@ function pileTexture(it: Item, level: number): Texture {
       else if (it === Item.Fruit) basket(px, x, y + 1, ['#e0802a', '#c84a2a', '#e8c040']);
       else if (it === Item.Grain) grainSack(px, x + 1, y);
       else if (it === Item.Fish) fish(px, Math.min(x, 9), y + 2);
+      else if (it === Item.Vegetables) basket(px, x, y + 1, ['#6a8a4a', '#c86a2a', '#8aa060']);
+      else if (it === Item.Meat) meat(px, Math.min(x, 10), y + 2);
+      else if (it === Item.Milk) jug(px, x + 1, y);
+      else if (it === Item.Eggs) eggs(px, x, y + 1);
+      else if (it === Item.Fodder) hay(px, Math.min(x, 9), y + 1);
+      else if (it === Item.Wool) wool(px, Math.min(x, 10), y + 1);
     }
   });
 }
@@ -111,6 +142,12 @@ function carryTexture(it: Item): Texture {
     else if (it === Item.Rations) sack(px, 1, 0);
     else if (it === Item.Grain) grainSack(px, 1, 0);
     else if (it === Item.Fish) fish(px, 0, 1);
+    else if (it === Item.Meat) meat(px, 1, 1);
+    else if (it === Item.Milk) jug(px, 2, 0);
+    else if (it === Item.Eggs) eggs(px, 0, 0);
+    else if (it === Item.Fodder) hay(px, 0, 0);
+    else if (it === Item.Wool) wool(px, 1, 0);
+    else if (it === Item.Vegetables) basket(px, 0, 0, ['#6a8a4a', '#c86a2a']);
     else basket(px, 0, 0, it === Item.Berries ? ['#b02a3a', '#d04050'] : ['#e0802a', '#e8c040']);
   });
 }
@@ -125,7 +162,7 @@ export function goodsArt(): GoodsArt {
   if (cached) return cached;
   const piles: Texture[][] = [];
   const carries: Texture[] = [];
-  for (const it of [Item.Wood, Item.Stone, Item.Rations, Item.Berries, Item.Fruit, Item.Grain, Item.Fish]) {
+  for (let it = Item.Wood; it <= Item.Wool; it++) {
     piles[it] = [0, 1, 2, 3].map((l) => pileTexture(it, l));
     carries[it] = carryTexture(it);
   }

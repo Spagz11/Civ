@@ -1,8 +1,8 @@
 import { AnimatedSprite, Container, Graphics, Sprite, type Texture } from 'pixi.js';
 import { hash2 } from '../core/rng';
-import { type Building, type Colony, type Rect, type Site, ZONE_INFO, layoutHouse } from '../sim/colony';
+import { type Building, type Colony, type Rect, type Site, ZONE_INFO, layoutHouse, layoutPen } from '../sim/colony';
 import { Item } from '../sim/items';
-import { cropTextures, flameTextures, houseTextures, torchTexture, wallSegments, type WallSeg } from './buildingArt';
+import { ART_SCALE, cropTextures, flameTextures, houseTextures, penTextures, torchTexture, wallSegments, type WallSeg } from './buildingArt';
 import { goodsArt } from './colonyArt';
 import type { Light, LightEngine } from './lighting';
 import { TILE } from './tileArt';
@@ -38,7 +38,7 @@ export class ColonyRenderer {
   private readonly piles = new Container();
   private readonly pileSprites: Sprite[] = [];
   private readonly cropSprites: Sprite[] = [];
-  private readonly crops: Texture[][];
+  private readonly crops: Texture[][][];
   private readonly views = new Map<number, HouseView>();
   private readonly flames: Texture[];
   private readonly torchTex: Texture;
@@ -127,7 +127,7 @@ export class ColonyRenderer {
       const old = this.views.get(id);
       if (old && old.key === key) return;
       if (old) this.dropView(id);
-      const v = r.kind === 'torch' ? this.makeTorch(r, !!site) : this.makeHouse(id, r, site, b);
+      const v = r.kind === 'torch' ? this.makeTorch(r, !!site) : r.kind === 'pen' ? this.makePen(id, r, site) : this.makeHouse(id, r, site, b);
       v.key = key;
       this.views.set(id, v);
     };
@@ -150,6 +150,8 @@ export class ColonyRenderer {
     const walls = new Sprite(tex.walls);
     floor.position.set(r.x * TILE, r.y * TILE);
     walls.position.set(r.x * TILE, r.y * TILE);
+    floor.scale.set(1 / ART_SCALE);
+    walls.scale.set(1 / ART_SCALE);
     this.floors.addChild(floor);
     this.wallLayer.addChild(walls);
     const v: HouseView = { key: '', floor, walls, lights: [], segs: wallSegments(r, lay.door, r.rot) };
@@ -173,9 +175,32 @@ export class ColonyRenderer {
     return v;
   }
 
+  private makePen(id: number, r: Rect & { rot: Building['rot'] }, site: Site | null): HouseView {
+    const tex = penTextures(r, layoutPen(r, r.rot), r.rot, id * 7919);
+    const floor = new Sprite(tex.floor);
+    const walls = new Sprite(tex.walls);
+    for (const sp of [floor, walls]) {
+      sp.position.set(r.x * TILE, r.y * TILE);
+      sp.scale.set(1 / ART_SCALE);
+    }
+    this.floors.addChild(floor);
+    this.wallLayer.addChild(walls);
+    // Fences are low: they cast no wall shadow.
+    const v: HouseView = { key: '', floor, walls, lights: [], segs: [] };
+    if (site) {
+      const mask = new Graphics();
+      this.floors.addChild(mask);
+      floor.mask = mask;
+      v.mask = mask;
+      walls.alpha = 0;
+    }
+    return v;
+  }
+
   private makeTorch(r: Rect, planned: boolean): HouseView {
     const floor = new Sprite(this.torchTex);
     floor.position.set(r.x * TILE, r.y * TILE);
+    floor.scale.set(1 / ART_SCALE);
     floor.alpha = planned ? 0.35 : 1;
     const walls = new Sprite();
     this.wallLayer.addChild(floor, walls);
@@ -183,6 +208,7 @@ export class ColonyRenderer {
     if (!planned) {
       const flame = new AnimatedSprite(this.flames);
       flame.anchor.set(0.5, 1);
+      flame.scale.set(1 / ART_SCALE);
       flame.position.set((r.x + 0.5) * TILE, r.y * TILE + 5);
       flame.animationSpeed = 0.18;
       flame.play();
@@ -230,9 +256,14 @@ export class ColonyRenderer {
         v.walls.alpha = p.construction > 0 ? 0.25 + 0.6 * p.construction : 0;
       }
       // Planned walls and the door, in blueprint lines.
+      if (s.kind === 'pen') {
+        const pl = layoutPen(s, s.rot);
+        for (const w of wallSegments(s, pl.gate, s.rot, 3)) g.rect(w.x, w.y, w.w, w.h).stroke({ width: 0.8, color: BLUEPRINT, alpha: 0.95 });
+        g.rect(pl.trough.x * TILE + 3, pl.trough.y * TILE + 5, TILE - 6, TILE - 10).stroke({ width: 0.6, color: BLUEPRINT, alpha: 0.7 });
+      }
       const lay = layoutHouse(s, s.rot);
-      for (const w of wallSegments(s, lay.door, s.rot)) g.rect(w.x, w.y, w.w, w.h).stroke({ width: 0.8, color: BLUEPRINT, alpha: 0.95 });
-      if (p.construction < 0.05) {
+      if (s.kind === 'house') for (const w of wallSegments(s, lay.door, s.rot)) g.rect(w.x, w.y, w.w, w.h).stroke({ width: 0.8, color: BLUEPRINT, alpha: 0.95 });
+      if (s.kind === 'house' && p.construction < 0.05) {
         for (const b of lay.beds) {
           const vert = b.facing === 0 || b.facing === 2;
           g.rect(b.x * TILE - (vert ? 5 : 7), b.y * TILE - (vert ? 7 : 5), vert ? 10 : 14, vert ? 14 : 10).stroke({ width: 0.6, color: BLUEPRINT, alpha: 0.7 });
@@ -332,10 +363,14 @@ export class ColonyRenderer {
           let s = this.cropSprites[n];
           if (!s) {
             s = new Sprite();
+            s.scale.set(1 / ART_SCALE);
             this.cropSprites.push(s);
             this.farms.addChild(s);
           }
-          s.texture = this.crops[stage][Math.floor(hash2(x, y, 17) * 3)];
+          s.texture = this.crops[crop === 1 ? 0 : c.cropType[i]][stage][Math.floor(hash2(x, y, 17) * 3)];
+          // Worn-out soil looks pale and dry.
+          const k = Math.max(0, Math.min(1, (1 - c.soil[i]) / 0.75));
+          s.tint = (Math.round(255 - 40 * k) << 16) | (Math.round(255 - 52 * k) << 8) | Math.round(255 - 70 * k);
           s.position.set(x * TILE, y * TILE);
           s.visible = true;
           n++;
@@ -346,16 +381,16 @@ export class ColonyRenderer {
   }
 
   /** The area being placed: green if allowed, red if not. */
-  showPreview(r: Rect | null, ok: boolean, kind: 'zone' | 'stockpile' | 'house' | 'remove', zoneColor = 0xffffff, rot: Building['rot'] = 0): void {
+  showPreview(r: Rect | null, ok: boolean, kind: 'zone' | 'stockpile' | 'house' | 'pen' | 'remove', zoneColor = 0xffffff, rot: Building['rot'] = 0): void {
     const g = this.preview;
     g.clear();
     if (!r) return;
     const p = px(r);
-    const col = !ok ? 0xe05040 : kind === 'house' ? BLUEPRINT : kind === 'remove' ? 0xe08040 : kind === 'stockpile' ? 0xd8b878 : zoneColor;
+    const col = !ok ? 0xe05040 : kind === 'house' || kind === 'pen' ? BLUEPRINT : kind === 'remove' ? 0xe08040 : kind === 'stockpile' ? 0xd8b878 : zoneColor;
     g.rect(p.x, p.y, p.w, p.h).fill({ color: col, alpha: 0.22 });
-    if (kind === 'house' && ok && r.w > 1) {
+    if ((kind === 'house' || kind === 'pen') && ok && r.w > 1) {
       const lay = layoutHouse(r, rot);
-      for (const w of wallSegments(r, lay.door, rot)) g.rect(w.x, w.y, w.w, w.h).fill({ color: col, alpha: 0.55 });
+      for (const w of wallSegments(r, lay.door, rot, kind === 'pen' ? 3 : undefined)) g.rect(w.x, w.y, w.w, w.h).fill({ color: col, alpha: 0.55 });
       // Arrow through the door.
       const d = lay.door;
       const cx = (d.x + 0.5) * TILE;

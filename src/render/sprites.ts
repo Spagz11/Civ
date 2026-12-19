@@ -15,40 +15,6 @@ function makeTexture(w: number, h: number, draw: (px: (x: number, y: number, c: 
   return tex;
 }
 
-/** A canvas tent, 16 x 14. */
-export function tentTexture(): Texture {
-  return makeTexture(16, 14, (px) => {
-    const light = '#c9b48a';
-    const dark = '#9a865e';
-    const shade = '#6e5e42';
-    for (let y = 2; y < 13; y++) {
-      const half = Math.floor((y - 1) * 0.7);
-      for (let x = 8 - half; x <= 8 + half; x++) px(x, y, x < 8 ? light : dark);
-    }
-    for (let y = 8; y < 13; y++) px(8, y, shade);
-    px(8, 1, '#5a4630');
-    px(8, 0, '#5a4630');
-  });
-}
-
-/** A handcart with supplies, 14 x 10. */
-export function cartTexture(): Texture {
-  return makeTexture(14, 10, (px) => {
-    for (let x = 1; x < 12; x++) for (let y = 3; y < 7; y++) px(x, y, y === 3 ? '#8a6a42' : '#6e5232');
-    for (let x = 2; x < 6; x++) for (let y = 0; y < 3; y++) px(x, y, '#b09a6a');
-    for (let x = 7; x < 11; x++) for (let y = 1; y < 3; y++) px(x, y, '#7a8a5a');
-    for (const cx of [3, 9]) {
-      px(cx, 7, '#2e2418');
-      px(cx - 1, 8, '#2e2418');
-      px(cx + 1, 8, '#2e2418');
-      px(cx, 9, '#2e2418');
-      px(cx, 8, '#5a4630');
-    }
-    px(12, 4, '#5a4630');
-    px(13, 4, '#5a4630');
-  });
-}
-
 /** Campfire frames, 8 x 8. */
 export function fireTextures(): Texture[] {
   return [0, 1, 2].map((f) =>

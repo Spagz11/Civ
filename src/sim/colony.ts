@@ -4,16 +4,36 @@ import { FOODS, ITEM_COUNT, Item, TILE_CAPACITY, isFood } from './items';
 import { DAY_SECONDS, Season } from './time';
 
 export type ZoneKind = 'logging' | 'gathering' | 'quarry' | 'farm' | 'fishing';
-export type SiteKind = 'house' | 'torch';
+export type SiteKind = 'house' | 'torch' | 'pen';
 
 /** Which wall the door is in: 0 bottom, 1 left, 2 top, 3 right. */
 export type Rotation = 0 | 1 | 2 | 3;
 /** A bed's head points at a wall: 0 up, 1 right, 2 down, 3 left. */
 export type Facing = 0 | 1 | 2 | 3;
 
-export const GROW_DAYS = 16; // days for a crop to ripen on average soil
+export const GROW_DAYS = 16; // days for wheat to ripen on average soil
+
+/** What a farm can grow. Clover feeds animals and gives the soil back what grain takes. */
+export interface CropSpec {
+  name: string;
+  item: Item;
+  days: number;
+  /** Harvest per tile: base + perFertility x the land's fertility (0..1), times soil health. */
+  base: number;
+  perFertility: number;
+  /** Soil health taken by each harvest (negative gives it back). */
+  drain: number;
+  note: string;
+}
+export const CROPS: CropSpec[] = [
+  { name: 'Wheat', item: Item.Grain, days: GROW_DAYS, base: 4, perFertility: 8, drain: 0.1, note: 'Grain keeps well; feeds people and animals' },
+  { name: 'Vegetables', item: Item.Vegetables, days: 12, base: 3, perFertility: 7, drain: 0.14, note: 'Quick to grow, hard on the soil' },
+  { name: 'Clover', item: Item.Fodder, days: 9, base: 5, perFertility: 6, drain: -0.15, note: 'Fodder for animals; restores the soil' },
+];
 const FARMABLE = new Set<number>([Ground.Grass, Ground.Meadow, Ground.Dirt, Ground.Clay, Ground.ForestFloor, Ground.Tundra]);
 export const isFarmable = (g: number): boolean => FARMABLE.has(g);
+export type FarmWork = 'clear' | 'till' | 'plant' | 'tend' | 'harvest';
+const hashTile = (i: number): number => (((i * 2654435761) >>> 0) % 1000) / 1000;
 
 export interface Rect {
   x: number;
@@ -30,6 +50,8 @@ export interface Zone extends Rect {
   wanted: number;
   /** Ids of the people working here. */
   workers: number[];
+  /** Farms: which crop to sow (index into CROPS). */
+  crop: number;
 }
 
 export interface Stockpile extends Rect {
@@ -47,6 +69,8 @@ export interface Site extends Rect {
   work: number; // worker-seconds done
   workNeeded: number;
   clearTotal: number; // features that had to be cleared at the start
+  /** Pens: the animal chosen when it was planned. */
+  species?: number;
 }
 
 export interface Bed {
@@ -74,7 +98,29 @@ export interface Building extends Rect {
   table: HouseLayout['table'];
   /** Firewood burned today, in winter. */
   heated: boolean;
+  /** Animal pens: the herd's state. */
+  pen: Pen | null;
 }
+
+/** A fenced pen for one kind of farm animal, worked by its herders. */
+export interface Pen {
+  species: number;
+  /** Herd size to keep: herders bring in wild animals below it and slaughter above it. */
+  keep: number;
+  wanted: number;
+  workers: number[];
+  /** Feed in the trough, in units. */
+  feed: number;
+  /** Milk, eggs or wool waiting to be collected. */
+  products: number;
+  /** Days in a row the herd went hungry. */
+  hungryDays: number;
+  /** Fed in full today (animals only breed and give products when fed). */
+  fed: boolean;
+  gate: { x: number; y: number };
+  trough: { x: number; y: number };
+}
+export const TROUGH_CAP = 60;
 
 export interface BuildingSpec {
   name: string;
@@ -90,7 +136,22 @@ export interface BuildingSpec {
 export const BUILDINGS: Record<SiteKind, BuildingSpec> = {
   house: { name: 'House', minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 2, [Item.Stone]: 0.5 }, workPerTile: 30 },
   torch: { name: 'Torch', minW: 1, minH: 1, maxW: 1, maxH: 1, costPerTile: { [Item.Wood]: 1 }, workPerTile: 8 },
+  pen: { name: 'Animal pen', minW: 3, minH: 3, maxW: 12, maxH: 12, costPerTile: { [Item.Wood]: 0.5 }, workPerTile: 5 },
 };
+
+/** A pen's gate sits mid-wall like a door; the trough just inside, beside the path in. */
+export function layoutPen(r: Rect, rot: Rotation): { gate: { x: number; y: number }; trough: { x: number; y: number } } {
+  const { door: gate } = layoutHouse({ ...r, w: Math.max(r.w, 1), h: Math.max(r.h, 1) }, rot);
+  const inward = rot === 0 ? [0, -1] : rot === 1 ? [1, 0] : rot === 2 ? [0, 1] : [-1, 0];
+  const side = rot === 0 || rot === 2 ? [1, 0] : [0, 1];
+  let tx = gate.x + inward[0] + side[0];
+  let ty = gate.y + inward[1] + side[1];
+  if (tx >= r.x + r.w || ty >= r.y + r.h) {
+    tx = gate.x + inward[0] - side[0];
+    ty = gate.y + inward[1] - side[1];
+  }
+  return { gate, trough: { x: tx, y: ty } };
+}
 
 export const ZONE_INFO: Record<ZoneKind, { name: string; verb: string; color: number; maxPerTiles: number }> = {
   logging: { name: 'Logging camp', verb: 'Cutting trees', color: 0x7fbf4a, maxPerTiles: 12 },
@@ -149,6 +210,13 @@ export function layoutHouse(r: Rect, rot: Rotation): HouseLayout {
   return { door, beds, hearth, table };
 }
 
+/** The tile just outside a building's door or gate. */
+export function doorFront(r: Rect, rot: Rotation): { x: number; y: number } {
+  const d = layoutHouse(r, rot).door;
+  const out = rot === 0 ? [0, 1] : rot === 1 ? [-1, 0] : rot === 2 ? [0, -1] : [1, 0];
+  return { x: d.x + out[0], y: d.y + out[1] };
+}
+
 /** Most workers a zone can take, from its size. */
 export function zoneCapacity(z: Zone): number {
   return Math.max(1, Math.min(30, Math.floor((z.w * z.h) / ZONE_INFO[z.kind].maxPerTiles)));
@@ -186,6 +254,12 @@ export class Colony {
   readonly crop: Uint8Array;
   /** How far a sown crop has grown, 0 to 1 (ripe). */
   readonly growth: Float32Array;
+  /** Which crop is sown on a tile (index into CROPS). */
+  readonly cropType: Uint8Array;
+  /** Soil health, 0.25 to 1: harvests wear it down, clover and fallow years restore it. */
+  readonly soil: Float32Array;
+  /** Weeds among a growing crop, 0 to 1; past half they slow it until someone tends it. */
+  readonly weeds: Float32Array;
   /** True while winter cold is biting (cold lands only). */
   cold = false;
   /** The camp fire got its firewood today. */
@@ -223,6 +297,9 @@ export class Colony {
     this.blocked = new Uint8Array(N);
     this.crop = new Uint8Array(N);
     this.growth = new Float32Array(N);
+    this.cropType = new Uint8Array(N);
+    this.soil = new Float32Array(N).fill(1);
+    this.weeds = new Float32Array(N);
   }
 
   /** Promises space on a stockpile tile to someone bringing goods. */
@@ -244,7 +321,16 @@ export class Colony {
   // ---------- placing things ----------
 
   /** Why an area can't be used, or null if it can. */
-  checkArea(r: Rect, purpose: 'zone' | 'stockpile' | 'building'): string | null {
+  checkArea(r: Rect, purpose: 'zone' | 'stockpile' | 'building', rot?: Rotation): string | null {
+    if (purpose === 'building') {
+      // Keep the ground in front of every door and gate clear, and this one's too.
+      const inside = (p: { x: number; y: number }, q: Rect): boolean => p.x >= q.x && p.y >= q.y && p.x < q.x + q.w && p.y < q.y + q.h;
+      for (const q of [...this.buildings, ...this.sites]) {
+        if (q.kind === 'torch') continue;
+        if (inside(doorFront(q, q.rot), r)) return 'Blocks a door';
+        if (rot !== undefined && r.w > 1 && inside(doorFront(r, rot), q)) return 'Its door would open into a wall';
+      }
+    }
     let land = 0;
     for (let y = r.y; y < r.y + r.h; y++) {
       for (let x = r.x; x < r.x + r.w; x++) {
@@ -265,7 +351,7 @@ export class Colony {
   }
 
   addZone(kind: ZoneKind, r: Rect): Zone {
-    const z: Zone = { ...r, id: this.nextId++, kind, wanted: 0, workers: [] };
+    const z: Zone = { ...r, id: this.nextId++, kind, wanted: 0, workers: [], crop: 0 };
     z.wanted = Math.min(2, zoneCapacity(z));
     this.zones.push(z);
     this.paint(this.zoneAt, r, z.id);
@@ -297,7 +383,7 @@ export class Colony {
   /** Tiles to clear before building: everything inside, and trees hanging over the walls. */
   siteClearTiles(s: Rect): number[] {
     const out: number[] = [];
-    const ring = s.w > 1 ? 1 : 0;
+    const ring = (s as Site).kind === 'pen' || s.w <= 1 ? 0 : 1;
     for (let y = s.y - ring; y < s.y + s.h + ring; y++) {
       for (let x = s.x - ring; x < s.x + s.w + ring; x++) {
         if (x < 0 || y < 0 || x >= this.W || y >= this.H) continue;
@@ -317,7 +403,7 @@ export class Colony {
     const spec = BUILDINGS[s.kind];
     if (r.w < spec.minW || r.h < spec.minH || r.w > spec.maxW || r.h > spec.maxH) return `${spec.minW}×${spec.minH} to ${spec.maxW}×${spec.maxH}`;
     this.paint(this.siteAt, s, -1);
-    const why = this.checkArea(r, 'building');
+    const why = this.without(s, () => this.checkArea(r, 'building', s.kind === 'torch' ? undefined : s.rot));
     if (why) {
       this.paint(this.siteAt, s, s.id);
       return why;
@@ -342,9 +428,25 @@ export class Colony {
     return null;
   }
 
+  /** Runs a check as if a site weren't there. */
+  private without<T>(s: Site, fn: () => T): T {
+    const idx = this.sites.indexOf(s);
+    if (idx >= 0) this.sites.splice(idx, 1);
+    try {
+      return fn();
+    } finally {
+      if (idx >= 0) this.sites.splice(idx, 0, s);
+    }
+  }
+
   rotateSite(s: Site): string | null {
     if (s.work > 0) return 'Construction has started';
-    s.rot = ((s.rot + 1) % 4) as Rotation;
+    const next = ((s.rot + 1) % 4) as Rotation;
+    this.paint(this.siteAt, s, -1);
+    const why = this.without(s, () => this.checkArea(s, 'building', next));
+    this.paint(this.siteAt, s, s.id);
+    if (why) return why;
+    s.rot = next;
     this.version++;
     return null;
   }
@@ -392,6 +494,10 @@ export class Colony {
   }
   buildingById(id: number): Building | undefined {
     return this.buildings.find((b) => b.id === id);
+  }
+  /** Finished pens. */
+  pens(): Building[] {
+    return this.buildings.filter((b) => b.pen);
   }
 
   // ---------- goods ----------
@@ -631,7 +737,13 @@ export class Colony {
     this.sites.splice(this.sites.indexOf(s), 1);
     this.paint(this.siteAt, s, -1);
     const lay = s.kind === 'house' ? layoutHouse(s, s.rot) : { door: { x: s.x, y: s.y }, beds: [], hearth: null, table: null };
-    const b: Building = { id: s.id, kind: s.kind, x: s.x, y: s.y, w: s.w, h: s.h, rot: s.rot, beds: lay.beds, door: lay.door, hearth: lay.hearth, table: lay.table, heated: false };
+    let pen: Pen | null = null;
+    if (s.kind === 'pen') {
+      const pl = layoutPen(s, s.rot);
+      lay.door = pl.gate;
+      pen = { species: s.species ?? 0, keep: 6, wanted: 1, workers: [], feed: 0, products: 0, hungryDays: 0, fed: true, gate: pl.gate, trough: pl.trough };
+    }
+    const b: Building = { id: s.id, kind: s.kind, x: s.x, y: s.y, w: s.w, h: s.h, rot: s.rot, beds: lay.beds, door: lay.door, hearth: lay.hearth, table: lay.table, heated: false, pen };
     this.buildings.push(b);
     this.paint(this.buildingAt, s, b.id);
     this.version++;
@@ -641,7 +753,7 @@ export class Colony {
   // ---------- farming ----------
 
   /** The next job on a farm tile, or null if it needs nothing now. */
-  farmTask(i: number): { kind: 'clear' | 'till' | 'plant' | 'harvest'; seconds: number } | null {
+  farmTask(i: number): { kind: FarmWork; seconds: number } | null {
     if (!isFarmable(this.map.ground[i])) return null;
     if (this.map.feature[i]) {
       const y = this.harvestYield(i, 'clear');
@@ -650,26 +762,35 @@ export class Colony {
     const frozen = this.season === Season.Winter && this.map.biome.winter >= 0.4;
     const c = this.crop[i];
     if (c === 0) return frozen ? null : { kind: 'till', seconds: 10 };
-    if (c === 1) return this.canSow() ? { kind: 'plant', seconds: 6 } : null;
+    if (c === 1) return this.canSow(this.zoneCropAt(i)) ? { kind: 'plant', seconds: 6 } : null;
     if (this.growth[i] >= 1) return { kind: 'harvest', seconds: 9 };
+    if (this.weeds[i] >= 0.5 && this.growth[i] < 0.92) return { kind: 'tend', seconds: 5 };
     return null;
   }
 
+  /** The crop the farm zone over a tile wants sown. */
+  zoneCropAt(i: number): number {
+    const z = this.zoneAt[i] >= 0 ? this.zoneById(this.zoneAt[i]) : undefined;
+    return z?.crop ?? 0;
+  }
+
   /** Sowing season: spring and summer, or any time but winter in mild lands. */
-  canSow(): boolean {
-    if (this.map.biome.winter < 0.1) return true;
+  canSow(crop = 0): boolean {
+    if (this.map.biome.winter < 0.1) return this.season !== Season.Winter || crop !== 0;
     if (this.season === Season.Spring) return true;
-    // Late summer sowing still ripens before winter only in milder lands.
-    return this.season === Season.Summer && this.map.biome.winter < 0.5;
+    // Late sowing still ripens before winter only in milder lands; clover and greens are quicker.
+    if (this.season === Season.Summer) return this.map.biome.winter < (crop === 0 ? 0.5 : 0.75);
+    return this.season === Season.Autumn && crop === 2 && this.map.biome.winter < 0.35;
   }
 
   /** What a farm tile gives at harvest. */
-  grainYield(i: number): number {
-    return Math.round(4 + 8 * (this.map.fertility[i] / 255));
+  cropYield(i: number): number {
+    const spec = CROPS[this.cropType[i]];
+    return Math.max(1, Math.round((spec.base + spec.perFertility * (this.map.fertility[i] / 255)) * (0.4 + 0.6 * this.soil[i])));
   }
 
   /** Applies finished farm work. Returns goods produced (to carry), if any. */
-  farmDone(i: number, kind: 'clear' | 'till' | 'plant' | 'harvest'): { item: Item; amount: number; landChanged: boolean } | null {
+  farmDone(i: number, kind: FarmWork): { item: Item; amount: number; landChanged: boolean } | null {
     if (kind === 'clear') {
       const y = this.harvestYield(i, 'clear');
       const changed = this.harvested(i, 'clear');
@@ -679,11 +800,18 @@ export class Colony {
     else if (kind === 'plant') {
       this.crop[i] = 2;
       this.growth[i] = 0;
-    } else if (kind === 'harvest' && this.crop[i] === 2 && this.growth[i] >= 1) {
+      this.weeds[i] = 0;
+      this.cropType[i] = this.zoneCropAt(i);
+    } else if (kind === 'tend') this.weeds[i] = 0;
+    else if (kind === 'harvest' && this.crop[i] === 2 && this.growth[i] >= 1) {
+      const amount = this.cropYield(i);
+      const spec = CROPS[this.cropType[i]];
+      this.soil[i] = Math.max(0.25, Math.min(1, this.soil[i] - spec.drain));
       this.crop[i] = 1;
       this.growth[i] = 0;
+      this.weeds[i] = 0;
       this.cropVersion++;
-      return { item: Item.Grain, amount: this.grainYield(i), landChanged: false };
+      return { item: spec.item, amount, landChanged: false };
     }
     this.cropVersion++;
     return null;
@@ -692,13 +820,13 @@ export class Colony {
   /** Bumped when farm tiles change stage, so the renderer redraws them. */
   cropVersion = 0;
 
-  /** Grows crops: call every simulation step. */
+  /** Grows crops and weeds: call every simulation step. */
   growCrops(dt: number): void {
     const cold = this.map.biome.winter;
     const winter = this.season === Season.Winter;
     const rate = winter ? (cold < 0.1 ? 0.5 : 0) : this.season === Season.Autumn ? 0.7 : 1;
     if (!rate) return;
-    const per = dt / (GROW_DAYS * DAY_SECONDS);
+    const day = dt / DAY_SECONDS;
     for (const z of this.zones) {
       if (z.kind !== 'farm') continue;
       for (let y = z.y; y < z.y + z.h; y++) {
@@ -706,7 +834,11 @@ export class Colony {
           const i = y * this.W + x;
           if (this.crop[i] !== 2 || this.growth[i] >= 1) continue;
           const before = Math.floor(this.growth[i] * 4);
-          this.growth[i] = Math.min(1, this.growth[i] + per * rate * (0.55 + 0.75 * (this.map.fertility[i] / 255)));
+          const spec = CROPS[this.cropType[i]];
+          const weedy = this.weeds[i] >= 0.5 ? 0.5 : 1;
+          const land = (0.55 + 0.75 * (this.map.fertility[i] / 255)) * (0.6 + 0.4 * this.soil[i]);
+          this.growth[i] = Math.min(1, this.growth[i] + (day / spec.days) * rate * land * weedy);
+          this.weeds[i] = Math.min(1, this.weeds[i] + day * rate * (0.12 + 0.06 * hashTile(i)));
           if (Math.floor(this.growth[i] * 4) !== before) this.cropVersion++;
         }
       }
@@ -723,8 +855,8 @@ export class Colony {
         if (this.claimedBy[i] >= 0) continue;
         const t = this.farmTask(i);
         if (!t) continue;
-        // Harvest first, then sowing, then tilling, so food comes in before the land is worked.
-        const pri = t.kind === 'harvest' ? -200 : t.kind === 'plant' ? -60 : 0;
+        // Harvest first, then weeding, sowing, tilling, so food comes in before the land is worked.
+        const pri = t.kind === 'harvest' ? -200 : t.kind === 'tend' ? -100 : t.kind === 'plant' ? -60 : 0;
         const d = (x - fromX) ** 2 + (y - fromY) ** 2 + pri;
         if (d < bestD) {
           bestD = d;
@@ -733,6 +865,36 @@ export class Colony {
       }
     }
     return best;
+  }
+
+  /** A farm's state, for its card. */
+  farmStats(z: Zone): { wild: number; tilled: number; growing: number; ripe: number; weedy: number; soil: number; growth: number } {
+    let wild = 0;
+    let tilled = 0;
+    let growing = 0;
+    let ripe = 0;
+    let weedy = 0;
+    let soil = 0;
+    let growth = 0;
+    let n = 0;
+    for (let y = z.y; y < z.y + z.h; y++) {
+      for (let x = z.x; x < z.x + z.w; x++) {
+        const i = y * this.W + x;
+        if (!isFarmable(this.map.ground[i])) continue;
+        n++;
+        soil += this.soil[i];
+        const c = this.crop[i];
+        if (c === 0) wild++;
+        else if (c === 1) tilled++;
+        else if (this.growth[i] >= 1) ripe++;
+        else {
+          growing++;
+          growth += this.growth[i];
+          if (this.weeds[i] >= 0.5) weedy++;
+        }
+      }
+    }
+    return { wild, tilled, growing, ripe, weedy, soil: n ? soil / n : 1, growth: growing ? growth / growing : 0 };
   }
 
   // ---------- fishing ----------
@@ -765,6 +927,16 @@ export class Colony {
       // The first frost kills what is still in the fields.
       for (let i = 0; i < this.crop.length; i++) if (this.crop[i] === 2) this.crop[i] = 1;
       this.cropVersion++;
+    }
+    // Fields left fallow slowly recover.
+    for (const z of this.zones) {
+      if (z.kind !== 'farm') continue;
+      for (let y = z.y; y < z.y + z.h; y++) {
+        for (let x = z.x; x < z.x + z.w; x++) {
+          const i = y * this.W + x;
+          if (this.crop[i] !== 2 && this.soil[i] < 1) this.soil[i] = Math.min(1, this.soil[i] + 0.012);
+        }
+      }
     }
     if (!this.cold) {
       for (const b of this.buildings) b.heated = false;

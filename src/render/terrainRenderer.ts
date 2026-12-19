@@ -4,6 +4,7 @@ import { hash2 } from '../core/rng';
 import type { TileMap } from '../world/mapgen';
 import { GROUND_BLEND_PRIORITY, Ground, isTree, isWater } from '../world/terrain';
 import { Season } from '../sim/time';
+import { gradeBuffer } from '../core/palette';
 import { ART_ICE, ART_SNOWPEAK, FSIZE, FVARIANTS, SHADOW_ALPHA, TILE, VARIANTS, buildSeasonArt, type SeasonArt } from './tileArt';
 
 export const CHUNK_TILES = 32;
@@ -24,7 +25,11 @@ interface Chunk {
   rects: number[][];
 }
 
-const FLOWER_COLORS = [0xffd8dcc8, 0xff4ac1e3, 0xffa88ac9, 0xffd6a68f, 0xff5a7ae0, 0xffe8e8f0].map((c) => c >>> 0);
+const FLOWER_COLORS = [0xffb8bcaa, 0xff4a9ab8, 0xff8a7aa0, 0xffa88a7a, 0xff5a6aa8, 0xffc8c8cc].map((c) => {
+  const b = new Uint32Array([c >>> 0]);
+  gradeBuffer(b);
+  return b[0];
+});
 
 /**
  * Draws the ground and everything standing on it into large chunk textures.
@@ -295,7 +300,7 @@ export class TerrainRenderer {
     const out = c.pixels;
     const maxPX = W * TILE - 1;
     const maxPY = H * TILE - 1;
-    const foam = 0xffc8dcdc >>> 0;
+    const foam = 0xffa8b8b8 >>> 0;
     const flowersOn = this.season === Season.Spring || this.season === Season.Summer;
     const ww = this.warpW;
     const V = W + 1;
@@ -364,8 +369,8 @@ export class TerrainRenderer {
           // Flower patches in spring and summer.
           if (flowersOn && (g === Ground.Grass || g === Ground.Meadow) && this.flowerDensity[i] > 0 && this.artId[i] === g) {
             const h = hash2(wx, wy, seed + 55);
-            if (h < (this.flowerDensity[i] / 255) * 0.05) {
-              col = FLOWER_COLORS[h < (this.flowerDensity[i] / 255) * 0.012 ? (this.flowerColor[i] + 2) % FLOWER_COLORS.length : this.flowerColor[i]];
+            if (h < (this.flowerDensity[i] / 255) * 0.014) {
+              col = FLOWER_COLORS[h < (this.flowerDensity[i] / 255) * 0.003 ? (this.flowerColor[i] + 2) % FLOWER_COLORS.length : this.flowerColor[i]];
             }
           }
         }

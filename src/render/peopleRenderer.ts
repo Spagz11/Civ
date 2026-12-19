@@ -1,5 +1,5 @@
 import { Container, Sprite } from 'pixi.js';
-import { Activity, type Population } from '../sim/population';
+import { ADULT_AGE, Activity, type Population } from '../sim/population';
 import { goodsArt } from './colonyArt';
 import { FRAME_LYING, buildPeopleAtlas, type PeopleAtlas } from './peopleArt';
 import { TILE } from './tileArt';
@@ -59,6 +59,9 @@ export class PeopleRenderer {
       else if (act === Activity.Working) frame = Math.floor(pop.anim[i] * 2) % 2 === 0 ? 1 : 3;
       else if (act === Activity.Eating) frame = Math.floor(pop.anim[i] + performance.now() / 400 + i) % 2 === 0 ? 0 : 2;
       s.texture = this.atlas.frame(pop.race[i], pop.look[i], pop.dir[i], frame);
+      // Children are drawn smaller, growing to full size at adulthood.
+      const age = pop.age[i];
+      s.scale.set(age < ADULT_AGE ? 0.6 + (0.4 * age) / ADULT_AGE : 1);
       if (s.zIndex !== Math.round(py)) s.zIndex = Math.round(py);
       s.tint = i === this.selected ? 0xfff0a0 : 0xffffff;
       if (pop.carryAmt[i] && act !== Activity.Sleeping) {

@@ -2,7 +2,7 @@ import { SEASON_NAMES, SPEEDS, Season, formatTimeOfDay, type CalendarDate } from
 import { h, toast } from './dom';
 import { Minimap } from './minimap';
 
-export type Tool = 'house' | 'torch' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
+export type Tool = 'house' | 'pen' | 'torch' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
 
 export interface Stocks {
   population: number;
@@ -13,6 +13,8 @@ export interface Stocks {
 }
 
 export interface GoodsRow {
+  /** Shown even when there are none. */
+  always?: boolean;
   key: string;
   name: string;
   amount: number;
@@ -28,6 +30,12 @@ export interface CardSpec {
   bars?: Array<[string, number, string]>;
   buttons?: Array<{ label: string; onclick: () => void; kind?: 'danger' | 'primary' }>;
   onClose?: () => void;
+}
+
+export interface PeopleInfo {
+  summary: string;
+  open: boolean;
+  onToggle: () => void;
 }
 
 export interface JobRow {
@@ -86,6 +94,13 @@ const ICONS: Record<string, (cls?: string) => SVGSVGElement> = {
   torch: (c) => icon(['....aa....', '...abba...', '...abca...', '....bb....', '....dd....', '...dddd...', '....ee....', '....ee....', '....ee....', '...ffff...'], { a: '#d85a18', b: '#f8b030', c: '#fff0b0', d: '#3a3634', e: '#5a3a20', f: '#6a665e' }, c),
   build: (c) => icon(['.aaaa.....', 'aaaaab....', '.aab......', '...bc.....', '....bc....', '.....bc...', '......bc..', '.......bc.', '........b.', '..........'], { a: '#b8b8c0', b: '#8a5a30', c: '#5a3a20' }, c),
   zones: (c) => icon(['aa.aa.aa..', 'a.......a.', '..bbbbb...', 'a.bbbbb.a.', 'a.bbbbb.a.', '..bbbbb...', 'a.......a.', 'aa.aa.aa..', '..........', '..........'], { a: '#e8d070', b: '#7fbf4a' }, c),
+  vegetables: (c) => icon(['..b...', '.bab..', 'aaaa..', 'aaaac.', '.aac..', '...c..'], { a: '#6a8a4a', b: '#8aa060', c: '#c86a2a' }, c),
+  meat: (c) => icon(['......', '.aab..', 'abbba.', 'abcba.', '.aaa..', '......'], { a: '#8a2a22', b: '#b8483a', c: '#e8d0b8' }, c),
+  milk: (c) => icon(['.aa...', 'abba..', 'acca..', 'acca..', '.dd...', '......'], { a: '#6a5a48', b: '#f0ece0', c: '#a88a68', d: '#4a3e30' }, c),
+  eggs: (c) => icon(['......', '.a.b..', 'abab..', 'cccccc', '.cccc.', '......'], { a: '#f0e8d8', b: '#d8b890', c: '#8a6a3a' }, c),
+  fodder: (c) => icon(['abaaba', 'aacaab', 'baaaca', 'acabaa', 'dddddd', '......'], { a: '#c8b060', b: '#a89040', c: '#e0cc80', d: '#6a5a2a' }, c),
+  wool: (c) => icon(['.aba..', 'abaab.', 'aabaa.', '.ccc..', '......', '......'], { a: '#e8e0d0', b: '#c8c0b0', c: '#9a9080' }, c),
+  pen: (c) => icon(['..........', 'a.a.a.a.a.', 'bbbbbbbbb.', 'a.......a.', 'a..cc...a.', 'a.cccc..a.', 'a..dd...a.', 'bbbbbbbbb.', 'a.a.a.a.a.', '..........'], { a: '#6a4e34', b: '#9a7a54', c: '#c8a080', d: '#3a2a1a' }, c),
   remove: (c) => icon(['aa......aa', 'aaa....aaa', '.aaa..aaa.', '..aaaaaa..', '...aaaa...', '...aaaa...', '..aaaaaa..', '.aaa..aaa.', 'aaa....aaa', 'aa......aa'], { a: '#d8604a' }, c),
 };
 
@@ -100,6 +115,7 @@ const TOOL_LIST: Entry[] = [
 const SUBMENUS: Record<'build' | 'zones', Array<{ tool: Tool; label: string }>> = {
   build: [
     { tool: 'house', label: 'House' },
+    { tool: 'pen', label: 'Pen' },
     { tool: 'torch', label: 'Torch' },
   ],
   zones: [
@@ -284,6 +300,8 @@ export class Hud {
       }
       el.querySelector('.v')!.textContent = Math.floor(r.amount).toLocaleString();
       el.classList.toggle('zero', r.amount < 1);
+      // Goods you have none of stay out of the way, except the basics.
+      el.style.display = r.amount < 1 && !r.always ? 'none' : '';
     }
   }
 
@@ -357,7 +375,7 @@ export class Hud {
   // ---------- jobs ----------
 
   /** Opens, refreshes or closes (null) the jobs panel. */
-  showJobs(rows: JobRow[] | null, laborers = 0, onChange?: (id: number, delta: number) => void): void {
+  showJobs(rows: JobRow[] | null, laborers = 0, onChange?: (id: number, delta: number) => void, people?: PeopleInfo): void {
     if (!rows) {
       this.jobsSheet?.remove();
       this.jobsSheet = null;
@@ -374,6 +392,10 @@ export class Hud {
         el.querySelector('.note')!.textContent = r.note;
       }
       this.jobsSheet.querySelector('.labor')!.textContent = String(laborers);
+      if (people) {
+        this.jobsSheet.querySelector('.people-note')!.textContent = people.summary;
+        this.jobsSheet.querySelector('.imm')!.textContent = people.open ? 'Newcomers: welcome' : 'Newcomers: turned away';
+      }
       return;
     }
     this.jobsSheet?.remove();
@@ -393,7 +415,17 @@ export class Hud {
     this.jobsSheet = h(
       'div',
       { class: 'jobs-sheet panel' },
-      h('h4', {}, 'Jobs', h('button', { class: 'x', onclick: () => this.cb.onJobs(false), 'aria-label': 'Close' }, '×')),
+      h('h4', {}, 'People & jobs', h('button', { class: 'x', onclick: () => this.cb.onJobs(false), 'aria-label': 'Close' }, '×')),
+      ...(people
+        ? [
+            h(
+              'div',
+              { class: 'people-row' },
+              h('div', { class: 'note people-note' }, people.summary),
+              h('button', { class: 'btn imm', onclick: () => people.onToggle() }, people.open ? 'Newcomers: welcome' : 'Newcomers: turned away'),
+            ),
+          ]
+        : []),
       h('div', { class: 'jobs-list' }, ...list),
       h('div', { class: 'job labor-row' }, h('span', { class: 'sw', style: { background: '#8a7a68' } }), h('div', { class: 'jn' }, h('div', {}, 'Laborers'), h('div', { class: 'note' }, 'Build, clear land and haul goods')), h('span', { class: 'cnt labor' }, String(laborers))),
     );
