@@ -1,6 +1,6 @@
 # SandboxCiv
 
-A top-down pixel-art city builder for the phone. Start with eight settlers and grow a city of thousands
+A top-down pixel-art city builder for the phone. Start with eight people and grow a city of thousands
 by managing jobs, priorities and trade, through seasons and hard winters, in a world of humans, elves,
 dwarves, orcs, goblins, ratkin and the cat-folk Felari.
 
@@ -9,21 +9,28 @@ dwarves, orcs, goblins, ratkin and the cat-folk Felari.
 
 ## Status
 
-Milestones 1 and 2 of the landscape layer are done:
+Milestones 1 to 3 of the landscape layer are done:
 
 - Start menu: starting race, land type, bandit raids on or off, difficulty, world seed
 - A 256 × 256 tile map generated from the land type: hills and mountains, lakes, meandering rivers,
   forests with ragged edges, clearings and groves, marshes, ore deposits, fertile soil
-- Top-down pixel art drawn in code: lumpy tree canopies in many sizes and species (oak, birch, spruce,
-  pine, fruit and jungle trees), undergrowth, flower meadows, wavy ground boundaries, and a look for
-  each season
-- People of seven races drawn from above, each with their own build, colors and features; they turn
-  to face where they walk, with swinging arms and stepping feet
-- People look after themselves: they wander near home, eat from the supply cart (one food a day),
-  sleep on bedrolls at night, and starve if food runs out. Tap anyone to see their card.
+- Top-down pixel art drawn in code: lumpy tree canopies in many sizes and species, undergrowth,
+  flower meadows, wavy ground boundaries, and a look for each season
+- People of seven races drawn from above, each with their own build, colors and features
+- Work, managed rather than controlled:
+  - Drag out **logging camps**, **foraging grounds** and **quarries**; their workers fell trees, pick
+    ripe berries and fruit, and break stone, then carry it to storage
+  - **Stockpiles** hold goods, shown as log stacks, stone heaps, sacks and baskets
+  - **Houses** (3×3 to 7×7): laborers clear the ground, carry wood and stone to the blue blueprint,
+    then build; finished houses have plank floors, walls with a door, and a bed for every two tiles
+  - The **Jobs** panel sets how many people work each place; everyone else labors and hauls
+- People eat from the stockpiles, sleep in a house bed if they have one (otherwise on a bedroll
+  by the fire), carry goods visibly, and starve if food runs out. Tap anyone or anything for a card.
+- Dark, compact interface: stat chips, speed controls, a minimap you can tap to jump, a goods list,
+  and an icon toolbar. While placing, one finger drags out the area and two fingers pan and zoom.
 - Touch camera, calendar (10-minute days, 5-day months, 3-month seasons), speeds up to 10x, day and night
 
-Next: milestone 3, gathering, logging, stockpiles, building, and assigning work.
+Next: milestone 4, farming, food and seasons.
 
 ## Develop
 
@@ -41,7 +48,7 @@ Testing aids: add `?day=47.5` to the URL to start on a given day (47 is winter, 
 | Path | What it holds |
 | --- | --- |
 | `src/world/` | Map generation, biomes, terrain and feature types, races |
-| `src/render/` | Pixel-art generators (terrain, plants, people), chunked terrain renderer, people renderer, camera, lighting |
-| `src/sim/` | Game clock, population simulation, pathfinding, names |
-| `src/ui/` | Start menu, in-game HUD, styles |
+| `src/render/` | Pixel-art generators (terrain, plants, people), chunked terrain renderer, people renderer, colony renderer (zones, goods, blueprints, houses), camera, lighting |
+| `src/sim/` | Game clock, people and their work, the colony (zones, stockpiles, goods, construction), pathfinding, names |
+| `src/ui/` | Start menu, in-game HUD, minimap, styles |
 | `src/game.ts` | One running settlement: ties map, clock, camera and interface together |

@@ -20,6 +20,8 @@ interface Chunk {
   source: BufferImageSource;
   sprite: Sprite;
   dirty: boolean;
+  /** Small areas to redraw (chunk pixels: x0, y0, x1, y1), when the whole chunk isn't dirty. */
+  rects: number[][];
 }
 
 const FLOWER_COLORS = [0xffd8dcc8, 0xff4ac1e3, 0xffa88ac9, 0xffd6a68f, 0xff5a7ae0, 0xffe8e8f0].map((c) => c >>> 0);
@@ -87,7 +89,7 @@ export class TerrainRenderer {
         sprite.position.set(cx * CHUNK_PX, cy * CHUNK_PX);
         sprite.visible = false; // shown once drawn
         this.container.addChild(sprite);
-        this.chunks.push({ cx, cy, pixels, source, sprite, dirty: true });
+        this.chunks.push({ cx, cy, pixels, source, sprite, dirty: true, rects: [] });
       }
     }
   }
@@ -107,15 +109,47 @@ export class TerrainRenderer {
     for (const c of this.chunks) c.dirty = true;
   }
 
-  /** Marks the chunks a tile's drawing touches for redrawing, e.g. after a tree is felled. */
+  /** Queues a redraw of the area a tile's drawing touches, e.g. after a tree is felled. */
   invalidateTile(x: number, y: number): void {
-    const reach = FEATURE_MARGIN * TILE;
+    const reach = FSIZE / 2 + 7; // sprite half-size plus the largest jitter
+    const wx0 = x * TILE + TILE / 2 - reach;
+    const wy0 = y * TILE + TILE / 2 - reach;
+    const wx1 = x * TILE + TILE / 2 + reach;
+    const wy1 = y * TILE + TILE / 2 + reach;
+    for (let cy = Math.max(0, Math.floor(wy0 / CHUNK_PX)); cy <= Math.min(this.chunksY - 1, Math.floor(wy1 / CHUNK_PX)); cy++) {
+      for (let cx = Math.max(0, Math.floor(wx0 / CHUNK_PX)); cx <= Math.min(this.chunksX - 1, Math.floor(wx1 / CHUNK_PX)); cx++) {
+        const c = this.chunks[cy * this.chunksX + cx];
+        if (c.dirty) continue;
+        const ox = cx * CHUNK_PX;
+        const oy = cy * CHUNK_PX;
+        c.rects.push([Math.max(0, wx0 - ox), Math.max(0, wy0 - oy), Math.min(CHUNK_PX, wx1 - ox), Math.min(CHUNK_PX, wy1 - oy)]);
+      }
+    }
+  }
+
+  /** One averaged color per tile (RGBA bytes as a Uint32), read back from the drawn chunks. */
+  sampleTiles(out: Uint32Array): void {
+    const W = this.W;
     for (const c of this.chunks) {
-      const x0 = c.cx * CHUNK_PX - reach;
-      const y0 = c.cy * CHUNK_PX - reach;
-      const px = x * TILE;
-      const py = y * TILE;
-      if (px + TILE > x0 && px < x0 + CHUNK_PX + reach * 2 && py + TILE > y0 && py < y0 + CHUNK_PX + reach * 2) c.dirty = true;
+      if (c.dirty && !c.sprite.visible) continue;
+      for (let ty = 0; ty < CHUNK_TILES; ty++) {
+        const y = c.cy * CHUNK_TILES + ty;
+        if (y >= this.H) break;
+        for (let tx = 0; tx < CHUNK_TILES; tx++) {
+          const x = c.cx * CHUNK_TILES + tx;
+          if (x >= W) break;
+          let r = 0;
+          let g = 0;
+          let b = 0;
+          for (const [ox, oy] of [[4, 4], [11, 5], [5, 11], [12, 12]]) {
+            const p = c.pixels[(ty * TILE + oy) * CHUNK_PX + tx * TILE + ox];
+            r += p & 255;
+            g += (p >>> 8) & 255;
+            b += (p >>> 16) & 255;
+          }
+          out[y * W + x] = (0xff000000 | ((b >> 2) << 16) | ((g >> 2) << 8) | (r >> 2)) >>> 0;
+        }
+      }
     }
   }
 
@@ -128,13 +162,24 @@ export class TerrainRenderer {
   /** Redraws dirty chunks within a time budget, nearest the view first. View is in world pixels. */
   update(view: { x: number; y: number; w: number; h: number }, budgetMs = 8): void {
     const start = performance.now();
+    // Small patches first: they are cheap and the player is usually looking at them.
+    for (const c of this.chunks) {
+      if (!c.rects.length) continue;
+      if (!c.dirty) for (const r of c.rects) this.drawRegion(c, r[0], r[1], r[2], r[3]);
+      c.rects.length = 0;
+      c.source.update();
+    }
     const dirty = this.chunks.filter((c) => c.dirty);
     if (!dirty.length) return;
     const vcx = (view.x + view.w / 2) / CHUNK_PX;
     const vcy = (view.y + view.h / 2) / CHUNK_PX;
     dirty.sort((a, b) => Math.hypot(a.cx + 0.5 - vcx, a.cy + 0.5 - vcy) - Math.hypot(b.cx + 0.5 - vcx, b.cy + 0.5 - vcy));
     for (const c of dirty) {
-      this.drawChunk(c);
+      this.drawRegion(c, 0, 0, CHUNK_PX, CHUNK_PX);
+      c.source.update();
+      c.sprite.visible = true;
+      c.dirty = false;
+      c.rects.length = 0;
       if (performance.now() - start > budgetMs) break;
     }
   }
@@ -226,7 +271,8 @@ export class TerrainRenderer {
     return g;
   }
 
-  private drawChunk(c: Chunk): void {
+  /** Draws part of a chunk: the pixels from (rx0, ry0) up to, not including, (rx1, ry1). */
+  private drawRegion(c: Chunk, rx0: number, ry0: number, rx1: number, ry1: number): void {
     const W = this.W;
     const H = this.H;
     const { ground, feature, seed } = this.map;
@@ -240,10 +286,10 @@ export class TerrainRenderer {
     const V = W + 1;
 
     // ---- ground, pixel by pixel ----
-    for (let py = 0; py < CHUNK_PX; py++) {
+    for (let py = ry0; py < ry1; py++) {
       const wy = c.cy * CHUNK_PX + py;
       if (wy > maxPY) break;
-      for (let px = 0; px < CHUNK_PX; px++) {
+      for (let px = rx0; px < rx1; px++) {
         const wx = c.cx * CHUNK_PX + px;
         if (wx > maxPX) break;
         // Sample the map at a warped position, so tile boundaries wander.
@@ -315,10 +361,10 @@ export class TerrainRenderer {
     // ---- features, row by row so lower sprites overlap upper ones ----
     const tx0 = c.cx * CHUNK_TILES;
     const ty0 = c.cy * CHUNK_TILES;
-    const x0 = Math.max(0, tx0 - FEATURE_MARGIN);
-    const x1 = Math.min(W - 1, tx0 + CHUNK_TILES + FEATURE_MARGIN - 1);
-    const y0 = Math.max(0, ty0 - FEATURE_MARGIN);
-    const y1 = Math.min(H - 1, ty0 + CHUNK_TILES + FEATURE_MARGIN - 1);
+    const x0 = Math.max(0, tx0 + Math.floor(rx0 / TILE) - FEATURE_MARGIN);
+    const x1 = Math.min(W - 1, tx0 + Math.ceil(rx1 / TILE) + FEATURE_MARGIN - 1);
+    const y0 = Math.max(0, ty0 + Math.floor(ry0 / TILE) - FEATURE_MARGIN);
+    const y1 = Math.min(H - 1, ty0 + Math.ceil(ry1 / TILE) + FEATURE_MARGIN - 1);
     const half = FSIZE / 2;
     for (let ty = y0; ty <= y1; ty++) {
       for (let tx = x0; tx <= x1; tx++) {
@@ -338,10 +384,10 @@ export class TerrainRenderer {
         const tint = 0.94 + hash2(tx, ty, seed + 73) * 0.12; // slight warm/cool shift per plant
         for (let sy = 0; sy < FSIZE; sy++) {
           const yy = oy + sy;
-          if (yy < 0 || yy >= CHUNK_PX) continue;
+          if (yy < ry0 || yy >= ry1) continue;
           for (let sx = 0; sx < FSIZE; sx++) {
             const xx = ox + sx;
-            if (xx < 0 || xx >= CHUNK_PX) continue;
+            if (xx < rx0 || xx >= rx1) continue;
             const s = spr[sy * FSIZE + sx];
             const alpha = s >>> 24;
             if (alpha === 0) continue;
@@ -351,9 +397,6 @@ export class TerrainRenderer {
         }
       }
     }
-    c.source.update();
-    c.sprite.visible = true;
-    c.dirty = false;
   }
 
   /** A neighbour's pixel to show near the shared edge (dithered), or 0 for none. */

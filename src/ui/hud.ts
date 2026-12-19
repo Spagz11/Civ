@@ -1,5 +1,8 @@
 import { SEASON_NAMES, SPEEDS, Season, formatTimeOfDay, type CalendarDate } from '../sim/time';
 import { h, toast } from './dom';
+import { Minimap } from './minimap';
+
+export type Tool = 'house' | 'stockpile' | 'logging' | 'gathering' | 'quarry' | 'remove';
 
 export interface Stocks {
   population: number;
@@ -9,36 +12,42 @@ export interface Stocks {
   coin: number;
 }
 
-export interface TileInfo {
-  x: number;
-  y: number;
-  terrain: string;
-  feature: string;
-  fertility: number; // 0..1
-  elevation: number; // 0..1
-  walkable: boolean;
+export interface GoodsRow {
+  key: string;
+  name: string;
+  amount: number;
 }
 
-export interface PersonInfo {
+/** A card about whatever was tapped: a person, a tile, a zone, a building site, a house. */
+export interface CardSpec {
+  /** Same key = refresh the contents in place, keeping the buttons. */
+  key: string;
+  title: string;
+  titleColor?: string;
+  rows?: Array<[string, string | HTMLElement]>;
+  bars?: Array<[string, number, string]>;
+  buttons?: Array<{ label: string; onclick: () => void; kind?: 'danger' | 'primary' }>;
+  onClose?: () => void;
+}
+
+export interface JobRow {
+  id: number;
   name: string;
-  race: string;
-  raceColor: string;
-  sex: string;
-  age: number;
-  doing: string;
-  hunger: number; // 0 full .. 1 starving
-  energy: number;
-  health: number;
+  color: number;
+  workers: number;
+  wanted: number;
+  capacity: number;
+  note: string;
 }
 
 const SEASON_COLORS = ['#8fc25a', '#d9c441', '#d9792e', '#c8dceb'];
 
 /** Pixel icons as tiny SVGs: each string row is one pixel row. */
-function icon(rows: string[], colors: Record<string, string>): SVGSVGElement {
+function icon(rows: string[], colors: Record<string, string>, cls = 'ico'): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', `0 0 ${rows[0].length} ${rows.length}`);
-  svg.setAttribute('class', 'ico');
+  svg.setAttribute('class', cls);
   svg.setAttribute('shape-rendering', 'crispEdges');
   rows.forEach((row, y) => {
     [...row].forEach((ch, x) => {
@@ -55,78 +64,150 @@ function icon(rows: string[], colors: Record<string, string>): SVGSVGElement {
   return svg;
 }
 
-const ICONS = {
-  pop: () => icon(['..aa..', '..aa..', '.bbbb.', '.bbbb.', '..bb..', '..cc..'], { a: '#e0b48a', b: '#a07a50', c: '#5c4229' }),
-  food: () => icon(['..a...', '.aba..', '.abba.', 'abbbba', 'abbbba', '.aaaa.'], { a: '#8a5a22', b: '#d9a441' }),
-  wood: () => icon(['......', 'aaaaab', 'aaaaab', 'cccccb', 'aaaaab', '......'], { a: '#7a5532', b: '#c9a06a', c: '#5a3c22' }),
-  stone: () => icon(['......', '..aa..', '.abba.', 'abbbca', 'acccca', '......'], { a: '#55514b', b: '#9a958b', c: '#706b63' }),
-  coin: () => icon(['.aaaa.', 'abbbba', 'abccba', 'abccba', 'abbbba', '.aaaa.'], { a: '#8a6a1a', b: '#e0c050', c: '#b8952a' }),
+const ICONS: Record<string, (cls?: string) => SVGSVGElement> = {
+  pop: (c) => icon(['..aa..', '..aa..', '.bbbb.', '.bbbb.', '..bb..', '..cc..'], { a: '#e0b48a', b: '#a07a50', c: '#5c4229' }, c),
+  food: (c) => icon(['..a...', '.aba..', '.abba.', 'abbbba', 'abbbba', '.aaaa.'], { a: '#8a5a22', b: '#d9a441' }, c),
+  wood: (c) => icon(['......', 'aaaaab', 'aaaaab', 'cccccb', 'aaaaab', '......'], { a: '#7a5532', b: '#c9a06a', c: '#5a3c22' }, c),
+  stone: (c) => icon(['......', '..aa..', '.abba.', 'abbbca', 'acccca', '......'], { a: '#55514b', b: '#9a958b', c: '#706b63' }, c),
+  coin: (c) => icon(['.aaaa.', 'abbbba', 'abccba', 'abccba', 'abbbba', '.aaaa.'], { a: '#8a6a1a', b: '#e0c050', c: '#b8952a' }, c),
+  rations: (c) => icon(['.ab...', 'aaab..', 'aaab..', 'abbb..', '..ab..', '.aaab.'].map((r) => r), { a: '#d6c08e', b: '#a8925e' }, c),
+  berries: (c) => icon(['..b...', '.bab..', 'baab.b', '.bb.ba', '...bb.', '......'], { a: '#e05060', b: '#9a2a3a' }, c),
+  fruit: (c) => icon(['...c..', '..bc..', '.baab.', '.aaab.', '.abbb.', '..bb..'], { a: '#e08a2a', b: '#b8502a', c: '#5a8a3a' }, c),
+  house: (c) => icon(['....aa....', '...abba...', '..abbbba..', '.abbbbbba.', 'abbbbbbbba', '.cccccccc.', '.cdccceec.', '.cdccceec.', '.cdcccccc.', '.cdcccccc.'], { a: '#4a2e1a', b: '#b0603a', c: '#c8a878', d: '#4a2e1a', e: '#e8d070' }, c),
+  stockpile: (c) => icon(['..........', '...aaaa...', '...abba...', '...abba...', '...aaaa...', 'aaaa.aaaa.', 'abba.abba.', 'abba.abba.', 'aaaa.aaaa.', '..........'], { a: '#5a3e22', b: '#c8a060' }, c),
+  logging: (c) => icon(['...aa.....', '..aaaa....', '.aabaaa...', '.aaaaba...', '..aaaa..c.', '...dd..ccc', '...dd...e.', '...dd..e..', '..dddde...', '..........'], { a: '#4a8a32', b: '#8ac85a', c: '#c8c8d0', d: '#7a5030', e: '#a07a50' }, c),
+  gathering: (c) => icon(['...b.b....', '..bab.b...', '..baabab..', '...bbbb...', 'eeeeeeeee.', 'efefefefe.', '.efefefe..', '.eeeeeee..', '..........', '..........'], { a: '#e05060', b: '#a02a3a', e: '#6a4a2a', f: '#c8a060' }, c),
+  quarry: (c) => icon(['..aaaa....', '.a.bb.a...', '....b.....', '....b.....', '....b.....', '....b.cc..', '...ccccdc.', '..cccdddc.', '.ccdddddc.', '..........'], { a: '#c8c8d0', b: '#8a6038', c: '#a8a39a', d: '#6a665e' }, c),
+  jobs: (c) => icon(['...aa.....', '...aa..c..', '..bbbb.c..', '.bbbbbbc..', '.b.bb..c..', '...bb.....', '...dd.....', '..d..d....', '..d..d....', '..........'], { a: '#e0b48a', b: '#5a7ab0', c: '#c8c8d0', d: '#3a2a1a' }, c),
+  remove: (c) => icon(['aa......aa', 'aaa....aaa', '.aaa..aaa.', '..aaaaaa..', '...aaaa...', '...aaaa...', '..aaaaaa..', '.aaa..aaa.', 'aaa....aaa', 'aa......aa'], { a: '#d8604a' }, c),
 };
+
+const TOOL_LIST: Array<{ tool: Tool | 'jobs'; label: string }> = [
+  { tool: 'house', label: 'House' },
+  { tool: 'stockpile', label: 'Stockpile' },
+  { tool: 'logging', label: 'Logging' },
+  { tool: 'gathering', label: 'Forage' },
+  { tool: 'quarry', label: 'Quarry' },
+  { tool: 'jobs', label: 'Jobs' },
+  { tool: 'remove', label: 'Remove' },
+];
 
 export interface HudCallbacks {
   onSpeed: (speed: number) => void;
   onNewGame: () => void;
+  onTool: (tool: Tool | null) => void;
+  onJobs: (open: boolean) => void;
+  onJump: (tileX: number, tileY: number) => void;
 }
 
-/** The in-game interface: date, stocks, speed controls, toolbar, and the tile card. */
+/**
+ * The in-game interface, dark and compact so the land gets the screen: stat chips and the
+ * date top-left, speed top-center, the minimap and stored goods top-right, building and zone
+ * tools along the bottom, and a card for whatever was tapped.
+ */
 export class Hud {
   readonly root: HTMLElement;
+  readonly minimap: Minimap;
   private readonly seasonEl: HTMLElement;
   private readonly dateEl: HTMLElement;
   private readonly dot: HTMLElement;
   private readonly statEls: Record<keyof Stocks, HTMLElement>;
   private readonly speedBtns: HTMLButtonElement[];
+  private readonly toolBtns = new Map<string, HTMLButtonElement>();
+  private readonly toolbar: HTMLElement;
+  private readonly placeBar: HTMLElement;
+  private readonly goodsList: HTMLElement;
+  private readonly goodsEls = new Map<string, HTMLElement>();
+  private goodsOpen = true;
   private sheet: HTMLElement | null = null;
+  private sheetKey = '';
   private menuSheet: HTMLElement | null = null;
+  private jobsSheet: HTMLElement | null = null;
+  private jobsIds = '';
 
-  constructor(parent: HTMLElement, private readonly cb: HudCallbacks) {
+  constructor(parent: HTMLElement, mapW: number, mapH: number, private readonly cb: HudCallbacks) {
     this.root = h('div', { class: 'hud' });
-    this.dot = h('span', { class: 'season-dot' });
-    this.seasonEl = h('span', {});
-    this.dateEl = h('div', { class: 'sub' });
-    const datebox = h('div', { class: 'datebox panel' }, h('div', { class: 'season' }, this.dot, this.seasonEl), this.dateEl);
 
-    const stat = (key: keyof Stocks, label: string, ic: () => SVGSVGElement, msg: string): HTMLElement => {
+    // ---- top-left: date and stats ----
+    this.dot = h('span', { class: 'season-dot' });
+    this.seasonEl = h('span', { class: 'v' });
+    this.dateEl = h('span', { class: 'l' });
+    const datechip = h('button', { class: 'chip date', onclick: () => toast(parent, 'A day lasts 10 minutes at 1× speed. 5 days make a month, 3 months a season.') }, this.dot, this.seasonEl, this.dateEl);
+    this.statEls = {} as Record<keyof Stocks, HTMLElement>;
+    const stat = (key: keyof Stocks, ic: string, msg: string): HTMLElement => {
       const v = h('span', { class: 'v' }, '0');
       this.statEls[key] = v;
-      return h('button', { class: 'stat', style: { background: 'none', border: 'none' }, onclick: () => toast(parent, msg) }, ic(), v, h('span', { class: 'l' }, label));
+      return h('button', { class: 'chip', onclick: () => toast(parent, msg) }, ICONS[ic](), v);
     };
-    this.statEls = {} as Record<keyof Stocks, HTMLElement>;
-    const stats = h(
+    const chips = h(
       'div',
-      { class: 'stats panel' },
-      stat('population', 'people', ICONS.pop, 'Population: everyone living in your settlement. More arrive through births and immigration.'),
-      stat('food', 'food', ICONS.food, 'Food in storage. Each person eats about 1 a day.'),
-      stat('wood', 'wood', ICONS.wood, 'Wood for building and firewood.'),
-      stat('stone', 'stone', ICONS.stone, 'Stone for building.'),
-      stat('coin', 'coin', ICONS.coin, 'Coin for trade with other kingdoms.'),
+      { class: 'chips' },
+      datechip,
+      stat('population', 'pop', 'Population: everyone living in your settlement.'),
+      stat('food', 'food', 'Food in storage. Each person eats about one a day.'),
+      stat('wood', 'wood', 'Wood in storage, for building.'),
+      stat('stone', 'stone', 'Stone in storage, for building.'),
+      stat('coin', 'coin', 'Coin for trade with other kingdoms (milestone 6).'),
     );
 
+    // ---- top-center: speed ----
     this.speedBtns = SPEEDS.map((sp) => {
-      const b = h('button', { class: 'btn', onclick: () => cb.onSpeed(sp) }, sp === 0 ? '❚❚' : `${sp}×`) as HTMLButtonElement;
+      const b = h('button', { class: 'spd', onclick: () => cb.onSpeed(sp) }, sp === 0 ? '❚❚' : `${sp}×`) as HTMLButtonElement;
       b.dataset.speed = String(sp);
       return b;
     });
-    const speeds = h('div', { class: 'speeds panel' }, ...this.speedBtns);
+    const speeds = h('div', { class: 'speeds' }, ...this.speedBtns);
 
-    const top = h('div', { class: 'topbar' }, datebox, stats, h('div', { class: 'spacer' }), speeds);
+    // ---- top-right: minimap and goods ----
+    this.minimap = new Minimap(mapW, mapH, cb.onJump);
+    this.goodsList = h('div', { class: 'goods-list' });
+    const goodsHead = h('button', { class: 'goods-head', onclick: () => this.toggleGoods(goodsHead) }, 'Goods ▾');
+    const side = h('div', { class: 'side' }, this.minimap.el, h('div', { class: 'goods' }, goodsHead, this.goodsList));
 
-    const soon = (what: string, milestone: number) => () => toast(parent, `${what} arrives in milestone ${milestone}.`);
-    const tool = (glyph: string, label: string, onclick: () => void): HTMLElement =>
-      h('button', { class: 'btn', onclick }, h('span', { class: 'glyph' }, glyph), label);
-    const toolbar = h(
-      'div',
-      { class: 'toolbar panel' },
-      tool('⌂', 'Build', soon('Building', 3)),
-      tool('▦', 'Zones', soon('Zones', 3)),
-      tool('⚒', 'Jobs', soon('Jobs and priorities', 3)),
-      tool('⚖', 'Economy', soon('The economy', 6)),
-      tool('☺', 'People', soon('The population panel', 5)),
-    );
-    const corner = h('div', { class: 'corner panel' }, h('button', { class: 'btn', onclick: () => this.toggleMenu() }, '☰'));
+    // ---- bottom: tools ----
+    this.toolbar = h('div', { class: 'toolbar' });
+    for (const t of TOOL_LIST) {
+      const b = h('button', { class: 'tool', onclick: () => this.pickTool(t.tool) }, ICONS[t.tool]('tico'), h('span', {}, t.label)) as HTMLButtonElement;
+      this.toolBtns.set(t.tool, b);
+      this.toolbar.append(b);
+    }
+    this.toolbar.append(h('button', { class: 'tool', onclick: () => this.toggleMenu() }, h('span', { class: 'glyph' }, '☰'), h('span', {}, 'Menu')));
+    this.placeBar = h('div', { class: 'placebar', style: { display: 'none' } });
 
-    this.root.append(top, toolbar, corner);
+    this.root.append(chips, speeds, side, this.toolbar, this.placeBar);
     parent.append(this.root);
+  }
+
+  private activeTool: Tool | 'jobs' | null = null;
+
+  private pickTool(t: Tool | 'jobs'): void {
+    this.toggleMenu(false);
+    if (t === 'jobs') {
+      this.cb.onJobs(!this.jobsSheet);
+      return;
+    }
+    const next = this.activeTool === t ? null : t;
+    this.cb.onTool(next);
+  }
+
+  /** Highlights the active tool. */
+  setTool(t: Tool | null): void {
+    this.activeTool = t;
+    for (const [k, b] of this.toolBtns) b.classList.toggle('on', k === t || (k === 'jobs' && !!this.jobsSheet));
+  }
+
+  /** The bar shown while placing: what, how big, what it costs, and confirm/cancel. */
+  setPlacing(info: { title: string; detail: string; ok: boolean; canConfirm: boolean } | null, onConfirm?: () => void, onCancel?: () => void): void {
+    if (!info) {
+      this.placeBar.style.display = 'none';
+      return;
+    }
+    this.placeBar.style.display = '';
+    this.placeBar.replaceChildren(
+      h('div', { class: 'ptext' }, h('b', {}, info.title), h('span', { class: info.ok ? '' : 'bad' }, info.detail)),
+      h('button', { class: 'pbtn ok', disabled: info.canConfirm ? null : 'true', onclick: () => onConfirm?.() }, '✓'),
+      h('button', { class: 'pbtn', onclick: () => onCancel?.() }, '✕'),
+    );
   }
 
   setSpeed(speed: number): void {
@@ -134,98 +215,156 @@ export class Hud {
   }
 
   setDate(d: CalendarDate): void {
-    this.seasonEl.textContent = `${SEASON_NAMES[d.season]} · Year ${d.year}`;
+    this.seasonEl.textContent = `${SEASON_NAMES[d.season]} Y${d.year}`;
     this.dot.style.background = SEASON_COLORS[d.season];
-    this.dateEl.textContent = `Month ${d.month}, day ${d.dayOfMonth} · ${formatTimeOfDay(d.timeOfDay)}`;
+    this.dateEl.textContent = `M${d.month} D${d.dayOfMonth} · ${formatTimeOfDay(d.timeOfDay)}`;
   }
 
   setStocks(s: Stocks): void {
     for (const k of Object.keys(s) as (keyof Stocks)[]) this.statEls[k].textContent = Math.floor(s[k]).toLocaleString();
   }
 
+  setGoods(rows: GoodsRow[]): void {
+    for (const r of rows) {
+      let el = this.goodsEls.get(r.key);
+      if (!el) {
+        el = h('div', { class: 'good' }, (ICONS[r.key] ?? ICONS.food)(), h('span', { class: 'n' }, r.name), h('span', { class: 'v' }, '0'));
+        this.goodsEls.set(r.key, el);
+        this.goodsList.append(el);
+      }
+      el.querySelector('.v')!.textContent = Math.floor(r.amount).toLocaleString();
+      el.classList.toggle('zero', r.amount < 1);
+    }
+  }
+
+  private toggleGoods(head: HTMLElement): void {
+    this.goodsOpen = !this.goodsOpen;
+    this.goodsList.style.display = this.goodsOpen ? '' : 'none';
+    head.textContent = this.goodsOpen ? 'Goods ▾' : 'Goods ▸';
+  }
+
   announceSeason(season: Season, harsh: boolean): void {
     const lines: Record<Season, string> = {
       [Season.Spring]: 'Spring has come. Time to plant.',
-      [Season.Summer]: 'Summer. Crops grow and traders travel.',
+      [Season.Summer]: 'Summer. Berries and fruit ripen.',
       [Season.Autumn]: 'Autumn. Bring in the harvest and fill the stores.',
-      [Season.Winter]: harsh ? 'Winter has come. Keep everyone fed and warm.' : 'The wet season begins.',
+      [Season.Winter]: harsh ? 'Winter has come. Nothing grows until spring.' : 'The wet season begins.',
     };
     toast(this.root.parentElement!, lines[season], true, 4000);
   }
 
-  /** Shows or refreshes the card for a person. Pass null to close it. */
-  showPerson(info: PersonInfo | null, onClose?: () => void): void {
-    if (!info) {
+  // ---------- cards ----------
+
+  /** Shows a card, refreshes the open one if the key matches, or closes it with null. */
+  showCard(spec: CardSpec | null): void {
+    if (!spec) {
       this.sheet?.remove();
       this.sheet = null;
+      this.sheetKey = '';
       return;
     }
-    const pct = (v: number): string => `${Math.round(Math.max(0, Math.min(1, v)) * 100)}%`;
-    const bar = (label: string, v: number, color: string): HTMLElement[] => [
-      h('span', { class: 'k' }, label),
-      h('div', { class: 'meter', style: { marginTop: '6px' } }, h('div', { style: { width: pct(v), background: color } })),
-    ];
-    const existing = this.sheet?.dataset.person === info.name ? this.sheet : null;
-    const body = h(
-      'div',
-      { class: 'kv' },
-      h('span', { class: 'k' }, 'Race'), h('span', {}, h('span', { class: 'swatch', style: { background: info.raceColor, display: 'inline-block', width: '9px', height: '9px', borderRadius: '2px', marginRight: '5px' } }), info.race),
-      h('span', { class: 'k' }, 'Age'), h('span', {}, `${Math.floor(info.age)} years, ${info.sex}`),
-      h('span', { class: 'k' }, 'Doing'), h('span', {}, info.doing),
-      ...bar('Fed', 1 - info.hunger, info.hunger > 0.8 ? 'var(--bad)' : 'var(--good)'),
-      ...bar('Rested', info.energy, '#6a9ac8'),
-      ...bar('Health', info.health, info.health < 0.5 ? 'var(--bad)' : '#c8a050'),
-    );
-    if (existing) {
-      existing.querySelector('.kv')!.replaceWith(body);
+    const body = this.cardBody(spec);
+    if (this.sheet && this.sheetKey === spec.key) {
+      this.sheet.querySelector('.card-body')!.replaceWith(body);
       return;
     }
     this.sheet?.remove();
+    const close = (): void => {
+      this.showCard(null);
+      spec.onClose?.();
+    };
+    const buttons = spec.buttons?.length
+      ? h('div', { class: 'card-btns' }, ...spec.buttons.map((b) => h('button', { class: `btn small ${b.kind ?? ''}`, onclick: b.onclick }, b.label)))
+      : null;
     this.sheet = h(
       'div',
       { class: 'card-sheet panel' },
-      h('h4', {}, info.name, h('button', { class: 'x', onclick: () => { this.showPerson(null); onClose?.(); }, 'aria-label': 'Close' }, '×')),
+      h('h4', {}, h('span', { style: { color: spec.titleColor ?? '' } }, spec.title), h('button', { class: 'x', onclick: close, 'aria-label': 'Close' }, '×')),
       body,
+      buttons,
     );
-    this.sheet.dataset.person = info.name;
+    this.sheetKey = spec.key;
     this.root.append(this.sheet);
   }
 
-  showTile(info: TileInfo | null): void {
-    this.sheet?.remove();
-    this.sheet = null;
-    if (!info) return;
-    const pct = (v: number): string => `${Math.round(v * 100)}%`;
-    this.sheet = h(
+  get cardKey(): string {
+    return this.sheetKey;
+  }
+
+  private cardBody(spec: CardSpec): HTMLElement {
+    const pct = (v: number): string => `${Math.round(Math.max(0, Math.min(1, v)) * 100)}%`;
+    const kids: Array<HTMLElement | string> = [];
+    for (const [k, v] of spec.rows ?? []) kids.push(h('span', { class: 'k' }, k), typeof v === 'string' ? h('span', {}, v) : v);
+    for (const [k, v, color] of spec.bars ?? []) {
+      kids.push(
+        h('span', { class: 'k' }, k),
+        h('div', { class: 'barrow' }, h('div', { class: 'meter' }, h('div', { style: { width: pct(v), background: color } })), h('span', { class: 'pct' }, pct(v))),
+      );
+    }
+    return h('div', { class: 'card-body kv' }, ...kids);
+  }
+
+  // ---------- jobs ----------
+
+  /** Opens, refreshes or closes (null) the jobs panel. */
+  showJobs(rows: JobRow[] | null, laborers = 0, onChange?: (id: number, delta: number) => void): void {
+    if (!rows) {
+      this.jobsSheet?.remove();
+      this.jobsSheet = null;
+      this.jobsIds = '';
+      this.setTool(this.activeTool as Tool | null);
+      return;
+    }
+    const ids = rows.map((r) => r.id).join(',');
+    if (this.jobsSheet && ids === this.jobsIds) {
+      for (const r of rows) {
+        const el = this.jobsSheet.querySelector(`[data-job="${r.id}"]`);
+        if (!el) continue;
+        el.querySelector('.cnt')!.textContent = `${r.workers}/${r.wanted}`;
+        el.querySelector('.note')!.textContent = r.note;
+      }
+      this.jobsSheet.querySelector('.labor')!.textContent = String(laborers);
+      return;
+    }
+    this.jobsSheet?.remove();
+    const list = rows.length
+      ? rows.map((r) =>
+          h(
+            'div',
+            { class: 'job', 'data-job': String(r.id) },
+            h('span', { class: 'sw', style: { background: `#${r.color.toString(16).padStart(6, '0')}` } }),
+            h('div', { class: 'jn' }, h('div', {}, r.name), h('div', { class: 'note' }, r.note)),
+            h('button', { class: 'pm', onclick: () => onChange?.(r.id, -1) }, '−'),
+            h('span', { class: 'cnt' }, `${r.workers}/${r.wanted}`),
+            h('button', { class: 'pm', onclick: () => onChange?.(r.id, 1) }, '+'),
+          ),
+        )
+      : [h('div', { class: 'note', style: { padding: '6px 2px' } }, 'No workplaces yet. Mark a logging camp, foraging grounds or a quarry with the tools below.')];
+    this.jobsSheet = h(
       'div',
-      { class: 'card-sheet panel' },
-      h('h4', {}, info.feature || info.terrain, h('button', { class: 'x', onclick: () => this.showTile(null), 'aria-label': 'Close' }, '×')),
-      h(
-        'div',
-        { class: 'kv' },
-        h('span', { class: 'k' }, 'Ground'), h('span', {}, info.terrain),
-        ...(info.feature ? [h('span', { class: 'k' }, 'On it'), h('span', {}, info.feature)] : []),
-        h('span', { class: 'k' }, 'Fertility'), h('span', {}, pct(info.fertility)),
-        h('span', { class: 'k' }, 'Height'), h('span', {}, pct(info.elevation)),
-        h('span', { class: 'k' }, 'Passable'), h('span', {}, info.walkable ? 'Yes' : 'No'),
-        h('span', { class: 'k' }, 'Tile'), h('span', {}, `${info.x}, ${info.y}`),
-      ),
-      h('div', { class: 'meter' }, h('div', { style: { width: pct(info.fertility) } })),
+      { class: 'jobs-sheet panel' },
+      h('h4', {}, 'Jobs', h('button', { class: 'x', onclick: () => this.cb.onJobs(false), 'aria-label': 'Close' }, '×')),
+      h('div', { class: 'jobs-list' }, ...list),
+      h('div', { class: 'job labor-row' }, h('span', { class: 'sw', style: { background: '#8a7a68' } }), h('div', { class: 'jn' }, h('div', {}, 'Laborers'), h('div', { class: 'note' }, 'Build, clear land and haul goods')), h('span', { class: 'cnt labor' }, String(laborers))),
     );
-    this.root.append(this.sheet);
+    this.jobsIds = ids;
+    this.root.append(this.jobsSheet);
+    this.setTool(this.activeTool as Tool | null);
   }
 
-  private toggleMenu(): void {
-    if (this.menuSheet) {
-      this.menuSheet.remove();
+  private toggleMenu(force?: boolean): void {
+    const open = force ?? !this.menuSheet;
+    if (!open) {
+      this.menuSheet?.remove();
       this.menuSheet = null;
       return;
     }
+    if (this.menuSheet) return;
     this.menuSheet = h(
       'div',
       { class: 'sheet-menu panel' },
-      h('button', { class: 'btn', onclick: () => { this.toggleMenu(); this.cb.onNewGame(); } }, 'New game'),
-      h('button', { class: 'btn', onclick: () => this.toggleMenu() }, 'Close'),
+      h('button', { class: 'btn', onclick: () => { this.toggleMenu(false); this.cb.onNewGame(); } }, 'New game'),
+      h('button', { class: 'btn', onclick: () => this.toggleMenu(false) }, 'Close'),
     );
     this.root.append(this.menuSheet);
   }

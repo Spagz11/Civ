@@ -68,6 +68,10 @@ export class PathFinder {
   private heap: Int32Array;
   private heapF: Float32Array;
   private heapSize = 0;
+  /** Building id per tile (-1 outside). Walls stop movement between different rooms... */
+  readonly room: Int16Array;
+  /** ...except through door tiles, straight on. */
+  readonly door: Uint8Array;
   /** Nodes expanded by the last search, for budgeting. */
   lastExpanded = 0;
 
@@ -81,6 +85,8 @@ export class PathFinder {
     this.from = new Int32Array(N);
     this.stamp = new Uint32Array(N);
     this.closed = new Uint32Array(N);
+    this.room = new Int16Array(N).fill(-1);
+    this.door = new Uint8Array(N);
     this.heap = new Int32Array(4096);
     this.heapF = new Float32Array(4096);
   }
@@ -91,7 +97,7 @@ export class PathFinder {
 
   /** Returns tile indices from start (exclusive) to goal (inclusive), or null. */
   find(start: number, goal: number, maxExpand = 8000): Int32Array | null {
-    const { W, H, cost } = this;
+    const { W, H, cost, room, door } = this;
     if (start === goal) return new Int32Array(0);
     if (!cost[goal]) return null;
     const gen = ++this.gen;
@@ -124,6 +130,14 @@ export class PathFinder {
         if (!c || this.closed[ni] === gen) continue;
         // Diagonal moves need both side tiles open.
         if (d >= 4 && (!cost[cy * W + nx] || !cost[ny * W + cx])) continue;
+        // Walls: leaving or entering a building only through its door.
+        const rc = room[cur];
+        const rn = room[ni];
+        if (rc !== rn) {
+          if (d >= 4) continue;
+          if (rc >= 0 && !door[cur]) continue;
+          if (rn >= 0 && !door[ni]) continue;
+        } else if (d >= 4 && (room[cy * W + nx] !== rc || room[ny * W + cx] !== rc)) continue;
         const ng = cg + STEP[d] * (c + cost[cur]) * 0.5;
         if (this.stamp[ni] !== gen || ng < this.g[ni]) {
           this.stamp[ni] = gen;

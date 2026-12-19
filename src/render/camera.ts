@@ -8,6 +8,10 @@ export interface CameraOptions {
   onTap?: (worldX: number, worldY: number) => void;
 }
 
+export type DragPhase = 'start' | 'move' | 'end' | 'cancel';
+/** While a placing tool is active, one finger draws instead of panning. */
+export type DragHandler = (phase: DragPhase, worldX: number, worldY: number) => void;
+
 interface PointerInfo {
   x: number;
   y: number;
@@ -35,6 +39,9 @@ export class Camera {
   private movedSincePinch = false;
   private viewW = 1;
   private viewH = 1;
+  /** Set while a placing tool is active: one finger drags out an area, two fingers still pan and zoom. */
+  dragTool: DragHandler | null = null;
+  private dragging = false;
 
   constructor(
     private readonly el: HTMLElement,
@@ -104,7 +111,18 @@ export class Camera {
     this.pointers.set(e.pointerId, { x: p.x, y: p.y, startX: p.x, startY: p.y, startTime: performance.now() });
     this.vx = 0;
     this.vy = 0;
-    if (this.pointers.size === 2) this.beginPinch();
+    if (this.pointers.size === 1 && this.dragTool) {
+      this.dragging = true;
+      const w = this.screenToWorld(p.x, p.y);
+      this.dragTool('start', w.x, w.y);
+    }
+    if (this.pointers.size === 2) {
+      if (this.dragging) {
+        this.dragging = false;
+        this.dragTool?.('cancel', 0, 0);
+      }
+      this.beginPinch();
+    }
   };
 
   private onMove = (e: PointerEvent): void => {
@@ -112,7 +130,12 @@ export class Camera {
     if (!info) return;
     const p = this.local(e);
     const now = performance.now();
-    if (this.pointers.size === 1) {
+    if (this.pointers.size === 1 && this.dragging) {
+      info.x = p.x;
+      info.y = p.y;
+      const w = this.screenToWorld(p.x, p.y);
+      this.dragTool?.('move', w.x, w.y);
+    } else if (this.pointers.size === 1) {
       const dx = p.x - info.x;
       const dy = p.y - info.y;
       this.x -= dx / this.zoom;
@@ -152,6 +175,14 @@ export class Camera {
     const p = this.local(e);
     const moved = Math.hypot(p.x - info.startX, p.y - info.startY);
     const quick = performance.now() - info.startTime < 350;
+    if (this.dragging) {
+      this.dragging = false;
+      const w = this.screenToWorld(p.x, p.y);
+      this.dragTool?.(e.type === 'pointerup' ? 'end' : 'cancel', w.x, w.y);
+      this.vx = 0;
+      this.vy = 0;
+      return;
+    }
     if (this.pointers.size === 0 && moved < 10 && quick && !this.movedSincePinch && e.type === 'pointerup') {
       this.vx = 0;
       this.vy = 0;

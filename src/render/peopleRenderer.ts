@@ -1,5 +1,6 @@
 import { Container, Sprite } from 'pixi.js';
 import { Activity, type Population } from '../sim/population';
+import { goodsArt } from './colonyArt';
 import { FRAME_LYING, buildPeopleAtlas, type PeopleAtlas } from './peopleArt';
 import { TILE } from './tileArt';
 
@@ -8,6 +9,7 @@ export class PeopleRenderer {
   readonly container = new Container();
   private readonly atlas: PeopleAtlas;
   private readonly sprites: Sprite[] = [];
+  private readonly loads: Sprite[] = [];
   selected = -1;
 
   constructor(private readonly pop: Population) {
@@ -23,6 +25,11 @@ export class PeopleRenderer {
       s.anchor.set(0.5, 0.5);
       this.sprites.push(s);
       this.container.addChild(s);
+      const l = new Sprite();
+      l.anchor.set(0.5, 0.5);
+      l.visible = false;
+      this.loads.push(l);
+      this.container.addChild(l);
     }
     const margin = TILE * 2;
     const x0 = view.x - margin;
@@ -31,6 +38,8 @@ export class PeopleRenderer {
     const y1 = view.y + view.h + margin;
     for (let i = 0; i < pop.count; i++) {
       const s = this.sprites[i];
+      const l = this.loads[i];
+      l.visible = false;
       if (!pop.alive[i]) {
         s.visible = false;
         continue;
@@ -47,10 +56,19 @@ export class PeopleRenderer {
       const act = pop.activity[i];
       if (act === Activity.Sleeping) frame = FRAME_LYING;
       else if (act === Activity.Walking) frame = 1 + (Math.floor(pop.anim[i] * 3.2) % 4 === 3 ? 1 : Math.floor(pop.anim[i] * 3.2) % 4);
+      else if (act === Activity.Working) frame = Math.floor(pop.anim[i] * 2) % 2 === 0 ? 1 : 3;
       else if (act === Activity.Eating) frame = Math.floor(pop.anim[i] + performance.now() / 400 + i) % 2 === 0 ? 0 : 2;
       s.texture = this.atlas.frame(pop.race[i], pop.look[i], pop.dir[i], frame);
       if (s.zIndex !== Math.round(py)) s.zIndex = Math.round(py);
       s.tint = i === this.selected ? 0xfff0a0 : 0xffffff;
+      if (pop.carryAmt[i] && act !== Activity.Sleeping) {
+        // Goods held in front of the body, toward where they walk.
+        const a = (pop.dir[i] * Math.PI) / 4;
+        l.texture = goodsArt().carry(pop.carryItem[i]);
+        l.position.set(px + Math.cos(a) * 2.5, py + Math.sin(a) * 2.5 - 1);
+        l.zIndex = Math.round(py) + 1;
+        l.visible = true;
+      }
     }
   }
 }
