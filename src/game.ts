@@ -37,7 +37,7 @@ import type { GameSettings } from './ui/startMenu';
 import { Continent } from './world/continent';
 import { generateMap, type TileMap } from './world/mapgen';
 import { RACES } from './world/races';
-import { FEATURE_NAMES, Feature, GROUND_NAMES, Ground, isTree, isWalkable } from './world/terrain';
+import { FEATURE_NAMES, Feature, GROUND_NAMES, Ground, isRoad, isTree, isWalkable } from './world/terrain';
 
 export interface GameHooks {
   onNewGame: () => void;
@@ -46,6 +46,7 @@ export interface GameHooks {
 
 const SIM_STEP = 0.5; // longest single simulation step, in game seconds
 const ZONE_MAX = 40;
+const ROAD_MAX = 60;
 const STOCKPILE_MAX = 16;
 const START_GOODS: Array<[Item, number]> = [
   [Item.Rations, 150],
@@ -498,6 +499,10 @@ export class Game {
   // ---------- placing zones and buildings ----------
 
   private setTool(t: Tool | null): void {
+    if (t === 'paved' && !this.colony.research.unlocked('stone')) {
+      toast(this.uiRoot, 'Research Masonry first (Research ▸ Building) to pave stone roads.');
+      t = null;
+    }
     const lock = t ? SHOP_UNLOCKS[t as SiteKind] : undefined;
     if (lock && !this.colony.research.unlocked(lock)) {
       const tech = TECHS.find((x) => x.unlocks?.includes(lock));
@@ -540,6 +545,21 @@ export class Game {
     if (this.tool === 'torch' || this.tool === 'well') {
       // Torches and wells are a single tile: follow the finger.
       this.pending = { x: tx, y: ty, w: 1, h: 1 };
+    } else if (this.tool === 'road' || this.tool === 'paved') {
+      // A road runs in a straight line from where the finger started; a wide drag paves a square.
+      const dx = tx - this.dragFrom.x;
+      const dy = ty - this.dragFrom.y;
+      const wide = Math.abs(dx) >= 2 && Math.abs(dy) >= 2 && Math.min(Math.abs(dx), Math.abs(dy)) * 2 > Math.max(Math.abs(dx), Math.abs(dy));
+      let w = Math.min(ROAD_MAX, Math.abs(dx) + 1);
+      let h = Math.min(ROAD_MAX, Math.abs(dy) + 1);
+      if (!wide) {
+        if (w >= h) h = 1;
+        else w = 1;
+      } else {
+        w = Math.min(w, 12);
+        h = Math.min(h, 12);
+      }
+      this.pending = { x: dx >= 0 ? this.dragFrom.x : this.dragFrom.x - w + 1, y: dy >= 0 ? this.dragFrom.y : this.dragFrom.y - h + 1, w, h };
     } else {
       let w = Math.abs(tx - this.dragFrom.x) + 1;
       let h = Math.abs(ty - this.dragFrom.y) + 1;
@@ -567,13 +587,14 @@ export class Game {
   private placementProblem(): string | null {
     const r = this.pending;
     if (!r || !this.tool) return 'Drag on the map';
-    if (this.tool === 'remove') return this.thingsIn(r).length ? null : 'Nothing here to remove';
+    if (this.tool === 'remove') return this.thingsIn(r).length || this.roadsIn(r) ? null : 'Nothing here to remove';
     if (isRoomKind(this.tool)) {
       const spec = BUILDINGS[this.tool as SiteKind];
       if (r.w < spec.minW || r.h < spec.minH) return `At least ${spec.minW}×${spec.minH}`;
       return this.colony.checkArea(r, 'building', this.placeRot);
     }
     if (this.tool === 'torch' || this.tool === 'well') return this.colony.checkArea(r, 'building');
+    if (this.tool === 'road' || this.tool === 'paved') return this.roadTiles(r) ? null : 'Roads go on open land, not water, rock or buildings';
     if (this.tool === 'stockpile') return this.colony.checkArea(r, 'stockpile');
     if (r.w * r.h < 4) return 'Too small';
     const why = this.colony.checkArea(r, 'zone');
@@ -609,6 +630,8 @@ export class Game {
       kiln: 'Brick kiln',
       torch: 'Torch',
       well: 'Well',
+      road: 'Dirt road',
+      paved: 'Stone road',
       stockpile: 'Stockpile',
       farm: 'Farm',
       logging: 'Logging camp',
@@ -638,6 +661,8 @@ export class Game {
       kiln: 'Drag out a brick kiln, 3×3 to 7×7. Brickmakers fire clay into bricks.',
       torch: 'Tap where the torch should stand. It lights the night.',
       well: 'Tap where the well should go. People drink from it instead of walking to the river.',
+      road: 'Drag a line for a road, or a wide drag for a square. Free; builders lay it. Walking on it is 25% faster.',
+      paved: 'Drag a line for a paved road, or a square. 1 stone a tile. Walking on it is 50% faster.',
       stockpile: 'Drag out an area for storing goods.',
       farm: 'Drag over open, fertile land. Sow in spring, harvest by autumn.',
       logging: 'Drag over forest. Workers fell the trees inside.',
@@ -678,6 +703,10 @@ export class Game {
       } else if (t === 'torch') detail = 'Needs 1 wood';
       else if (t === 'well') detail = 'Needs 8 stone, 3 wood · clean water all year, even when rivers freeze';
       else if (t === 'stockpile') detail = `${size} · holds ${r.w * r.h * 40} goods`;
+      else if (t === 'road' || t === 'paved') {
+        const n = this.roadTiles(r);
+        detail = `${n} tile${n === 1 ? '' : 's'}${t === 'paved' ? ` · ${n} stone (have ${Math.floor(this.colony.totals[Item.Stone])})` : ' · free'}`;
+      }
       else if (t === 'remove') detail = `${this.thingsIn(r).length} to remove`;
       else {
         const n = this.countResources(r, t);
@@ -749,6 +778,34 @@ export class Game {
   }
 
   /** Tiles (one per thing) of zones, stockpiles and sites overlapping an area. */
+  /** Tiles in an area a road could be laid on. */
+  private roadTiles(r: Rect): number {
+    const c = this.colony;
+    const W = this.map.width;
+    let n = 0;
+    for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) {
+      if (x < 0 || y < 0 || x >= W || y >= this.map.height) continue;
+      const i = y * W + x;
+      const g = this.map.ground[i];
+      if (g === Ground.DeepWater || g === Ground.ShallowWater || g === Ground.Mountain || c.buildingAt[i] >= 0 || c.siteAt[i] >= 0) continue;
+      if (this.tool === 'paved' ? g === Ground.Paved : isRoad(g)) continue;
+      n++;
+    }
+    return n;
+  }
+
+  /** Planned or laid road tiles in an area. */
+  private roadsIn(r: Rect): number {
+    const c = this.colony;
+    const W = this.map.width;
+    let n = 0;
+    for (let y = Math.max(0, r.y); y < Math.min(this.map.height, r.y + r.h); y++) for (let x = Math.max(0, r.x); x < Math.min(W, r.x + r.w); x++) {
+      const i = y * W + x;
+      if (c.roadPlan[i] || (isRoad(this.map.ground[i]) && c.roadUnder[i])) n++;
+    }
+    return n;
+  }
+
   private thingsIn(r: Rect): number[] {
     const c = this.colony;
     const W = this.map.width;
@@ -762,7 +819,18 @@ export class Game {
     if (!r || !t || this.placementProblem()) return;
     if (t === 'remove') {
       const names = this.thingsIn(r).map((i) => this.colony.removeAt(i));
-      toast(this.uiRoot, `Removed ${names.length === 1 ? names[0] : `${names.length} things`}.`);
+      const laid: number[] = [];
+      const roads = this.colony.removeRoads(r, laid);
+      for (const i of laid) {
+        this.pop.finder.cost[i] = tileCost(this.map.ground[i], this.map.feature[i]);
+        this.terrain.invalidateTile(i % this.map.width, Math.floor(i / this.map.width));
+      }
+      if (roads) names.push(`${roads} road tile${roads === 1 ? '' : 's'}`);
+      toast(this.uiRoot, `Removed ${names.length === 1 ? names[0] : names.join(', ')}.`);
+    } else if (t === 'road' || t === 'paved') {
+      const n = this.colony.planRoad(r, t === 'paved' ? 2 : 1);
+      if (typeof n === 'string') toast(this.uiRoot, n);
+      else toast(this.uiRoot, t === 'paved' ? `${n} tiles of stone road planned: builders lay them, 1 stone each. People walk half again as fast on stone.` : `${n} tiles of road planned: builders lay them. People walk faster on roads and keep to them.`);
     } else if (t === 'house') {
       this.colony.addSite('house', r, this.placeRot);
       toast(this.uiRoot, 'House planned. Tap it to stretch its corners or turn it before building starts.');

@@ -12,8 +12,13 @@ export enum Ground {
   Mountain = 9, // cliffs and peaks, not walkable
   Tundra = 10,
   Clay = 11,
+  /** A dirt road, trodden hard: faster walking. Laid by builders. */
+  Road = 12,
+  /** A paved stone road: faster still. */
+  Paved = 13,
 }
-export const GROUND_COUNT = 12;
+export const GROUND_COUNT = 14;
+export const isRoad = (g: number): boolean => g === Ground.Road || g === Ground.Paved;
 
 export const GROUND_NAMES: Record<number, string> = {
   [Ground.DeepWater]: 'Deep water',
@@ -28,6 +33,8 @@ export const GROUND_NAMES: Record<number, string> = {
   [Ground.Mountain]: 'Mountain',
   [Ground.Tundra]: 'Tundra',
   [Ground.Clay]: 'Clay soil',
+  [Ground.Road]: 'Dirt road',
+  [Ground.Paved]: 'Stone road',
 };
 
 /** Which ground spills over its neighbours at tile edges (higher wins). */
@@ -44,6 +51,9 @@ export const GROUND_BLEND_PRIORITY: Record<number, number> = {
   [Ground.ForestFloor]: 6,
   [Ground.Rock]: 7,
   [Ground.Mountain]: 8,
+  // Roads keep their own edges; the grass beside them spills over a little.
+  [Ground.Road]: 2,
+  [Ground.Paved]: 2,
 };
 
 export const isWater = (g: Ground): boolean => g === Ground.DeepWater || g === Ground.ShallowWater;

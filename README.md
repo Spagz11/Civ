@@ -9,7 +9,7 @@ dwarves, orcs, goblins, ratkin and the cat-folk Felari.
 
 ## Status
 
-Milestones 1 to 12 are done:
+Milestones 1 to 13 are done:
 
 - Start menu: starting race, bandit raids on or off, difficulty, world seed
 - **The continent:** each world seed grows a continent of about a hundred named provinces, with
@@ -150,6 +150,31 @@ Milestones 1 to 12 are done:
     leather and iron armour. More soldiers need more barracks and grounds.
   - The new **Military** research branch unlocks spears, archery, drill, iron swords, armour and
     tactics; **Industry** gains tanning, smelting and brick kilns.
+- **Worlds of many shapes:** each seed now makes one of six kinds of continent: a landlocked
+  heartland, a sea coast on one or two sides, a gulf, an inland sea, river lands with a great river
+  down the middle, or an island. Rivers are sized from the rain that drains into them (streams,
+  rivers, great rivers), basins fill into lakes, and the site picker says how the land lies:
+  "Landlocked · a great river through the middle", "Sea coast to the east", "A lake to the south".
+  The local map follows: a great river crossing the map with fords, a lake to one side, or no water
+  but ponds and wells.
+- **Bathing:** people get grubby (faster in dirty work like farming, building and smithing) and go to
+  wash. A **bathhouse** (Build menu) has tubs; its attendant fetches firewood to heat the water. Hot
+  baths cheer people, cold ones less; washing in a river or lake is disliked, and icy water more so.
+  Felari and elves care most, goblins hardly at all. Filth makes sickness spread faster.
+- **Markets:** drag out a **market** square (Industry menu). Stalls stand round its edge; tap the market
+  and use **Goods** on each stall to choose what it deals in:
+  - A **sell** stall is stocked from the stores by its stallholder. Townsfolk buy from it: food stalls
+    feed the hungry, other goods are bought now and then, and both cheer people. Visiting caravans buy
+    from it too.
+  - A **buy** stall buys its good from visiting caravans, up to the amount set with **+** and **−**, and
+    its keeper carries the goods to storage.
+  - Each stall with goods needs one stallholder. **Add / remove stalls** lets you build stalls
+    (4 wood) on the edge or take them down. Caravans now visit a market even with no trading post.
+- **Roads:** **Road** and **Stone road** (after Masonry, 1 stone a tile) in the Build menu. Drag a line,
+  or a wide drag for a square; builders lay them. People walk 25% faster on dirt and 50% faster on
+  stone, and paths bend to keep to the roads.
+- **Expectations:** as the town grows, people expect more of it, so a city needs better homes, food,
+  baths and markets than a hamlet to stay just as happy.
 - **Winter** in cold lands: each house burns firewood every day, the camp fire too; people who sleep
   cold lose warmth and then health
 - People eat from the stockpiles, sleep in a house bed if they have one (otherwise on a bedroll
@@ -157,6 +182,12 @@ Milestones 1 to 12 are done:
 - Dark, compact interface: stat chips, speed controls, a minimap you can tap to jump, a goods list,
   and an icon toolbar. While placing, one finger drags out the area and two fingers pan and zoom.
 
+![A market: stalls round a cobbled square](docs/screenshots/m13m-market.png)
+![Choosing what a stall sells or buys](docs/screenshots/m13m-picker.png)
+![A bathhouse with people in the tubs](docs/screenshots/m13b-bath.png)
+![A dirt road and stone roads](docs/screenshots/m13r-roads.png)
+![A river-lands world in the site picker](docs/screenshots/m13w-pick17.png)
+![A gulf world in the site picker](docs/screenshots/m13w-pick12345.png)
 ![The Army panel: soldiers, reserve and the store of arms](docs/screenshots/m12a-panel1.png)
 ![Training grounds with dummies and archery butts](docs/screenshots/m12a-training.png)
 ![A carpenter's queue](docs/screenshots/m12c-card1.png)
@@ -188,7 +219,7 @@ Milestones 1 to 12 are done:
 ![Houses, pens of sheep and cows, and the camp](docs/screenshots/m5-pens.png)
 ![Wheat, vegetables and clover](docs/screenshots/m5-crops.png)
 
-Next: milestone 13.
+Next: milestone 14.
 
 ## Develop
 

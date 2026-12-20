@@ -21,6 +21,9 @@ export function tileCost(g: number, f: number): number {
     case Ground.Rock: c = 1.35; break;
     case Ground.ForestFloor: c = 1.15; break;
     case Ground.Tundra: c = 1.1; break;
+    // Roads are cheaper than open ground: paths bend to use them, and walkers go faster.
+    case Ground.Road: c = 0.8; break;
+    case Ground.Paved: c = 0.65; break;
     default: c = 1;
   }
   switch (f) {

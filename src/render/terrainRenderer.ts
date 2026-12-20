@@ -185,6 +185,8 @@ export class TerrainRenderer {
 
   /** Queues a redraw of the area a tile's drawing touches, e.g. after a tree is felled. */
   invalidateTile(x: number, y: number): void {
+    // The ground itself may have changed, e.g. a road laid or taken up.
+    if (x >= 0 && y >= 0 && x < this.W && y < this.H) this.artId[y * this.W + x] = this.artFor(y * this.W + x);
     const reach = FSIZE / 2 + 7; // sprite half-size plus the largest jitter
     const wx0 = x * TILE + TILE / 2 - reach;
     const wy0 = y * TILE + TILE / 2 - reach;

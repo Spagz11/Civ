@@ -55,6 +55,8 @@ const BASE: Record<number, RGB[]> = {
   [Ground.Tundra]: pal('#646856', '#6f735f', '#7b7e69', '#878972'),
   [Ground.ShallowWater]: pal('#355f6b', '#3b6874', '#41717d', '#4b7c86'),
   [Ground.DeepWater]: pal('#213f51', '#25465a', '#294d62', '#2e556a'),
+  [Ground.Road]: pal('#5e5038', '#695a40', '#756548', '#817052'),
+  [Ground.Paved]: pal('#5c5852', '#69655d', '#77726a', '#858077'),
 };
 const SNOW = pal('#b9c3cf', '#d3d9e0', '#e2e6ea', '#eef1f3');
 /** Snow on open ground is drawn by the terrain renderer, in drifts across tiles. */
@@ -172,6 +174,40 @@ function makeGround(art: number, season: Season, biome: Biome, variant: number):
       const ty = Math.floor(rnd(98) * 12) + 2;
       put(buf, tx, ty, pack(hex('#3a2b1c')));
       put(buf, tx + 1, ty + 1, pack(hex('#3a2b1c')));
+      break;
+    }
+    case Ground.Road: {
+      // Trodden earth: two worn ruts and a few pebbles.
+      for (let y = 0; y < TILE; y++) {
+        for (const rx of [4, 11]) {
+          if (hash2(rx, y, seed + 5) < 0.8) put(buf, rx + (hash2(y, rx, seed) < 0.2 ? 1 : 0), y, dark(0.88));
+        }
+      }
+      for (let k = 0; k < 3; k++) {
+        const x = Math.floor(rnd(k + 20) * 14) + 1;
+        const y = Math.floor(rnd(k + 30) * 14) + 1;
+        put(buf, x, y, light(0.12));
+        put(buf, x, y + 1, dark(0.75));
+      }
+      break;
+    }
+    case Ground.Paved: {
+      // Square-ish setts in staggered rows, mortar between.
+      const S = 4;
+      for (let y = 0; y < TILE; y++) {
+        const row = y >> 2;
+        for (let x = 0; x < TILE; x++) {
+          const sx = (x + (row % 2) * 2) & 15;
+          const u = sx % S;
+          const v = y % S;
+          const stone = hash2((sx >> 2) + variant * 5, row, seed);
+          let c = P[Math.min(P.length - 1, 1 + Math.floor(stone * (P.length - 1)))];
+          if (u === 0 || v === 0) c = dark(0.62);
+          else if (u === 1 && v === 1) c = light(0.08);
+          else if (u === S - 1 || v === S - 1) c = pack(scale(p[1], 0.9));
+          put(buf, x, y, c);
+        }
+      }
       break;
     }
     case Ground.Dirt:

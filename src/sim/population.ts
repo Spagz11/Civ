@@ -70,6 +70,7 @@ export enum Task {
   CraftWork = 17, // brew, weave: turn materials into goods
   CraftCollect = 18, // carry finished goods to storage
   Trade = 19, // mind the trading post's counter
+  Pave = 20, // lay a road tile
 }
 
 /** People grow up at this age (years). */
@@ -86,6 +87,7 @@ const TASK_TEXT: Record<number, string> = {
   [Task.Fetch]: 'Fetching materials',
   [Task.Deliver]: 'Delivering materials',
   [Task.Build]: 'Building',
+  [Task.Pave]: 'Laying a road',
   [Task.Pickup]: 'Picking up goods',
   [Task.Farm]: 'Farming',
   [Task.HerdCollect]: 'Collecting',
@@ -998,6 +1000,17 @@ export class Population {
       this.request(i, this.siteTile(s, i), Goal.Work);
       return true;
     }
+    // Lay planned roads.
+    if (c.roadTodo.size) {
+      const t = c.findPave(this.x[i], this.y[i]);
+      if (t >= 0) {
+        c.claimedBy[t] = i;
+        this.taskTile[i] = t;
+        this.task[i] = Task.Pave;
+        this.request(i, this.approach(t), Goal.Work);
+        return true;
+      }
+    }
     // Haul goods lying around into storage.
     if (c.loose.size && c.stockpiles.length) {
       const src = c.findItem(this.x[i], this.y[i], (t) => t !== Item.None, false);
@@ -1415,6 +1428,17 @@ export class Population {
         this.rest(i, 0.5);
         return;
       }
+      case Task.Pave: {
+        if (!c.roadPlan[t]) {
+          c.claimedBy[t] = -1;
+          this.abandon(i);
+          return;
+        }
+        this.faceTile(i, t);
+        this.activity[i] = Activity.Working;
+        this.timer[i] = ((c.roadPlan[t] === 2 ? 9 : 4) * this.rng.range(0.85, 1.15)) / this.skill(i, 'building');
+        return;
+      }
       case Task.Build: {
         const s = c.siteById(this.taskSite[i]);
         if (!s || c.siteStage(s) !== 'building') {
@@ -1669,6 +1693,16 @@ export class Population {
   private finishWork(i: number): void {
     const c = this.colony;
     const t = this.taskTile[i];
+    if (this.task[i] === Task.Pave) {
+      c.claimedBy[t] = -1;
+      this.task[i] = Task.None;
+      if (c.pave(t)) {
+        this.finder.cost[t] = tileCost(this.map.ground[t], this.map.feature[t]);
+        this.events.onLandChanged?.(t);
+      }
+      this.rest(i, 0.3);
+      return;
+    }
     if (this.task[i] === Task.Build) {
       const s = c.siteById(this.taskSite[i]);
       this.task[i] = Task.None;
@@ -1952,7 +1986,7 @@ export class Population {
       const dy = ty - this.y[i];
       const dist = Math.hypot(dx, dy);
       const here = this.tileOf(i);
-      const speed = (WALK_SPEED / Math.max(1, this.finder.cost[here] || 1)) * (this.carryAmt[i] ? CARRY_SLOWDOWN : 1);
+      const speed = (WALK_SPEED / Math.max(0.65, this.finder.cost[here] || 1)) * (this.carryAmt[i] ? CARRY_SLOWDOWN : 1);
       const step = speed * remaining;
       if (dist > 0.001) this.dir[i] = dirOf(dx, dy);
       if (step >= dist) {
@@ -2020,7 +2054,7 @@ export class Population {
   /** Is this person's current work the dirty kind: fields, quarries, forges, building, herding? */
   private dirtyWork(i: number): boolean {
     const t = this.task[i];
-    if (t === Task.Farm || t === Task.Harvest || t === Task.Build || t === Task.Clear || (t >= Task.HerdCollect && t <= Task.HerdSlaughter)) return true;
+    if (t === Task.Farm || t === Task.Harvest || t === Task.Build || t === Task.Clear || t === Task.Pave || (t >= Task.HerdCollect && t <= Task.HerdSlaughter)) return true;
     if (t === Task.CraftWork) {
       const b = this.colony.buildingById(this.taskSite[i]);
       return b?.kind === 'smithy' || b?.kind === 'tannery' || b?.kind === 'kiln' || b?.kind === 'training';

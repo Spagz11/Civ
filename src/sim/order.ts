@@ -196,6 +196,9 @@ export class Order {
       sum += v;
       out?.push([why, v]);
     };
+    // As in any growing town, people expect more of a city than of a hamlet.
+    const n = p.aliveCount;
+    if (n > 12) add(`Expects more of a town of ${n}`, -Math.min(0.16, 0.035 * Math.log2(n / 12)));
     const hunger = p.hunger[i];
     if (hunger >= 1) add('Starving', -0.3);
     else if (hunger > 0.8) add('Hungry', -0.15);

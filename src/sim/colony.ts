@@ -1,6 +1,6 @@
 import { Research } from './research';
 import type { TileMap } from '../world/mapgen';
-import { Feature, Ground, isTree } from '../world/terrain';
+import { Feature, Ground, isRoad, isTree } from '../world/terrain';
 import { FOODS, ITEM_COUNT, ITEM_NAMES, ITEM_VALUE, Item, TILE_CAPACITY, isFood } from './items';
 import { type Door, MACHINE_NAMES, MAX_DOORS, type RoomPlan, defaultDoor, doorProblem, furnishable, inside, maxMachines, outside, planRoom, wallOf } from './rooms';
 import { DAY_SECONDS, Season } from './time';
@@ -423,6 +423,14 @@ export class Colony {
   readonly shelfAt: Uint8Array;
   /** Who is harvesting or clearing this tile, so two people don't pick the same tree. */
   readonly claimedBy: Int32Array;
+  /** Roads planned but not yet laid: 1 dirt, 2 stone. */
+  readonly roadPlan: Uint8Array;
+  /** The ground a road was laid over, so taking it up restores it. */
+  readonly roadUnder: Uint8Array;
+  /** Planned road tiles, for builders to find. */
+  readonly roadTodo = new Set<number>();
+  /** Bumped when road plans change, for the renderer. */
+  roadVersion = 0;
   /** Times a tile has been harvested (boulders run out). */
   readonly uses: Uint8Array;
   /** Bushes and fruit trees picked bare regrow when this game day comes. */
@@ -501,6 +509,8 @@ export class Colony {
     this.buildingAt = new Int16Array(N).fill(-1);
     this.shelfAt = new Uint8Array(N);
     this.claimedBy = new Int32Array(N).fill(-1);
+    this.roadPlan = new Uint8Array(N);
+    this.roadUnder = new Uint8Array(N);
     this.uses = new Uint8Array(N);
     this.regrowDay = new Uint16Array(N);
     this.pendingType = new Uint8Array(N);
@@ -536,6 +546,95 @@ export class Colony {
   // ---------- placing things ----------
 
   /** Why an area can't be used, or null if it can. */
+  // ---------- roads ----------
+
+  /** Plans a road over a strip of land; returns how many tiles, or why not. */
+  planRoad(r: Rect, kind: 1 | 2): number | string {
+    let n = 0;
+    for (let y = r.y; y < r.y + r.h; y++) {
+      for (let x = r.x; x < r.x + r.w; x++) {
+        if (x < 0 || y < 0 || x >= this.W || y >= this.H) continue;
+        const i = y * this.W + x;
+        const g = this.map.ground[i];
+        if (g === Ground.DeepWater || g === Ground.ShallowWater || g === Ground.Mountain) continue;
+        if (this.buildingAt[i] >= 0 || this.siteAt[i] >= 0 || this.blocked[i] || this.shelfAt[i]) continue;
+        const f = this.map.feature[i];
+        if (f === Feature.Boulder || f === Feature.StoneDeposit || f === Feature.IronDeposit || f === Feature.CoalDeposit || f === Feature.GoldDeposit) continue;
+        if ((kind === 1 && isRoad(g)) || (kind === 2 && g === Ground.Paved)) continue;
+        this.roadPlan[i] = kind;
+        this.roadTodo.add(i);
+        n++;
+      }
+    }
+    if (!n) return 'Nothing to pave here: roads go on open land, not water, rock or buildings';
+    this.roadVersion++;
+    this.version++;
+    return n;
+  }
+
+  /** Takes up planned and laid roads in an area; returns how many tiles changed (laid ones in out). */
+  removeRoads(r: Rect, out: number[]): number {
+    let n = 0;
+    for (let y = r.y; y < r.y + r.h; y++) {
+      for (let x = r.x; x < r.x + r.w; x++) {
+        if (x < 0 || y < 0 || x >= this.W || y >= this.H) continue;
+        const i = y * this.W + x;
+        if (this.roadPlan[i]) {
+          this.roadPlan[i] = 0;
+          this.roadTodo.delete(i);
+          n++;
+        }
+        if (isRoad(this.map.ground[i]) && this.roadUnder[i]) {
+          this.map.ground[i] = this.roadUnder[i] - 1;
+          this.roadUnder[i] = 0;
+          out.push(i);
+          n++;
+        }
+      }
+    }
+    if (n) {
+      this.roadVersion++;
+      this.version++;
+    }
+    return n;
+  }
+
+  /** The nearest planned road tile no one is working on, or -1. Stone roads wait for stone. */
+  findPave(fromX: number, fromY: number, range = 60): number {
+    let best = -1;
+    let bestD = range * range;
+    const stone = this.totals[Item.Stone] >= 1;
+    for (const i of this.roadTodo) {
+      if (this.claimedBy[i] >= 0) continue;
+      if (this.roadPlan[i] === 2 && !stone) continue;
+      const dx = (i % this.W) - fromX;
+      const dy = Math.floor(i / this.W) - fromY;
+      const d = dx * dx + dy * dy;
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  /** Lays a planned road tile: clears plants off it and, for stone, uses one stone. */
+  pave(i: number): boolean {
+    const kind = this.roadPlan[i];
+    if (!kind) return false;
+    if (kind === 2 && this.consume(Item.Stone, 1) < 1) return false;
+    const g = this.map.ground[i];
+    if (!this.roadUnder[i] && !isRoad(g)) this.roadUnder[i] = g + 1;
+    if (!this.roadUnder[i]) this.roadUnder[i] = Ground.Dirt + 1;
+    this.map.ground[i] = kind === 2 ? Ground.Paved : Ground.Road;
+    if (this.map.feature[i]) this.map.feature[i] = Feature.None;
+    this.roadPlan[i] = 0;
+    this.roadTodo.delete(i);
+    this.roadVersion++;
+    this.version++;
+    return true;
+  }
+
   checkArea(r: Rect, purpose: 'zone' | 'stockpile' | 'building', rot?: Rotation): string | null {
     if (purpose === 'building') {
       // Keep the ground in front of every door and gate clear, and this one's too.

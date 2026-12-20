@@ -110,6 +110,15 @@ export class ColonyRenderer {
       dashedRect(g, r, col, 0.85);
       for (const [x, y] of [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]]) g.circle(x, y, 1.6).fill({ color: col, alpha: 0.95 });
     }
+    // Planned roads: pale marks where builders will lay them, stone ones grey.
+    const W = this.colony.W;
+    for (const i of c.roadTodo) {
+      const x = (i % W) * TILE;
+      const y = Math.floor(i / W) * TILE;
+      const stone = c.roadPlan[i] === 2;
+      g.rect(x + 1, y + 1, TILE - 2, TILE - 2).fill({ color: stone ? 0x9a948a : 0xa88a5a, alpha: 0.32 });
+      g.rect(x + 1.5, y + 1.5, TILE - 3, TILE - 3).stroke({ width: 0.6, color: stone ? 0xd8d4cc : 0xd8b878, alpha: 0.6 });
+    }
     for (const s of c.stockpiles) {
       if (s.shelf) continue;
       const r = px(s);
