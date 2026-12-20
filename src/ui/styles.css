@@ -292,3 +292,38 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .pick-side .warn { color: #f0a090; margin-top: 4px; }
 .pick-side .settle { margin-top: auto; min-height: 46px; font-size: 15px; }
 .pick-side .settle[disabled] { opacity: 0.45; }
+
+/* ---------- happiness and law ---------- */
+.chip.mood .v { min-width: 30px; text-align: right; }
+.order-sheet {
+  position: fixed; top: calc(40px + var(--safe-t)); left: 50%; transform: translateX(-50%);
+  width: min(600px, 84vw); max-height: calc(100vh - 110px - var(--safe-t) - var(--safe-b)); display: flex; flex-direction: column;
+  padding: 7px 10px; background: var(--hud); border: 1px solid var(--hud-edge); border-radius: 4px; box-shadow: 0 3px 10px rgba(0,0,0,0.5);
+}
+.order-sheet h4 { margin: 0 0 4px; font-size: 13px; display: flex; justify-content: space-between; align-items: center; color: var(--accent); letter-spacing: 1px; text-transform: uppercase; }
+.order-sheet .x { min-height: 30px; min-width: 30px; padding: 0; border: none; background: none; color: var(--muted); font-size: 18px; }
+.o-body { display: flex; gap: 14px; overflow-y: auto; }
+.o-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.o-bar { display: grid; grid-template-columns: auto 1fr; gap: 0 8px; font-size: 12px; }
+.o-bar .k { color: var(--muted); }
+.o-bar .word { text-align: right; font-weight: 700; }
+.o-bar .barrow { grid-column: 1 / 3; }
+.o-law .meter div { background: #6a9ac8; }
+.o-riot { color: #e07a5a; font-weight: 700; font-size: 12px; }
+.o-sum { font-size: 11px; line-height: 1.35; }
+.o-head { color: var(--accent); font-size: 11px; letter-spacing: 1px; text-transform: uppercase; margin-top: 4px; }
+.o-pun { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.o-pun .btn { padding: 6px 0; font-size: 12px; }
+.o-pun .btn.on { background: #6a4a18; border-color: var(--accent); color: #fff3d0; }
+.o-pun-note { font-size: 11px; line-height: 1.3; min-height: 28px; }
+.o-fest { font-size: 12px; padding: 7px 8px; }
+.o-fest:disabled { opacity: 0.5; }
+.o-f { display: flex; gap: 6px; font-size: 12px; line-height: 1.5; }
+.o-f .fv { width: 26px; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+.o-f.pos .fv { color: #8fc25a; }
+.o-f.neg .fv { color: #e07a5a; }
+.o-race { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 1.5; }
+.o-race .sw { width: 9px; height: 9px; border-radius: 2px; flex: none; }
+.o-race .rn { white-space: nowrap; }
+.o-race .rnote { flex: 1; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.o-race .rm { font-weight: 700; font-variant-numeric: tabular-nums; }

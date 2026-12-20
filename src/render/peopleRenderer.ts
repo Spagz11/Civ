@@ -1,5 +1,5 @@
 import { Container, Sprite } from 'pixi.js';
-import { ADULT_AGE, Activity, type Population } from '../sim/population';
+import { ADULT_AGE, Activity, Goal, type Population } from '../sim/population';
 import { goodsArt } from './colonyArt';
 import { weaponTexture } from './hostileRenderer';
 import { FRAME_LYING, buildPeopleAtlas, type PeopleAtlas } from './peopleArt';
@@ -58,6 +58,7 @@ export class PeopleRenderer {
       if (act === Activity.Sleeping) frame = FRAME_LYING;
       else if (act === Activity.Walking) frame = 1 + (Math.floor(pop.anim[i] * 3.2) % 4 === 3 ? 1 : Math.floor(pop.anim[i] * 3.2) % 4);
       else if (act === Activity.Fighting) frame = 1 + (Math.floor(pop.anim[i] * 3.2) % 3);
+      else if (act === Activity.Held && pop.crime[i] === 5) frame = 1 + (Math.floor(pop.anim[i] * 2) % 3);
       else if (act === Activity.Working) frame = Math.floor(pop.anim[i] * 2) % 2 === 0 ? 1 : 3;
       else if (act === Activity.Eating) frame = Math.floor(pop.anim[i] + performance.now() / 400 + i) % 2 === 0 ? 0 : 2;
       s.texture = this.atlas.frame(pop.race[i], pop.look[i], pop.dir[i], frame);
@@ -66,8 +67,12 @@ export class PeopleRenderer {
       s.scale.set(age < ADULT_AGE ? 0.6 + (0.4 * age) / ADULT_AGE : 1);
       if (s.zIndex !== Math.round(py)) s.zIndex = Math.round(py);
       // The sick look pale and green.
-      s.tint = i === this.selected ? 0xfff0a0 : pop.sick[i] > 0 ? 0xb8d0a0 : 0xffffff;
-      if (act === Activity.Fighting && !pop.carryAmt[i]) {
+      // Rioters flush red; prisoners and those in the stocks look grey and drawn.
+      const crime = pop.crime[i];
+      s.tint = i === this.selected ? 0xfff0a0 : crime === 5 ? 0xffa088 : crime === 3 || (crime === 4 && act === Activity.Held) ? 0xb0aca4 : pop.sick[i] > 0 ? 0xb8d0a0 : 0xffffff;
+      // Guards on patrol or a chase carry their spear.
+      const guard = crime === 0 && pop.goal[i] === Goal.Order && act === Activity.Walking;
+      if ((act === Activity.Fighting || guard) && !pop.carryAmt[i]) {
         const a = (pop.dir[i] * Math.PI) / 4;
         l.texture = weaponTexture();
         l.scale.set(0.5);

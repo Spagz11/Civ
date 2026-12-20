@@ -19,6 +19,8 @@ export enum Activity {
   Working = 6,
   /** Fighting off wolves, bears or bandits; the hostiles system moves them. */
   Fighting = 7,
+  /** Held by the law and order system: in a jail cell, in the stocks, being arrested, smashing goods. */
+  Held = 8,
 }
 
 /** Why a person is walking somewhere. */
@@ -28,6 +30,8 @@ export enum Goal {
   Food = 2,
   Bed = 3,
   Work = 4,
+  /** Walking for law and order: a guard on patrol or a chase, a prisoner to a cell, a rioter, someone leaving. */
+  Order = 5,
 }
 
 /** The step of a job a person is on. */
@@ -99,8 +103,19 @@ const WARM_GAIN = 1 / (0.3 * DAY_SECONDS);
 const COLD_LOSS = 1 / (0.9 * DAY_SECONDS);
 const FREEZE_RATE = 1 / (3 * DAY_SECONDS);
 
+/** What the law and order system needs from people: it steers guards, criminals, rioters and leavers. */
+export interface OrderHook {
+  /** Called first when someone decides what to do; true if it took charge of them. */
+  decide(i: number): boolean;
+  /** Someone walking with Goal.Order arrived. */
+  arrive(i: number): void;
+  /** A guard at the watch house is free to work; true if it gave them something to do. */
+  work(i: number, b: Building): boolean;
+}
+
 export interface PopulationEvents {
-  onDeath?: (id: number, cause: string) => void;
+  /** Someone died, or (left) left the settlement for good. */
+  onDeath?: (id: number, cause: string, left: boolean) => void;
   /** A tile's feature was removed (tree felled): the map must be redrawn there. */
   onLandChanged?: (tile: number) => void;
   onBuilt?: (site: Site) => void;
@@ -158,6 +173,18 @@ export class Population {
   readonly sick: Float32Array;
   /** Days left of immunity after getting over an illness. */
   readonly immune: Float32Array;
+  /** Happiness, 0 miserable to 1 delighted. */
+  readonly mood: Float32Array;
+  /** Law: 0 law-abiding, else a CrimeState from the order system. */
+  readonly crime: Uint8Array;
+  /** Order system timer: seconds left in a cell, in the stocks, smashing. */
+  readonly crimeTimer: Float32Array;
+  /** Days in a row this person has been miserable. */
+  readonly lowDays: Uint8Array;
+  /** A guard's quarry, or the jail cell (building id * 16 + cell) a prisoner is bound for. */
+  readonly orderTarget: Int32Array;
+  /** Set by the order system. */
+  orderHook: OrderHook | null = null;
   /** The hostile a fighter is after, or -1. */
   readonly fightTarget: Int16Array;
   /** Call to arms: every able adult fights while enemies are near. */
@@ -228,6 +255,11 @@ export class Population {
     this.sick = new Float32Array(capacity);
     this.immune = new Float32Array(capacity);
     this.fightTarget = new Int16Array(capacity).fill(-1);
+    this.mood = new Float32Array(capacity);
+    this.crime = new Uint8Array(capacity);
+    this.crimeTimer = new Float32Array(capacity);
+    this.lowDays = new Uint8Array(capacity);
+    this.orderTarget = new Int32Array(capacity).fill(-1);
     this.paths = new Array(capacity).fill(null);
     this.pathPos = new Int32Array(capacity);
     this.pathTarget = new Int32Array(capacity);
@@ -252,6 +284,11 @@ export class Population {
     this.sick[id] = 0;
     this.immune[id] = 0;
     this.fightTarget[id] = -1;
+    this.mood[id] = 0.55;
+    this.crime[id] = 0;
+    this.crimeTimer[id] = 0;
+    this.lowDays[id] = 0;
+    this.orderTarget[id] = -1;
     const r = this.rng;
     this.x[id] = x;
     this.y[id] = y;
@@ -286,6 +323,8 @@ export class Population {
   describe(id: number): string {
     const a = this.activity[id];
     if (a === Activity.Fighting) return 'Fighting';
+    const law = this.describeOrder?.(id);
+    if (law) return law;
     if (this.bedridden(id)) return a === Activity.Sleeping ? 'Sick in bed' : 'Sick, going to bed';
     if (a === Activity.Sleeping) return 'Sleeping';
     if (this.alarm && this.goal[id] === Goal.Bed && this.mustShelter(id)) return 'Running for shelter';
@@ -331,12 +370,16 @@ export class Population {
     return a === Activity.Resting ? 'Idle' : 'Thinking';
   }
 
+  /** Set by the order system: what a prisoner, rioter or guard is doing, or null. */
+  describeOrder: ((id: number) => string | null) | null = null;
+
   jobName(id: number): string {
     if (this.isChild(id)) return 'Child';
     const z = this.job[id] >= 0 ? this.colony.zoneById(this.job[id]) : undefined;
     if (z) return ZONE_INFO[z.kind].name;
     const b = this.job[id] >= 0 ? this.colony.buildingById(this.job[id]) : undefined;
     if (b?.pen) return `Herder (${SPECIES[b.pen.species].plural.toLowerCase()})`;
+    if (b?.kind === 'watch') return 'Guard';
     if (b?.shop) return b.shop.recipe >= 0 ? RECIPES[b.shop.recipe].job : 'Trader';
     return 'Laborer';
   }
@@ -352,7 +395,7 @@ export class Population {
 
   /** Can fight: a grown, healthy person. */
   canFight(id: number): boolean {
-    return this.alive[id] === 1 && !this.isChild(id) && !this.bedridden(id) && this.health[id] > 0.3;
+    return this.alive[id] === 1 && this.crime[id] < 2 && !this.isChild(id) && !this.bedridden(id) && this.health[id] > 0.3;
   }
 
   /** Should hide indoors while enemies are near. */
@@ -362,6 +405,7 @@ export class Population {
 
   /** Drops whatever they were doing and goes after an enemy. */
   startFight(i: number, foe: number): void {
+    if (this.activity[i] === Activity.Held || this.crime[i] >= 2) return;
     if (this.activity[i] !== Activity.Fighting) {
       const t = this.taskTile[i];
       if (t >= 0 && this.colony.claimedBy[t] === i) this.colony.claimedBy[t] = -1;
@@ -383,6 +427,7 @@ export class Population {
 
   /** Runs home to hide (or to bed): used when enemies come close. */
   flee(i: number): void {
+    if (this.activity[i] === Activity.Held || this.crime[i] >= 2) return;
     if (this.activity[i] === Activity.Fighting) this.fightTarget[i] = -1;
     if (this.goal[i] === Goal.Bed && (this.activity[i] === Activity.Walking || this.activity[i] === Activity.WaitingForPath)) return;
     const t = this.taskTile[i];
@@ -404,7 +449,8 @@ export class Population {
 
   /** How fast this person does a kind of work. */
   skill(id: number, s: Skill): number {
-    return skillOf(RACE_IDS[this.race[id]], s) * (this.colony.merry ? 1.1 : 1) * (this.sick[id] > 0 ? 0.6 : 1);
+    // Happy people work harder: 80% when miserable, 110% when delighted.
+    return skillOf(RACE_IDS[this.race[id]], s) * (0.8 + 0.3 * this.mood[id]) * (this.sick[id] > 0 ? 0.6 : 1);
   }
 
   pick(x: number, y: number, radius = 0.7): number {
@@ -492,12 +538,16 @@ export class Population {
           break;
         case Activity.Fighting:
           break;
+        case Activity.Held:
+          // The order system moves and times them; a prisoner sleeps in the cell.
+          this.energy[i] = Math.min(1, this.energy[i] + ENERGY_GAIN * dt * 2);
+          break;
         case Activity.Sleeping:
           if (!night && this.energy[i] > 0.75 && !this.bedridden(i) && !(this.alarm && this.mustShelter(i) && (this.dangerNear?.(i) ?? true))) this.rest(i, this.rng.range(1, 6));
           else if (this.hunger[i] > 0.9 && this.hasFood()) this.rest(i, 0);
           break;
       }
-      if (this.activity[i] !== Activity.Walking && this.activity[i] !== Activity.Working && this.activity[i] !== Activity.Fighting) this.anim[i] = 0;
+      if (this.activity[i] !== Activity.Walking && this.activity[i] !== Activity.Working && this.activity[i] !== Activity.Fighting && this.activity[i] !== Activity.Held) this.anim[i] = 0;
     }
     this.runPathQueue(pathBudgetMs);
   }
@@ -591,6 +641,8 @@ export class Population {
 
   private decide(i: number, night: boolean): void {
     const W = this.map.width;
+    // 0. Criminals, prisoners, rioters, guards on a chase and people leaving answer to the law first.
+    if (this.orderHook?.decide(i)) return;
     // 1. Eat.
     if (this.hunger[i] >= EAT_AT && this.hasFood()) {
       if (this.freeFood) {
@@ -652,7 +704,9 @@ export class Population {
         if (z && this.planHarvest(i, z)) return;
         const b = z ? undefined : this.colony.buildingById(this.job[i]);
         if (b?.pen && this.planHerd(i, b)) return;
-        if (b?.shop && this.planShop(i, b)) return;
+        if (b?.kind === 'watch') {
+          if (this.orderHook?.work(i, b)) return;
+        } else if (b?.shop && this.planShop(i, b)) return;
       }
       if (this.planLabor(i)) return;
     }
@@ -1403,7 +1457,7 @@ export class Population {
 
   // ---------- movement ----------
 
-  private request(i: number, target: number, goal: Goal): void {
+  request(i: number, target: number, goal: Goal): void {
     this.goal[i] = goal;
     this.pathTarget[i] = target;
     this.activity[i] = Activity.WaitingForPath;
@@ -1488,6 +1542,10 @@ export class Population {
       this.startMeal(i, this.taskTile[i]);
       return;
     }
+    if (goal === Goal.Order) {
+      this.orderHook?.arrive(i);
+      return;
+    }
     if (goal === Goal.Bed) {
       this.activity[i] = Activity.Idle;
       this.timer[i] = 0;
@@ -1497,7 +1555,7 @@ export class Population {
     this.rest(i, this.rng.range(3, 15));
   }
 
-  private rest(i: number, seconds: number): void {
+  rest(i: number, seconds: number): void {
     this.activity[i] = Activity.Resting;
     this.goal[i] = Goal.None;
     this.timer[i] = seconds;
@@ -1558,7 +1616,26 @@ export class Population {
   }
 
   /** Someone dies: what they held is dropped, their bed and job freed. */
-  kill(i: number, cause: string): void {
+  /** Drops what they were doing (a task, a claim, reserved goods), keeping what they carry. */
+  dropTask(i: number): void {
+    const t = this.taskTile[i];
+    if (t >= 0 && this.colony.claimedBy[t] === i) this.colony.claimedBy[t] = -1;
+    this.releaseReservation(i);
+    this.releaseAnimal(i);
+    this.task[i] = Task.None;
+    this.taskTile[i] = -1;
+    this.paths[i] = null;
+    this.fightTarget[i] = -1;
+  }
+
+  /** Puts down what they carry where they stand. */
+  dropCarried(i: number): void {
+    if (this.carryAmt[i]) this.colony.drop(this.tileOf(i), this.carryItem[i], this.carryAmt[i]);
+    this.carryAmt[i] = 0;
+    this.carryItem[i] = Item.None;
+  }
+
+  kill(i: number, cause: string, left = false): void {
     if (!this.alive[i]) return;
     const c = this.colony;
     this.releaseReservation(i);
@@ -1578,9 +1655,11 @@ export class Population {
     this.fightTarget[i] = -1;
     this.sick[i] = 0;
     this.house[i] = -1;
+    this.crime[i] = 0;
+    this.orderTarget[i] = -1;
     this.aliveCount--;
     this.free.push(i);
-    this.events.onDeath?.(i, cause);
+    this.events.onDeath?.(i, cause, left);
   }
 }
 

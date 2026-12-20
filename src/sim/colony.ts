@@ -4,9 +4,9 @@ import { FOODS, ITEM_COUNT, Item, TILE_CAPACITY, isFood } from './items';
 import { DAY_SECONDS, Season } from './time';
 
 export type ZoneKind = 'logging' | 'gathering' | 'quarry' | 'farm' | 'fishing';
-export type SiteKind = 'house' | 'torch' | 'pen' | 'trade' | 'brewery' | 'weaver';
+export type SiteKind = 'house' | 'torch' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail';
 /** Buildings with workers inside: workshops and the trading post. */
-export const SHOP_KINDS: readonly SiteKind[] = ['trade', 'brewery', 'weaver'];
+export const SHOP_KINDS: readonly SiteKind[] = ['trade', 'brewery', 'weaver', 'watch', 'jail'];
 export const isShopKind = (k: string): boolean => (SHOP_KINDS as readonly string[]).includes(k);
 /** Buildings with walls, a door, and a plan that can be stretched and turned. */
 export const isRoomKind = (k: string): boolean => k === 'house' || k === 'pen' || isShopKind(k);
@@ -197,13 +197,19 @@ export const BUILDINGS: Record<SiteKind, BuildingSpec> = {
   trade: { name: 'Trading post', minW: 3, minH: 3, maxW: 6, maxH: 6, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 0.5 }, workPerTile: 20 },
   brewery: { name: 'Brewery', minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 0.75 }, workPerTile: 22 },
   weaver: { name: "Weaver's hall", minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 1.75 }, workPerTile: 20 },
+  watch: { name: 'Watch house', minW: 3, minH: 3, maxW: 6, maxH: 6, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 1 }, workPerTile: 22 },
+  jail: { name: 'Jail', minW: 3, minH: 3, maxW: 8, maxH: 8, costPerTile: { [Item.Wood]: 0.75, [Item.Stone]: 2 }, workPerTile: 26 },
 };
+
+/** Guards a watch house can hold, from its size. */
+export const watchCap = (r: Rect): number => Math.max(2, Math.min(8, Math.floor((r.w * r.h) / 3)));
 
 /** A workshop's plan: the door, benches along the walls away from it, and a kettle fire for brewing. */
 export function layoutShop(kind: SiteKind, r: Rect, rot: Rotation): HouseLayout {
   const base = layoutHouse(r, rot);
-  const hearth = kind === 'brewery' ? base.hearth : null;
-  const want = kind === 'trade' ? 1 : Math.max(1, Math.min(4, Math.floor((r.w * r.h) / 5)));
+  const hearth = kind === 'brewery' || kind === 'watch' ? base.hearth : null;
+  // Jail cells line the walls; a watch house has weapon racks.
+  const want = kind === 'trade' ? 1 : kind === 'jail' ? Math.max(1, Math.floor((r.w * r.h) / 3)) : kind === 'watch' ? Math.max(1, Math.min(3, Math.floor((r.w * r.h) / 6))) : Math.max(1, Math.min(4, Math.floor((r.w * r.h) / 5)));
   const inward = (f: Facing): [number, number] => (f === 0 ? [0, 1] : f === 1 ? [-1, 0] : f === 2 ? [0, -1] : [1, 0]);
   const taken = new Set<number>();
   const key = (x: number, y: number): number => y * 4096 + x;
@@ -233,9 +239,10 @@ export function layoutShop(kind: SiteKind, r: Rect, rot: Rotation): HouseLayout 
     if (far(p) <= 1 || !inside(sx, sy) || taken.has(key(p.x, p.y)) || taken.has(key(sx, sy))) continue;
     stations.push({ x: p.x, y: p.y, facing: p.facing, standX: sx, standY: sy });
     taken.add(key(p.x, p.y));
-    taken.add(key(sx, sy));
+    // Prisoners share the walkway in front of the cells.
+    if (kind !== 'jail') taken.add(key(sx, sy));
   }
-  return { door: base.door, beds: [], hearth, table: null, stations };
+  return { door: base.door, beds: [], hearth, table: kind === 'watch' ? base.table : null, stations };
 }
 
 /** A pen's gate sits mid-wall like a door; the trough just inside, beside the path in. */
@@ -884,7 +891,7 @@ export class Colony {
     let shop: Shop | null = null;
     if (isShopKind(s.kind)) {
       const recipe = RECIPES.findIndex((rc) => rc.kind === s.kind);
-      shop = { recipe, wanted: 1, workers: [], input: 0, output: 0, stations: lay.stations ?? [] };
+      shop = { recipe, wanted: s.kind === 'jail' ? 0 : s.kind === 'watch' ? 2 : 1, workers: [], input: 0, output: 0, stations: lay.stations ?? [] };
     }
     let pen: Pen | null = null;
     if (s.kind === 'pen') {

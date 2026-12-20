@@ -24,6 +24,8 @@ export interface SocietyStats {
 export class Society {
   /** Players can close the settlement to newcomers. */
   immigration = true;
+  /** How the town's mood looks from the road (0 to 1): a miserable town draws nobody. */
+  appeal: () => number = () => 0.55;
   readonly stats: SocietyStats = { births: 0, immigrants: 0, deathsOld: 0 };
   private lastDay = -1;
   private readonly rng: Rng;
@@ -105,9 +107,10 @@ export class Society {
     const p = this.pop;
     if (--this.cooldown > 0 || !this.immigration) return;
     const beds = p.freeBeds();
-    if (beds < 2 || this.foodDays() < 4) return;
-    // Bigger, richer settlements draw bigger groups.
-    const size = Math.min(beds, this.rng.int(2, 5 + Math.floor(Math.min(12, p.aliveCount / 25))));
+    const appeal = this.appeal();
+    if (beds < 2 || this.foodDays() < 4 || appeal < 0.35) return;
+    // Bigger, richer, happier settlements draw bigger groups.
+    const size = Math.min(beds, Math.max(1, Math.round(this.rng.int(2, 5 + Math.floor(Math.min(12, p.aliveCount / 25))) * (0.45 + appeal))));
     const { width: W, height: H, landing } = this.map;
     let sx = -1;
     let sy = -1;

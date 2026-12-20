@@ -456,6 +456,59 @@ function counter(p: Pix, tileX: number, tileY: number, facing: Facing, seed: num
   for (let v = 3; v <= 8; v++) for (let u = 24; u <= 28; u++) put(u, v, u === 26 ? 0x8a7a60 : 0xd8ccae);
 }
 
+/** A jail cell against the wall: a straw pallet, a slop bucket, and iron bars closing it off. */
+function cell(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
+  const W = T;
+  const D = T - WT; // from the wall to the cell's front
+  const put = placer(p, tileX, tileY, facing, W);
+  // Dirty straw on the floor, a darker pallet against the wall.
+  for (let v = 0; v < D - 2; v++) {
+    for (let u = 2; u < W - 2; u++) {
+      const h = hash2(u, v, seed);
+      if (v < 13 && u > 5 && u < W - 6) put(u, v, v === 12 || u === 6 || u === W - 7 ? 0x4a3a22 : h < 0.3 ? 0x8a7440 : 0xa08a50);
+      else if (h < 0.08) put(u, v, 0x7a6a3a);
+    }
+  }
+  // The bucket.
+  putOval(put, W - 5, D - 6, 2.4, 2.2, (dx, dy, r) => (r > 0.7 ? OUTLINE : dx + dy < 0 ? 0x6a5a48 : 0x3a3028));
+  // Bars across the front and down the sides: dark rails with lit bar-tops.
+  for (let u = 0; u < W; u++) {
+    const post = u % 4 === 1;
+    if (post) put(u, D - 3, OUTLINE);
+    put(u, D - 2, post ? 0xb8b4aa : 0x4a4642);
+    put(u, D - 1, post ? 0x7a766e : OUTLINE);
+  }
+  for (let v = 0; v < D - 2; v++) {
+    const post = v % 4 === 1;
+    put(0, v, post ? 0xb8b4aa : 0x4a4642);
+    put(1, v, post ? 0x7a766e : OUTLINE);
+    put(W - 1, v, post ? 0xb8b4aa : 0x4a4642);
+    put(W - 2, v, post ? 0x7a766e : OUTLINE);
+  }
+  // The cell door's lock.
+  put(Math.floor(W / 2), D - 2, 0xc8a050);
+  put(Math.floor(W / 2) + 1, D - 2, 0xc8a050);
+}
+
+/** A rack of spears and shields against the watch house wall. */
+function weaponRack(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
+  const W = 28;
+  const put = placer(p, tileX, tileY, facing, W);
+  // The rack: a plank on two posts.
+  for (let u = 0; u < W; u++) for (let v = 0; v < 4; v++) put(u, v, v === 0 || v === 3 || u === 0 || u === W - 1 ? OUTLINE : v === 1 ? 0x8a6440 : 0x6a4a2c);
+  // Spears standing in it, points up against the wall.
+  for (let k = 0; k < 4; k++) {
+    const u = 4 + k * 3;
+    for (let v = 1; v < 14; v++) put(u, v, v < 3 ? 0xc8c8d0 : 0x7a5634);
+  }
+  // Two round shields leaning below.
+  const colors = [0xa03a2a, 0x3e5a7a, 0x6a7a3a];
+  for (let k = 0; k < 2; k++) {
+    const c = colors[Math.floor(hash2(k, tileX + tileY, seed) * 3)];
+    putOval(put, 19 + k * 5, 8, 3.8, 4.4, (dx, dy, r) => (r > 0.82 ? OUTLINE : r < 0.3 ? 0xb8b0a0 : dx + dy < -0.2 ? mul(c, 1.25) : c));
+  }
+}
+
 /** A copper brewing kettle over the hearth's fire. */
 function kettle(p: Pix, tileX: number, tileY: number, facing: Facing): void {
   const put = placer(p, tileX, tileY, facing, 26);
@@ -613,7 +666,7 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
   const W = r.w * T;
   const H = r.h * T;
   const floor = new Pix(W, H);
-  if (kind === 'brewery') flagstoneFloor(floor, W, H, seed);
+  if (kind === 'brewery' || kind === 'jail') flagstoneFloor(floor, W, H, seed);
   else plankFloor(floor, W, H, rot === 1 || rot === 3, seed);
   // The walls throw a soft shadow onto the floor along their inner side.
   for (let y = 0; y < H; y++) {
@@ -639,6 +692,8 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
     used.add(`${sx},${sy}`);
     if (kind === 'brewery') vat(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'weaver') loom(floor, sx, sy, st.facing, seed + sx * 3 + sy);
+    else if (kind === 'jail') cell(floor, sx, sy, st.facing, seed + sx * 3 + sy);
+    else if (kind === 'watch') weaponRack(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else counter(floor, sx, sy, st.facing, seed);
   }
   if (kind === 'trade' && r.w * r.h >= 12) {
@@ -662,7 +717,7 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
     [0, r.h - 1],
     [r.w - 1, r.h - 1],
   ]) {
-    if (used.has(`${cx},${cy}`) || Math.abs(cx - dl[0]) + Math.abs(cy - dl[1]) <= 1) continue;
+    if (kind === 'jail' || used.has(`${cx},${cy}`) || Math.abs(cx - dl[0]) + Math.abs(cy - dl[1]) <= 1) continue;
     const ox = cx * T + WT + 1 + (cx ? 4 : 0);
     const oy = cy * T + WT + 1 + (cy ? 4 : 0);
     if (kind === 'weaver') woolPile(floor, ox, oy, seed + cx * 7 + cy);

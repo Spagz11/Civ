@@ -9,7 +9,7 @@ dwarves, orcs, goblins, ratkin and the cat-folk Felari.
 
 ## Status
 
-Milestones 1 to 8 are done:
+Milestones 1 to 9 are done:
 
 - Start menu: starting race, bandit raids on or off, difficulty, world seed
 - **The continent:** each world seed grows a continent of about a hundred named provinces, with
@@ -80,6 +80,24 @@ Milestones 1 to 8 are done:
   - **⚔ Call to arms**, beside the speed controls, sends every able adult after the nearest enemy.
     It pulses red while enemies are near. A red line under the speed bar names every current danger;
     tap it to look. Enemies show as red marks on the minimap. Orcs and dwarves hit hardest.
+- **Happiness and law.** Every person has their own mood, made of many small things: being fed, a bed
+  in a house or a bedroll by the fire, how many kinds of food are in store and whether their favorite
+  is among them, warmth, health, last night's ale (dwarves sulk without it), warm clothes, mourning
+  the dead, enemies about, how safe the streets feel, and who their neighbours are. Each people likes
+  and dislikes others (elves can't stand orcs and goblins; dwarves dislike elves; almost everyone
+  distrusts the ratkin). Tap anyone to see what pleases and upsets them.
+  - Happy people work harder (up to 110%, down to 80% when miserable) and draw newcomers; a miserable
+    town draws nobody, and people miserable for days pack up and leave.
+  - The unhappy turn to **crime**: theft from the stores or the treasury, and brawls with neighbours
+    they dislike, sometimes deadly. Goblins and ratkin turn to it soonest, elves and dwarves last.
+  - A **watch house** sends guards on patrol; they chase down criminals and hand back what was stolen.
+    Choose the punishment: **jail** (three days in a cell of the **jail**), the **stocks**, **exile**
+    or **hanging**. Harsher punishment deters crime better, but it grieves the town and above all the
+    criminal's own people. Unpunished crime erodes the law, and lawlessness makes everyone uneasy.
+  - When too many are too unhappy, a **riot** breaks out: the angriest stop work and smash the stores
+    until the guards round them up or a **festival** (coin and ale for everyone) calms them.
+  - The **Order** button (or the mood chip at the top) opens the Happiness & law panel: the town's mood
+    and law, what weighs on people, each people's mood and tastes, punishments and festivals.
 - **Winter** in cold lands: each house burns firewood every day, the camp fire too; people who sleep
   cold lose warmth and then health
 - People eat from the stockpiles, sleep in a house bed if they have one (otherwise on a bedroll
@@ -87,6 +105,9 @@ Milestones 1 to 8 are done:
 - Dark, compact interface: stat chips, speed controls, a minimap you can tap to jump, a goods list,
   and an icon toolbar. While placing, one finger drags out the area and two fingers pan and zoom.
 
+![The Happiness & law panel during a riot](docs/screenshots/m9-panel.png)
+![Prisoners in the jail's cells, a guard with his spear in the watch house](docs/screenshots/m9-jail.png)
+![Rioters, flushed red, smashing the stores](docs/screenshots/m9-riot.png)
 ![Choosing where to settle on the continent](docs/screenshots/m8-pick.png)
 ![The World panel: the continent and your trading partners](docs/screenshots/m8-world.png)
 ![Townsfolk fighting off a wolf pack](docs/screenshots/m7-wolves.png)
@@ -100,7 +121,7 @@ Milestones 1 to 8 are done:
 ![Houses, pens of sheep and cows, and the camp](docs/screenshots/m5-pens.png)
 ![Wheat, vegetables and clover](docs/screenshots/m5-crops.png)
 
-Next: milestone 9. See the roadmap in the design notes.
+Next: milestone 10.
 
 ## Develop
 
@@ -120,6 +141,6 @@ Testing aids: add `?day=47.5` to the URL to start on a given day (47 is winter, 
 | `src/world/` | Map generation, biomes, terrain and feature types, races, the continent (provinces, rivers, towns) and the region of towns you trade with |
 | `src/core/` | Random numbers, noise, and the color grade every texture passes through |
 | `src/render/` | Pixel-art generators (terrain, plants, people, animals), chunked terrain renderer, building art, people renderer, colony renderer (zones, fields, goods, blueprints, houses), light map, moving shadows, camera |
-| `src/sim/` | Game clock, people and their work, the colony (zones, crops, stockpiles, goods, construction), animals and pens, workshops, caravans and trade, sickness, wolves, bears and bandits, births and immigration, pathfinding, names |
+| `src/sim/` | Game clock, people and their work, the colony (zones, crops, stockpiles, goods, construction), animals and pens, workshops, caravans and trade, sickness, wolves, bears and bandits, happiness, crime, guards and punishment, births and immigration, pathfinding, names |
 | `src/ui/` | Start menu, site picker on the continent, in-game HUD, minimap, the World panel (region map and trade orders), styles |
 | `src/game.ts` | One running settlement: ties map, clock, camera and interface together |

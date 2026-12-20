@@ -9,6 +9,7 @@ import { PeopleRenderer } from './render/peopleRenderer';
 import { AnimalRenderer } from './render/animalRenderer';
 import { AnimalState, Animals, SPECIES, SPECIES_COUNT } from './sim/animals';
 import { Society } from './sim/society';
+import { CrimeState, Order, PUNISH_INFO, TEMPER } from './sim/order';
 import { Disease } from './sim/disease';
 import { type Band, FOES, FoeKind, FoeMode, Hostiles } from './sim/hostiles';
 import { HostileRenderer } from './render/hostileRenderer';
@@ -16,7 +17,7 @@ import { fireTextures } from './render/sprites';
 import { ART_SCALE, cartTexture, fireRingTexture, tentTexture } from './render/buildingArt';
 import { TILE } from './render/tileArt';
 import { TerrainRenderer } from './render/terrainRenderer';
-import { BUILDINGS, CROPS, Colony, RECIPES, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isShopKind, layoutShop, zoneCapacity } from './sim/colony';
+import { BUILDINGS, CROPS, Colony, RECIPES, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isShopKind, layoutShop, watchCap, zoneCapacity } from './sim/colony';
 import { CaravanRenderer } from './render/caravanRenderer';
 import { Caravans, CaravanState } from './sim/trade';
 import { Region } from './world/region';
@@ -26,7 +27,7 @@ import { personName } from './sim/names';
 import { tileCost } from './sim/pathfinding';
 import { ADULT_AGE, Population } from './sim/population';
 import { DAY_SECONDS, GameClock, Season } from './sim/time';
-import { type CardSpec, Hud, type JobRow, type Tool } from './ui/hud';
+import { type CardSpec, Hud, type JobRow, type OrderInfo, type Tool } from './ui/hud';
 import { toast } from './ui/dom';
 import type { GameSettings } from './ui/startMenu';
 import { Continent } from './world/continent';
@@ -59,6 +60,8 @@ export class Game {
   readonly pop: Population;
   readonly animals: Animals;
   readonly society: Society;
+  readonly order: Order;
+  private orderOpen = false;
   private readonly animalArt: AnimalRenderer;
   readonly region: Region;
   readonly caravans: Caravans;
@@ -125,8 +128,9 @@ export class Game {
     this.colony.threat = THREAT[settings.difficulty] ?? 1;
     this.syncColonyDate();
     this.pop = new Population(map, this.colony, 8 + stress + 6000, {
-      onDeath: (id, cause) => {
+      onDeath: (id, cause, left) => {
         const name = personName(this.pop.raceId(id), this.pop.seed[id]);
+        this.order?.noteDeath(left);
         toast(this.uiRoot, `${name} the ${RACES[this.pop.raceId(id)].name} has ${cause}.`, true, 4000);
         if (this.selection?.kind === 'person' && this.selection.id === id) this.select(null);
       },
@@ -141,6 +145,8 @@ export class Game {
         if (s.kind === 'house') toast(this.uiRoot, `A house is finished, with ${b?.beds.length ?? 0} beds.`, true, 3500);
         else if (b?.pen) toast(this.uiRoot, `The pen is finished. Its herder will go out and catch wild ${SPECIES[b.pen.species].plural.toLowerCase()}.`, true, 4500);
         else if (s.kind === 'trade') toast(this.uiRoot, 'The trading post is open. Word will spread, and caravans will come. Set what to buy and sell under World ▸ Trade.', true, 5500);
+        else if (s.kind === 'watch') toast(this.uiRoot, 'The watch house is manned. Its guards patrol the streets and catch criminals. Add guards in Jobs.', true, 5000);
+        else if (s.kind === 'jail') toast(this.uiRoot, `The jail is finished, with ${b?.shop?.stations.length ?? 0} cells.`, true, 4000);
         else if (b?.shop) toast(this.uiRoot, `The ${BUILDINGS[s.kind].name.toLowerCase()} is finished. Its worker will start ${RECIPES[b.shop.recipe].verb.toLowerCase()}.`, true, 4500);
         this.pop.assignJobs();
       },
@@ -157,6 +163,8 @@ export class Game {
     this.society = new Society(map, this.pop, () => this.colony.foodTotal(), raceIndex(settings.race), {
       onImmigrants: (_ids, text) => toast(this.uiRoot, text, true, 4500),
     });
+    this.order = new Order(map, this.colony, this.pop, raceIndex(settings.race), { onNews: (t, bad, x, y) => this.alert(t, bad, x, y) });
+    this.society.appeal = () => this.order.average;
     this.people = new PeopleRenderer(this.pop);
     this.animalArt = new AnimalRenderer(this.animals, this.people.container);
     this.region = new Region(continent, settings.site, settings.race);
@@ -200,13 +208,30 @@ export class Game {
       onTool: (t) => this.setTool(t),
       onJobs: (open) => {
         this.jobsOpen = open;
-        if (open) this.setTool(null);
+        if (open) {
+          this.setTool(null);
+          if (this.orderOpen) {
+            this.orderOpen = false;
+            this.refreshOrder();
+          }
+        }
         this.refreshJobs();
       },
       onJump: (tx, ty) => this.camera.centerOn(tx * TILE, ty * TILE),
       onWorld: () => this.toggleWorld(),
       onArms: () => this.toggleArms(),
       onThreat: () => this.showThreat(),
+      onOrder: (open) => {
+        this.orderOpen = open;
+        if (open) {
+          this.setTool(null);
+          if (this.jobsOpen) {
+            this.jobsOpen = false;
+            this.refreshJobs();
+          }
+        }
+        this.refreshOrder();
+      },
     });
     this.hud.setSpeed(this.clock.speed);
     if (stress) {
@@ -492,6 +517,8 @@ export class Game {
       trade: 'Trading post',
       brewery: 'Brewery',
       weaver: "Weaver's hall",
+      watch: 'Watch house',
+      jail: 'Jail',
       torch: 'Torch',
       stockpile: 'Stockpile',
       farm: 'Farm',
@@ -507,6 +534,8 @@ export class Game {
       trade: 'Drag out a trading post, 3×3 to 6×6. Caravans from other towns come to it.',
       brewery: 'Drag out a brewery, 3×3 to 7×7. Brewers turn grain into ale.',
       weaver: "Drag out a weaver's hall, 3×3 to 7×7. Weavers turn wool into cloth.",
+      watch: 'Drag out a watch house, 3×3 to 6×6. Its guards patrol and catch criminals.',
+      jail: 'Drag out a jail, 3×3 to 8×8. Caught criminals serve their time in its cells.',
       torch: 'Tap where the torch should stand. It lights the night.',
       stockpile: 'Drag out an area for storing goods.',
       farm: 'Drag over open, fertile land. Sow in spring, harvest by autumn.',
@@ -525,6 +554,10 @@ export class Game {
       } else if (t === 'pen') {
         const sp = SPECIES[this.nearestSpecies(r)];
         detail = `${size} · room for ${Math.max(2, Math.floor((r.w * r.h) / sp.space))} ${sp.plural.toLowerCase()} · ${Math.ceil(BUILDINGS.pen.costPerTile[Item.Wood]! * r.w * r.h)} wood`;
+      } else if (t === 'watch' || t === 'jail') {
+        const cost = Object.entries(BUILDINGS[t].costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
+        const cells = layoutShop(t, r, this.placeRot).stations?.length ?? 0;
+        detail = `${size} · ${t === 'jail' ? `${cells} cell${cells === 1 ? '' : 's'}` : `up to ${watchCap(r)} guards`} · ${cost.join(', ')}`;
       } else if (t === 'trade' || t === 'brewery' || t === 'weaver') {
         const cost = Object.entries(BUILDINGS[t].costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
         const benches = layoutShop(t, r, this.placeRot).stations?.length ?? 0;
@@ -623,7 +656,7 @@ export class Game {
       const s = this.colony.addSite('pen', r, this.placeRot);
       s.species = this.nearestSpecies(r);
       toast(this.uiRoot, `Pen planned for ${SPECIES[s.species].plural.toLowerCase()}. Tap it to pick another animal.`);
-    } else if (t === 'trade' || t === 'brewery' || t === 'weaver') {
+    } else if (t === 'trade' || t === 'brewery' || t === 'weaver' || t === 'watch' || t === 'jail') {
       if (t === 'trade' && (this.colony.tradingPost() || this.colony.sites.some((q) => q.kind === 'trade'))) {
         toast(this.uiRoot, 'One trading post is enough: caravans only stop at one.');
         return;
@@ -778,11 +811,12 @@ export class Game {
           ['Job', p.jobName(id)],
           ['Doing', p.describe(id)],
           ['Sleeps', p.house[id] >= 0 ? 'In a house' : 'On a bedroll'],
-          ...(c.merry ? [['Mood', 'Merry: ale last night (+10% work)'] as [string, string]] : []),
+          ...this.moodRows(id),
           ...(p.sick[id] > 0 ? [['Sick', `Has the ${this.disease.name || 'sickness'}${p.sick[id] > 0.75 ? ', getting better' : ''}`] as [string, string]] : []),
           ...(p.immune[id] > 0 && !p.sick[id] ? [['Immune', `Got over a sickness (${Math.ceil(p.immune[id])} days)`] as [string, string]] : []),
         ],
         bars: [
+          ['Happiness', p.mood[id], Order.moodColor(p.mood[id])],
           ['Fed', 1 - p.hunger[id], p.hunger[id] > 0.8 ? '#c8553d' : '#8fb35a'],
           ['Rested', p.energy[id], '#6a9ac8'],
           ['Health', p.health[id], p.health[id] < 0.5 ? '#c8553d' : '#c8a050'],
@@ -1013,6 +1047,8 @@ export class Game {
   private shopCap(id: number): number {
     const b = this.colony.buildingById(id);
     if (!b?.shop) return 0;
+    if (b.kind === 'watch') return watchCap(b);
+    if (b.kind === 'jail') return 0;
     return b.shop.recipe < 0 ? 2 : Math.max(1, b.shop.stations.length);
   }
 
@@ -1027,6 +1063,45 @@ export class Game {
       { label: '− worker', onclick: () => this.changeWorkers(id, -1) },
       { label: '+ worker', onclick: () => this.changeWorkers(id, 1), kind: 'primary' as const },
     ];
+    if (b.kind === 'watch') {
+      const o = this.order;
+      return {
+        key: `shop${id}`,
+        title: 'Watch house',
+        titleColor: '#a8b8d0',
+        rows: [
+          ['Guards', `${workers.length} of ${shop.wanted} (max ${this.shopCap(id)})${doing.length ? ` · ${doing[0]}` : ''}`],
+          ['Coverage', `${Math.round(o.coverage() * 100)}%: one guard keeps about 20 people in line`],
+          ['Wanted', `${o.wanted()} criminal${o.wanted() === 1 ? '' : 's'} at large`],
+          ['Punishment', `${PUNISH_INFO[o.punishment].name} (change in Order)`],
+        ],
+        bars: [['Law', o.law, '#6a9ac8']],
+        buttons: [
+          { label: '− guard', onclick: () => this.changeWorkers(id, -1) },
+          { label: '+ guard', onclick: () => this.changeWorkers(id, 1), kind: 'primary' },
+          { label: 'Order', onclick: () => { this.select(null); this.orderOpen = true; this.refreshOrder(); } },
+        ],
+      };
+    }
+    if (b.kind === 'jail') {
+      const cells = b.shop.stations.length;
+      const inside: string[] = [];
+      for (let i = 0; i < this.pop.count; i++) {
+        if (!this.pop.alive[i] || (this.pop.crime[i] !== CrimeState.Jailed && this.pop.crime[i] !== CrimeState.Arrested)) continue;
+        if (Math.floor(this.pop.orderTarget[i] / 64) === id) inside.push(personName(this.pop.raceId(i), this.pop.seed[i]));
+      }
+      return {
+        key: `shop${id}`,
+        title: 'Jail',
+        titleColor: '#a8a49a',
+        rows: [
+          ['Cells', `${inside.length} of ${cells} taken`],
+          ['Prisoners', inside.length ? inside.slice(0, 4).join(', ') + (inside.length > 4 ? '…' : '') : 'None'],
+          ['Sentence', 'Three days; prisoners are fed from the stores'],
+          ['Punishment', `${PUNISH_INFO[this.order.punishment].name} (change in Order)`],
+        ],
+      };
+    }
     if (shop.recipe < 0) {
       const next = this.caravans.upcoming(this.clock.date.totalDays)[0];
       const here = this.caravans.list.filter((c) => c.state !== CaravanState.Leaving).map((c) => c.town.name);
@@ -1197,6 +1272,87 @@ export class Game {
     this.refreshCard();
   }
 
+  private orderTimer = 0;
+
+  /** The person card's lines about mood and the law. */
+  private moodRows(id: number): Array<[string, string]> {
+    const p = this.pop;
+    const out: Array<[string, number]> = [];
+    this.order.factors(id, out);
+    out.sort((a, b) => b[1] - a[1]);
+    const good = out.filter((f) => f[1] > 0).slice(0, 2).map((f) => f[0]);
+    const bad = out.filter((f) => f[1] < 0).reverse().slice(0, 2).map((f) => f[0]);
+    const rows: Array<[string, string]> = [['Mood', `${Order.moodWord(p.mood[id])}${p.lowDays[id] >= 2 ? ', thinking of leaving' : ''}`]];
+    if (good.length) rows.push(['Pleased by', good.join(', ')]);
+    if (bad.length) rows.push(['Upset by', bad.join(', ')]);
+    const law = this.order.status(id);
+    if (law) rows.push(['Law', law]);
+    return rows;
+  }
+
+  /** The Happiness & law panel. */
+  private refreshOrder(): void {
+    if (!this.orderOpen) {
+      this.hud.showOrder(null);
+      return;
+    }
+    const o = this.order;
+    const st = o.stats;
+    const cells = o.cells();
+    const guards = o.guards();
+    const parts = [
+      guards ? `${guards} guard${guards === 1 ? '' : 's'} (${Math.round(o.coverage() * 100)}% coverage)` : 'No guards: build a watch house',
+      `${o.wanted()} wanted`,
+      cells.total ? `${cells.used}/${cells.total} cells full` : 'no jail',
+      `${st.crimes} crimes so far, ${st.caught} caught`,
+    ];
+    if (st.left) parts.push(`${st.left} left in anger`);
+    if (st.hanged || st.exiled) parts.push(`${st.hanged} hanged, ${st.exiled} exiled`);
+    const races = o.byRace().map((r) => {
+      const rid = RACE_IDS[r.race];
+      const t = TEMPER[rid];
+      return {
+        name: RACES[rid].plural,
+        color: RACES[rid].color,
+        count: r.count,
+        mood: r.mood,
+        moodColor: Order.moodColor(r.mood),
+        note: `Likes ${t.foods.map((f) => ITEM_NAMES[f].toLowerCase()).join(', ')}${t.dislikes.length ? `; dislikes ${t.dislikes.map((d) => RACES[d].plural.toLowerCase()).join(', ')}` : ''}`,
+      };
+    });
+    const cost = o.festivalCost();
+    const info: OrderInfo = {
+      mood: o.average,
+      moodWord: Order.moodWord(o.average),
+      moodColor: Order.moodColor(o.average),
+      law: o.law,
+      lawWord: o.law < 0.25 ? 'Lawless' : o.law < 0.45 ? 'Weak' : o.law < 0.7 ? 'Holding' : 'Strong',
+      summary: parts.join(' · '),
+      riot: o.riot ? `Riot! ${o.riot.size} rioters, ${o.riot.smashed} goods smashed so far.` : null,
+      factors: o.townFactors(),
+      races,
+      punishment: o.punishment,
+      punishments: PUNISH_INFO,
+      festival: {
+        label: o.festivalDays > 0 ? `Festival under way (${o.festivalDays} day${o.festivalDays === 1 ? '' : 's'})` : o.festivalCooldown > 0 ? `Next festival in ${o.festivalCooldown} days` : `Hold a festival: ${cost} coin${this.colony.totals[Item.Ale] >= 1 ? ' and ale' : ''}`,
+        enabled: o.festivalDays <= 0 && o.festivalCooldown <= 0 && this.colony.coin >= cost,
+      },
+    };
+    this.hud.showOrder(
+      info,
+      (k) => {
+        o.punishment = k;
+        toast(this.uiRoot, `Criminals will now be punished by: ${PUNISH_INFO[k].name.toLowerCase()}.`);
+        this.refreshOrder();
+      },
+      () => {
+        const err = o.holdFestival();
+        toast(this.uiRoot, err ?? 'A festival! Music, food and drink for everyone: spirits are high for three days.', true, 4000);
+        this.refreshOrder();
+      },
+    );
+  }
+
   private refreshJobs(): void {
     if (!this.jobsOpen) {
       this.hud.showJobs(null);
@@ -1221,6 +1377,11 @@ export class Game {
     }
     for (const b of this.colony.shops()) {
       const sh = b.shop!;
+      if (b.kind === 'jail') continue;
+      if (b.kind === 'watch') {
+        rows.push({ id: b.id, name: 'Watch house', color: 0x8aa0c0, workers: sh.workers.length, wanted: sh.wanted, capacity: this.shopCap(b.id), note: `Guards · law ${Math.round(this.order.law * 100)}% · ${this.order.wanted()} wanted` });
+        continue;
+      }
       const rec = sh.recipe >= 0 ? RECIPES[sh.recipe] : null;
       rows.push({
         id: b.id,
@@ -1356,6 +1517,7 @@ export class Game {
       this.caravans.update(step);
       this.disease.update(step);
       this.hostiles.update(step);
+      this.order.update(step);
       gameDt -= step;
     }
     this.animals.newDay(date.totalDays);
@@ -1363,6 +1525,7 @@ export class Game {
     this.caravans.newDay(date.totalDays);
     this.disease.newDay(date.totalDays);
     this.hostiles.newDay(date.totalDays);
+    this.order.newDay(date.totalDays);
     const upkeep = this.colony.newDay(date.totalDays, this.pop.aliveCount);
     if (this.colony.merry !== this.wasMerry) {
       this.wasMerry = this.colony.merry;
@@ -1401,7 +1564,7 @@ export class Game {
       this.hudTimer = 0.25;
       this.hud.setDate(date);
       const t = this.colony.totals;
-      this.hud.setStocks({ population: this.pop.aliveCount, food: this.colony.foodTotal(), wood: t[Item.Wood], stone: t[Item.Stone], coin: this.colony.coin });
+      this.hud.setStocks({ population: this.pop.aliveCount, food: this.colony.foodTotal(), wood: t[Item.Wood], stone: t[Item.Stone], coin: this.colony.coin, mood: this.order.average });
       this.hud.setGoods(
         [Item.Rations, Item.Grain, Item.Vegetables, Item.Meat, Item.Milk, Item.Eggs, Item.Fish, Item.Berries, Item.Fruit, Item.Fodder, Item.Wool, Item.Ale, Item.Cloth, Item.Wood, Item.Stone].map((it) => ({
           key: ITEM_NAMES[it].toLowerCase(),
@@ -1413,6 +1576,11 @@ export class Game {
       this.hud.setThreat(this.pop.drafted, this.pop.alarm, this.threatText());
       this.refreshCard();
       if (this.jobsOpen) this.refreshJobs();
+    }
+    this.orderTimer -= dt;
+    if (this.orderOpen && this.orderTimer <= 0) {
+      this.orderTimer = 0.6;
+      this.refreshOrder();
     }
     this.worldTimer -= dt;
     if (this.worldPanel && this.worldTimer <= 0) {

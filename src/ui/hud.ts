@@ -2,7 +2,7 @@ import { SEASON_NAMES, SPEEDS, Season, formatTimeOfDay, type CalendarDate } from
 import { h, toast } from './dom';
 import { Minimap } from './minimap';
 
-export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'torch' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
+export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'torch' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
 
 export interface Stocks {
   population: number;
@@ -10,6 +10,25 @@ export interface Stocks {
   wood: number;
   stone: number;
   coin: number;
+  /** Average happiness, 0 to 1. */
+  mood: number;
+}
+
+/** The Happiness & law panel's contents. */
+export interface OrderInfo {
+  mood: number;
+  moodWord: string;
+  moodColor: string;
+  law: number;
+  lawWord: string;
+  /** Guards, crime and jail in a line or two. */
+  summary: string;
+  riot: string | null;
+  factors: Array<[string, number]>;
+  races: Array<{ name: string; color: string; count: number; mood: number; moodColor: string; note: string }>;
+  punishment: number;
+  punishments: Array<{ name: string; text: string }>;
+  festival: { label: string; enabled: boolean };
 }
 
 export interface GoodsRow {
@@ -107,18 +126,23 @@ const ICONS: Record<string, (cls?: string) => SVGSVGElement> = {
   brewery: (c) => icon(['..........', '..aaaaaa..', '.abbbbbba.', '.accccdca.', '.abbbbbba.', '.accccdca.', '.abbbbbba.', '..aaaaaa..', 'eeeeeeeeee', '..........'], { a: '#3e2814', b: '#8a5a32', c: '#6a4426', d: '#a8a39a', e: '#4a2e1a' }, c),
   weaver: (c) => icon(['aaaaaaaaaa', 'a.b.b.b.ba', 'a.b.b.b.ba', 'acccccccca', 'adddddddda', 'acccccccca', 'aaaaaaaaaa', 'e........e', 'e........e', '..........'], { a: '#5a3e26', b: '#d8ccae', c: '#9a4a3a', d: '#c8a060', e: '#3a2a1a' }, c),
   world: (c) => icon(['...aaaa...', '..abbcca..', '.abbbccba.', 'abbccbbbba', 'abccbbccba', 'abbbbbccba', 'abccbbbbba', '.abbbccba.', '..abbbba..', '...aaaa...'], { a: '#3a2a1a', b: '#4a7a8a', c: '#8a9a52' }, c),
+  mood: (c) => icon(['.aaaa.', 'abbbba', 'acbbca', 'abbbba', 'abccba', '.aaaa.'], { a: '#8a6a1a', b: '#e0c050', c: '#3a2a10' }, c),
+  order: (c) => icon(['....a.....', '..aaaaaa..', '.b..a...b.', 'bbb.a..bbb', 'ccc.a..ccc', '....a.....', '....a.....', '....a.....', '..aaaaa...', '.ddddddd..'], { a: '#c8a050', b: '#8a6a3a', c: '#e0c050', d: '#5a4226' }, c),
+  watch: (c) => icon(['....aa....', '...abba...', '..abbbba..', '.abbbbbba.', 'cccccccccc', '.d.eeee.d.', '.dfe..efd.', '.dfe..efd.', '.d.eeee.d.', 'dddddddddd'], { a: '#3a2a1a', b: '#6a6a72', c: '#4a2e1a', d: '#8a8478', e: '#b8b8c0', f: '#a03a2a' }, c),
+  jail: (c) => icon(['aaaaaaaaaa', 'abcbcbcbca', 'abcbcbcbca', 'abcbcbcbca', 'abcbcbcbca', 'abcbcbcbca', 'abcbcbcbca', 'abcbcbcbca', 'abcbcbcbca', 'aaaaaaaaaa'], { a: '#5a5650', b: '#2a2622', c: '#9a958a' }, c),
   remove: (c) => icon(['aa......aa', 'aaa....aaa', '.aaa..aaa.', '..aaaaaa..', '...aaaa...', '...aaaa...', '..aaaaaa..', '.aaa..aaa.', 'aaa....aaa', 'aa......aa'], { a: '#d8604a' }, c),
 };
 
 /** A pixel icon by name, for other panels. */
 export const goodIcon = (key: string, cls?: string): SVGSVGElement => (ICONS[key] ?? ICONS.food)(cls);
 
-type Entry = { tool: Tool | 'jobs' | 'build' | 'zones' | 'world'; label: string };
+type Entry = { tool: Tool | 'jobs' | 'build' | 'zones' | 'world' | 'order'; label: string };
 const TOOL_LIST: Entry[] = [
   { tool: 'build', label: 'Build' },
   { tool: 'zones', label: 'Zones' },
   { tool: 'stockpile', label: 'Stockpile' },
   { tool: 'jobs', label: 'Jobs' },
+  { tool: 'order', label: 'Order' },
   { tool: 'world', label: 'World' },
   { tool: 'remove', label: 'Remove' },
 ];
@@ -129,6 +153,8 @@ const SUBMENUS: Record<'build' | 'zones', Array<{ tool: Tool; label: string }>> 
     { tool: 'trade', label: 'Trading' },
     { tool: 'brewery', label: 'Brewery' },
     { tool: 'weaver', label: 'Weaver' },
+    { tool: 'watch', label: 'Watch' },
+    { tool: 'jail', label: 'Jail' },
     { tool: 'torch', label: 'Torch' },
   ],
   zones: [
@@ -151,6 +177,8 @@ export interface HudCallbacks {
   onArms: () => void;
   /** The threat line was tapped: show where the trouble is. */
   onThreat: () => void;
+  /** Open or close the Happiness & law panel. */
+  onOrder: (open: boolean) => void;
 }
 
 /**
@@ -180,6 +208,8 @@ export class Hud {
   private menuSheet: HTMLElement | null = null;
   private jobsSheet: HTMLElement | null = null;
   private jobsIds = '';
+  private orderSheet: HTMLElement | null = null;
+  private moodChip!: HTMLElement;
   private sub: HTMLElement | null = null;
   private subKind: 'build' | 'zones' | null = null;
 
@@ -207,6 +237,11 @@ export class Hud {
       stat('stone', 'stone', 'Stone in storage, for building.'),
       stat('coin', 'coin', 'Coin in the treasury. Earn it by selling goods to caravans at a trading post.'),
     );
+    // Happiness: tap for the Happiness & law panel.
+    const moodV = h('span', { class: 'v' }, '0%');
+    this.statEls.mood = moodV;
+    this.moodChip = h('button', { class: 'chip mood', onclick: () => cb.onOrder(!this.orderSheet) }, ICONS.mood(), moodV);
+    chips.append(this.moodChip);
 
     // ---- top-center: speed ----
     this.speedBtns = SPEEDS.map((sp) => {
@@ -251,6 +286,10 @@ export class Hud {
       this.cb.onJobs(!this.jobsSheet);
       return;
     }
+    if (t === 'order') {
+      this.cb.onOrder(!this.orderSheet);
+      return;
+    }
     if (t === 'world') {
       this.cb.onTool(null);
       this.cb.onWorld();
@@ -283,7 +322,7 @@ export class Hud {
   setTool(t: Tool | null): void {
     this.activeTool = t;
     const parent = t && SUBMENUS.build.some((e) => e.tool === t) ? 'build' : t && SUBMENUS.zones.some((e) => e.tool === t) ? 'zones' : t;
-    for (const [k, b] of this.toolBtns) b.classList.toggle('on', k === parent || k === this.subKind || (k === 'jobs' && !!this.jobsSheet));
+    for (const [k, b] of this.toolBtns) b.classList.toggle('on', k === parent || k === this.subKind || (k === 'jobs' && !!this.jobsSheet) || (k === 'order' && !!this.orderSheet));
   }
 
   /** The bar shown while placing: what, how big, what it costs, and confirm/cancel. */
@@ -326,7 +365,84 @@ export class Hud {
   }
 
   setStocks(s: Stocks): void {
-    for (const k of Object.keys(s) as (keyof Stocks)[]) this.statEls[k].textContent = Math.floor(s[k]).toLocaleString();
+    for (const k of Object.keys(s) as (keyof Stocks)[]) {
+      if (k === 'mood') continue;
+      this.statEls[k].textContent = Math.floor(s[k]).toLocaleString();
+    }
+    this.statEls.mood.textContent = `${Math.round(s.mood * 100)}%`;
+    this.moodChip.style.color = s.mood < 0.35 ? '#e07a5a' : s.mood < 0.5 ? '#e0c050' : '';
+  }
+
+  // ---------- happiness and law ----------
+
+  /** Opens, refreshes or closes (null) the Happiness & law panel. */
+  showOrder(info: OrderInfo | null, onPunish?: (k: number) => void, onFestival?: () => void): void {
+    if (!info) {
+      this.orderSheet?.remove();
+      this.orderSheet = null;
+      this.setTool(this.activeTool);
+      return;
+    }
+    const pct = (v: number): string => `${Math.round(Math.max(0, Math.min(1, v)) * 100)}%`;
+    const fill = (): void => {
+      const el = this.orderSheet!;
+      const q = (sel: string): HTMLElement => el.querySelector(sel) as HTMLElement;
+      q('.o-mood .meter div').style.width = pct(info.mood);
+      q('.o-mood .meter div').style.background = info.moodColor;
+      q('.o-mood .pct').textContent = pct(info.mood);
+      q('.o-mood .word').textContent = info.moodWord;
+      q('.o-law .meter div').style.width = pct(info.law);
+      q('.o-law .pct').textContent = pct(info.law);
+      q('.o-law .word').textContent = info.lawWord;
+      q('.o-sum').textContent = info.summary;
+      const riot = q('.o-riot');
+      riot.textContent = info.riot ?? '';
+      riot.style.display = info.riot ? '' : 'none';
+      q('.o-factors').replaceChildren(
+        ...info.factors.slice(0, 12).map(([why, v]) => h('div', { class: `o-f ${v < 0 ? 'neg' : 'pos'}` }, h('span', { class: 'fv' }, `${v > 0 ? '+' : '−'}${Math.round(Math.abs(v) * 100)}`), h('span', {}, why))),
+      );
+      q('.o-races').replaceChildren(
+        ...info.races.map((r) =>
+          h('div', { class: 'o-race' }, h('span', { class: 'sw', style: { background: r.color } }), h('span', { class: 'rn' }, `${r.name} · ${r.count}`), h('span', { class: 'rnote' }, r.note), h('span', { class: 'rm', style: { color: r.moodColor } }, pct(r.mood))),
+        ),
+      );
+      el.querySelectorAll<HTMLButtonElement>('.o-pun button').forEach((b, k) => b.classList.toggle('on', k === info.punishment));
+      q('.o-pun-note').textContent = info.punishments[info.punishment].text;
+      const fest = q('.o-fest') as HTMLButtonElement;
+      fest.textContent = info.festival.label;
+      fest.disabled = !info.festival.enabled;
+    };
+    if (this.orderSheet) {
+      fill();
+      return;
+    }
+    const bar = (cls: string, label: string): HTMLElement =>
+      h('div', { class: `o-bar ${cls}` }, h('span', { class: 'k' }, label), h('span', { class: 'word' }), h('div', { class: 'barrow' }, h('div', { class: 'meter' }, h('div', {})), h('span', { class: 'pct' })));
+    this.orderSheet = h(
+      'div',
+      { class: 'order-sheet panel' },
+      h('h4', {}, 'Happiness & law', h('button', { class: 'x', onclick: () => this.cb.onOrder(false), 'aria-label': 'Close' }, '×')),
+      h(
+        'div',
+        { class: 'o-body' },
+        h(
+          'div',
+          { class: 'o-col' },
+          bar('o-mood', 'Happiness'),
+          bar('o-law', 'Law'),
+          h('div', { class: 'o-riot' }),
+          h('div', { class: 'note o-sum' }),
+          h('div', { class: 'o-head' }, 'Punish criminals by'),
+          h('div', { class: 'o-pun' }, ...info.punishments.map((pn, k) => h('button', { class: 'btn small', onclick: () => onPunish?.(k) }, pn.name))),
+          h('div', { class: 'note o-pun-note' }),
+          h('button', { class: 'btn o-fest', onclick: () => onFestival?.() }),
+        ),
+        h('div', { class: 'o-col' }, h('div', { class: 'o-head' }, 'What weighs on people'), h('div', { class: 'o-factors' }), h('div', { class: 'o-head' }, 'Peoples'), h('div', { class: 'o-races' })),
+      ),
+    );
+    this.root.append(this.orderSheet);
+    fill();
+    this.setTool(this.activeTool);
   }
 
   setGoods(rows: GoodsRow[]): void {
