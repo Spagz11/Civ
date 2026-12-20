@@ -404,7 +404,10 @@ export class Game {
         this.pop.finder.cost[i] = tileCost(this.map.ground[i], Feature.None);
       }
     }
-    for (const [it, n] of START_GOODS) {
+    // Supplies for the band: the cart holds more food for a bigger one.
+    const band = this.settlers();
+    for (const [it, n0] of START_GOODS) {
+      const n = it === Item.Rations ? Math.round((n0 * band) / 8) : Math.round(n0 * (0.75 + band / 32));
       let left = n;
       while (left > 0) {
         const t = this.colony.findStorage(placed.x, placed.y, it);
@@ -458,13 +461,19 @@ export class Game {
     return spots;
   }
 
+  /** How many people found the town. */
+  private settlers(): number {
+    return Math.max(8, Math.min(15, this.settings.settlers || 8));
+  }
+
   private spawnFirstPeople(): void {
     const race = raceIndex(this.settings.race);
-    const spots = this.bedSpots(8);
+    const n = this.settlers();
+    const spots = this.bedSpots(n);
     const rng = new Rng(this.map.seed + 1);
     const { x: cx, y: cy } = this.campCenter;
-    for (let k = 0; k < 8; k++) {
-      const a = (k / 8) * Math.PI * 2 + rng.range(-0.2, 0.2);
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * Math.PI * 2 + rng.range(-0.2, 0.2);
       const bed = spots[k % spots.length];
       this.pop.spawn(race, cx + Math.cos(a) * 1.3, cy + Math.sin(a) * 1.0, { bedX: bed.x, bedY: bed.y, roam: 8 });
     }

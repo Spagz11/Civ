@@ -12,6 +12,8 @@ export interface GameSettings {
   biome: BiomeId;
   raids: boolean;
   difficulty: Difficulty;
+  /** How many people found the settlement, 8 to 15. */
+  settlers: number;
   /** The world seed, as typed and as a number. */
   seedText: string;
   seed: number;
@@ -26,19 +28,21 @@ function randomSeedText(): string {
 }
 
 function loadLast(): Omit<GameSettings, 'seed' | 'seedText' | 'site' | 'biome'> {
+  const def = { race: 'human' as RaceId, raids: true, difficulty: 'normal' as Difficulty, settlers: 12 };
   try {
     const raw = localStorage.getItem(STORE_KEY);
-    if (raw) return JSON.parse(raw);
+    if (raw) return { ...def, ...JSON.parse(raw) };
   } catch {
     /* first run */
   }
-  return { race: 'human', raids: true, difficulty: 'normal' };
+  return def;
 }
 
 /** Shows the new-game screen; resolves when the player taps Start. */
 export function showStartMenu(root: HTMLElement): Promise<GameSettings> {
   return new Promise((resolve) => {
     const s = { ...loadLast(), seedText: randomSeedText() };
+    s.settlers = Math.max(8, Math.min(15, s.settlers || 12));
 
     const raceCards = RACE_LIST.map((r) => {
       const el = h(
@@ -62,6 +66,12 @@ export function showStartMenu(root: HTMLElement): Promise<GameSettings> {
       return b;
     });
 
+    const settlerButtons = [8, 10, 12, 15].map((n) => {
+      const b = h('button', { class: 'btn', onclick: () => { s.settlers = n; refresh(); } }, String(n));
+      b.dataset.id = String(n);
+      return b;
+    });
+
     const seedInput = h('input', { class: 'seed', type: 'text', inputmode: 'numeric', value: s.seedText, 'aria-label': 'World seed' }) as HTMLInputElement;
     seedInput.addEventListener('input', () => { s.seedText = seedInput.value; });
     const dice = h('button', { class: 'btn', onclick: () => { s.seedText = randomSeedText(); seedInput.value = s.seedText; } }, 'New seed');
@@ -78,8 +88,8 @@ export function showStartMenu(root: HTMLElement): Promise<GameSettings> {
         continent,
         s.race,
         (site) => {
-          const settings: GameSettings = { race: s.race, biome: continent.provinceAt(site.x, site.y)?.biome ?? 'temperate', raids: s.raids, difficulty: s.difficulty, seedText, seed, site };
-          localStorage.setItem(STORE_KEY, JSON.stringify({ race: s.race, raids: s.raids, difficulty: s.difficulty }));
+          const settings: GameSettings = { race: s.race, biome: continent.provinceAt(site.x, site.y)?.biome ?? 'temperate', raids: s.raids, difficulty: s.difficulty, settlers: s.settlers, seedText, seed, site };
+          localStorage.setItem(STORE_KEY, JSON.stringify({ race: s.race, raids: s.raids, difficulty: s.difficulty, settlers: s.settlers }));
           picker.destroy();
           menu.remove();
           resolve(settings);
@@ -106,12 +116,13 @@ export function showStartMenu(root: HTMLElement): Promise<GameSettings> {
         'div',
         { class: 'menu-inner' },
         h('div', { class: 'title' }, 'SANDBOXCIV'),
-        h('div', { class: 'subtitle' }, 'Eight of your people, a cart of supplies, and an untamed land.'),
+        h('div', { class: 'subtitle' }, 'A band of your people, a cart of supplies, and an untamed land.'),
         h('h3', {}, 'Starting race'),
         h('div', { class: 'note' }, 'Other races can join later through immigration.'),
         h('div', { class: 'cards' }, ...raceCards),
         h('h3', {}, 'Options'),
         h('div', { class: 'row' }, raidToggle, h('span', { style: { width: '16px' } }), h('div', { class: 'seg' }, ...diffButtons)),
+        h('div', { class: 'row', style: { marginTop: '8px' } }, h('span', { class: 'note', style: { margin: 0 } }, 'Starting people'), h('div', { class: 'seg' }, ...settlerButtons)),
         h('div', { class: 'row', style: { marginTop: '8px' } }, h('span', { class: 'note', style: { margin: 0 } }, 'World seed'), seedInput, dice),
         h('div', { class: 'note', style: { marginTop: '6px' } }, 'Next you pick a spot on the continent. Its land, climate, rivers and coast shape your map; the other peoples hold towns nearby.'),
         h('div', { class: 'start-row' }, start),
@@ -121,6 +132,7 @@ export function showStartMenu(root: HTMLElement): Promise<GameSettings> {
     function refresh(): void {
       for (const c of raceCards) c.classList.toggle('on', c.dataset.id === s.race);
       for (const b of diffButtons) b.classList.toggle('on', b.dataset.id === s.difficulty);
+      for (const b of settlerButtons) b.classList.toggle('on', Number(b.dataset.id) === s.settlers);
       raidSwitch.classList.toggle('on', s.raids);
       raidLabel.textContent = s.raids ? 'Bandit raids: on' : 'Bandit raids: off';
     }
