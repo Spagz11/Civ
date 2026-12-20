@@ -9,6 +9,7 @@ import { CARRY, FEEDS, ITEM_NAMES, Item, isFood } from './items';
 import { DRILL_GAIN, DRILL_SECONDS, type Military, STRENGTH } from './military';
 import { PathFinder, buildCostGrid, tileCost } from './pathfinding';
 import { DAY_SECONDS, SUNRISE, SUNSET, Season } from './time';
+import { Ground } from '../world/terrain';
 
 /** What a person is doing right now. */
 export enum Activity {
@@ -71,6 +72,7 @@ export enum Task {
   CraftCollect = 18, // carry finished goods to storage
   Trade = 19, // mind the trading post's counter
   Pave = 20, // lay a road tile
+  HerdCut = 21, // scythe wild grass near the pen for the trough
 }
 
 /** People grow up at this age (years). */
@@ -88,6 +90,7 @@ const TASK_TEXT: Record<number, string> = {
   [Task.Deliver]: 'Delivering materials',
   [Task.Build]: 'Building',
   [Task.Pave]: 'Laying a road',
+  [Task.HerdCut]: 'Cutting grass for the trough',
   [Task.Pickup]: 'Picking up goods',
   [Task.Farm]: 'Farming',
   [Task.HerdCollect]: 'Collecting',
@@ -1058,8 +1061,10 @@ export class Population {
     if (count.total > 0 && pen.feed < Math.min(TROUGH_CAP - 4, daily * 2.5) && !this.penBusy(b, Task.HerdFetch, i) && !this.penBusy(b, Task.HerdFeed, i)) {
       // Grain and vegetables are people's food too: leave them three days' worth.
       const spare = c.foodTotal() - this.aliveCount * 3;
+      // Fodder first; outside winter, cut grass before taking people's food.
+      const grassy = c.season !== Season.Winter && this.grassNear(b) >= 0;
       for (const it of FEEDS) {
-        if (it !== Item.Fodder && spare <= 0) continue;
+        if (it !== Item.Fodder && (spare <= 0 || grassy)) continue;
         const src = c.findItem(this.x[i], this.y[i], (t) => t === it, true);
         const from = src >= 0 ? src : c.findItem(this.x[i], this.y[i], (t) => t === it, false);
         if (from < 0) continue;
@@ -1072,6 +1077,17 @@ export class Population {
         this.carryItem[i] = it;
         this.task[i] = Task.HerdFetch;
         this.request(i, from, Goal.Work);
+        return true;
+      }
+    }
+    // 2b. Nothing in store to feed them: cut wild grass for the trough, outside winter.
+    if (count.total > 0 && pen.feed < Math.min(TROUGH_CAP - 4, daily * 2.5) && c.season !== Season.Winter && !this.penBusy(b, Task.HerdCut, i) && !this.penBusy(b, Task.HerdFeed, i)) {
+      const t = this.grassNear(b);
+      if (t >= 0) {
+        c.claimedBy[t] = i;
+        this.taskTile[i] = t;
+        this.task[i] = Task.HerdCut;
+        this.request(i, t, Goal.Work);
         return true;
       }
     }
@@ -1462,6 +1478,11 @@ export class Population {
         } else this.rest(i, 0.5);
         return;
       }
+      case Task.HerdCut: {
+        this.activity[i] = Activity.Working;
+        this.timer[i] = 12 * this.rng.range(0.85, 1.15) / this.skill(i, 'herding');
+        return;
+      }
       case Task.HerdCollect: {
         this.faceTile(i, this.penTrough(i));
         this.activity[i] = Activity.Working;
@@ -1693,6 +1714,21 @@ export class Population {
   private finishWork(i: number): void {
     const c = this.colony;
     const t = this.taskTile[i];
+    if (this.task[i] === Task.HerdCut) {
+      c.claimedBy[t] = -1;
+      const b = c.buildingById(this.taskSite[i]);
+      if (!b?.pen) {
+        this.task[i] = Task.None;
+        this.rest(i, 0.5);
+        return;
+      }
+      // An armful of hay, straight to the trough.
+      this.carryItem[i] = Item.Fodder;
+      this.carryAmt[i] = 4;
+      this.task[i] = Task.HerdFeed;
+      this.request(i, this.approach(this.penTrough(i)), Goal.Work);
+      return;
+    }
     if (this.task[i] === Task.Pave) {
       c.claimedBy[t] = -1;
       this.task[i] = Task.None;
@@ -1774,6 +1810,27 @@ export class Population {
     this.carryAmt[i] = y.amount;
     this.task[i] = Task.None;
     if (!this.continueCarry(i)) this.rest(i, 0.5);
+  }
+
+  /** An open patch of grass near a pen, outside it, for cutting hay. */
+  private grassNear(b: Building): number {
+    const c = this.colony;
+    const W = this.map.width;
+    const cx = b.x + b.w / 2;
+    const cy = b.y + b.h / 2;
+    for (let k = 0; k < 40; k++) {
+      const a = this.rng.range(0, Math.PI * 2);
+      const r = Math.max(b.w, b.h) / 2 + this.rng.range(2, 14);
+      const x = Math.floor(cx + Math.cos(a) * r);
+      const y = Math.floor(cy + Math.sin(a) * r);
+      if (x < 1 || y < 1 || x >= W - 1 || y >= this.map.height - 1) continue;
+      const t = y * W + x;
+      const g = this.map.ground[t];
+      if (g !== Ground.Grass && g !== Ground.Meadow && g !== Ground.Tundra) continue;
+      if (this.map.feature[t] || c.buildingAt[t] >= 0 || c.siteAt[t] >= 0 || c.zoneAt[t] >= 0 || c.stockpileAt[t] >= 0 || c.claimedBy[t] >= 0 || !this.finder.walkable(t)) continue;
+      return t;
+    }
+    return -1;
   }
 
   private finishHerd(i: number): void {
@@ -2054,7 +2111,7 @@ export class Population {
   /** Is this person's current work the dirty kind: fields, quarries, forges, building, herding? */
   private dirtyWork(i: number): boolean {
     const t = this.task[i];
-    if (t === Task.Farm || t === Task.Harvest || t === Task.Build || t === Task.Clear || t === Task.Pave || (t >= Task.HerdCollect && t <= Task.HerdSlaughter)) return true;
+    if (t === Task.Farm || t === Task.Harvest || t === Task.Build || t === Task.Clear || t === Task.Pave || t === Task.HerdCut || (t >= Task.HerdCollect && t <= Task.HerdSlaughter)) return true;
     if (t === Task.CraftWork) {
       const b = this.colony.buildingById(this.taskSite[i]);
       return b?.kind === 'smithy' || b?.kind === 'tannery' || b?.kind === 'kiln' || b?.kind === 'training';

@@ -120,7 +120,8 @@ const FOOD_SET = new Set<number>(FOODS);
 export const isFood = (it: number): boolean => FOOD_SET.has(it);
 
 /** What farm animals eat, best first. Grain and vegetables are shared with people. */
-export const FEEDS: readonly Item[] = [Item.Fodder, Item.Vegetables, Item.Grain];
+/** What herders fill troughs with, in order of preference. All but fodder are food for people too. */
+export const FEEDS: readonly Item[] = [Item.Fodder, Item.Vegetables, Item.Grain, Item.Berries, Item.Fruit, Item.Rations];
 const FEED_SET = new Set<number>(FEEDS);
 export const isFeed = (it: number): boolean => FEED_SET.has(it);
 

@@ -26,7 +26,7 @@ import { CaravanRenderer } from './render/caravanRenderer';
 import { Caravans, CaravanState } from './sim/trade';
 import { Region } from './world/region';
 import { WorldPanel } from './ui/worldPanel';
-import { ARMOURS, ITEM_NAMES, Item, TRADE_GOODS, WEAPONS, isFood } from './sim/items';
+import { ARMOURS, FEEDS, ITEM_NAMES, Item, TRADE_GOODS, WEAPONS, isFood } from './sim/items';
 import { personName } from './sim/names';
 import { tileCost } from './sim/pathfinding';
 import { ADULT_AGE, Population } from './sim/population';
@@ -1275,6 +1275,7 @@ export class Game {
         ['Room', `${n.total} of ${n.capacity} · keep ${pen.keep} grown, slaughter the rest`],
         ['Breeding', n.males && n.females ? (pen.fed ? 'Yes' : 'No: hungry') : 'Needs a male and a female'],
         ['Trough', `${Math.floor(pen.feed)} of ${TROUGH_CAP} feed · eats ${daily.toFixed(1)}/day${n.graze > 0 ? ` (+${n.graze.toFixed(1)} grazed)` : ''}`],
+        ['Feed', this.feedLine()],
         ...(spec.product !== Item.None ? [[ITEM_NAMES[spec.product], `${Math.floor(pen.products)} waiting to collect`] as [string, string]] : []),
         ['Herders', `${pen.workers.length} of ${pen.wanted}${doing.length ? ` · ${doing[0]}` : ''}`],
       ],
@@ -1287,6 +1288,13 @@ export class Game {
         { label: 'Animal ▸', onclick: () => this.cyclePenSpecies(id) },
       ],
     };
+  }
+
+  /** What herders can fill troughs with. */
+  private feedLine(): string {
+    const have = FEEDS.filter((it) => this.colony.totals[it] >= 1).map((it) => `${Math.floor(this.colony.totals[it])} ${ITEM_NAMES[it].toLowerCase()}`);
+    const grass = this.colony.season !== Season.Winter;
+    return `${have.length ? `In store: ${have.join(', ')}` : 'Nothing in store'}${grass ? ' · herders also cut wild grass' : ' · no grass to cut in winter: grow clover for fodder'}`;
   }
 
   /** How clean the town is, in a few words. */
