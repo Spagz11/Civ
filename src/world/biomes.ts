@@ -44,6 +44,16 @@ export interface Biome {
   /** Set by the continent: which way the sea lies, and the high ground (radians, screen axes). */
   seaAngle?: number;
   mountainAngle?: number;
+  /** The river the continent puts past this spot: 0 none, 1 stream, 2 river, 3 great river. */
+  riverSize?: number;
+  /** Which way it runs (radians, screen axes), and how far off the middle (share of the map). */
+  riverAngle?: number;
+  riverOffset?: number;
+  /** A lake on one side, and which. */
+  lakeSide?: boolean;
+  lakeAngle?: number;
+  /** Words on the lie of the land, for the site picker. */
+  layout?: string;
 }
 
 export const BIOMES: Record<BiomeId, Biome> = {

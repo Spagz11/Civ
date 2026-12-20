@@ -23,9 +23,92 @@ export enum Land {
   Taiga = 9,
   Tundra = 10,
   Jungle = 11,
+  Lake = 12,
 }
-export const LAND_COUNT = 12;
-export const landName = (l: Land): string => ['Sea', 'Coast', 'Plains', 'Forest', 'Hills', 'Mountains', 'Marsh', 'Snowfields', 'Steppe', 'Pine forest', 'Tundra', 'Jungle'][l];
+export const LAND_COUNT = 13;
+export const landName = (l: Land): string => ['Sea', 'Coast', 'Plains', 'Forest', 'Hills', 'Mountains', 'Marsh', 'Snowfields', 'Steppe', 'Pine forest', 'Tundra', 'Jungle', 'Lake'][l];
+export const isWaterLand = (l: number): boolean => l === Land.Sea || l === Land.Lake;
+
+/** How much rain must gather before it runs as a stream, a river, a great river. */
+const STREAM = 75;
+const RIVER = 230;
+const GREAT_RIVER = 760;
+export const RIVER_NAMES = ['', 'A stream', 'A river', 'A great river'];
+
+export type ShapeKind = 'heartland' | 'coast' | 'gulf' | 'inlandSea' | 'riverlands' | 'island';
+/** The lie of the land across the whole world map. */
+export interface WorldShape {
+  kind: ShapeKind;
+  /** Map sides open to the ocean: 0 north, 1 east, 2 south, 3 west. */
+  seaSides: number[];
+  /** How far the sea reaches in from its side, as a share of the map. */
+  seaDepth: number;
+  /** Share of the map under water. */
+  water: number;
+  /** River lands: which end the great river runs toward (1 east or south, 0 west or north). */
+  mouth: number;
+  name: string;
+}
+const SIDE_NAMES = ['north', 'east', 'south', 'west'];
+
+function pickShape(rng: Rng): WorldShape {
+  const roll = rng.next();
+  const side = rng.int(0, 4);
+  const mouth = rng.int(0, 2);
+  if (roll < 0.2) return { kind: 'heartland', seaSides: [], seaDepth: 0, water: 0.035, mouth, name: 'Landlocked heartland: rivers and lakes, no sea' };
+  if (roll < 0.42) return { kind: 'coast', seaSides: [side], seaDepth: rng.range(0.22, 0.34), water: 0.2, mouth, name: `Mainland with a coast to the ${SIDE_NAMES[side]}` };
+  if (roll < 0.56) {
+    const other = (side + (rng.chance(0.5) ? 1 : 3)) % 4;
+    return { kind: 'gulf', seaSides: [side, other], seaDepth: rng.range(0.2, 0.3), water: 0.3, mouth, name: `Coasts to the ${SIDE_NAMES[side]} and ${SIDE_NAMES[other]}` };
+  }
+  if (roll < 0.68) return { kind: 'inlandSea', seaSides: [], seaDepth: 0, water: 0.16, mouth, name: 'Lands around an inland sea' };
+  if (roll < 0.88) {
+    const sea = rng.chance(0.5);
+    return { kind: 'riverlands', seaSides: [], seaDepth: 0, water: sea ? 0.06 : 0.03, mouth, name: 'A great river valley' };
+  }
+  return { kind: 'island', seaSides: [], seaDepth: 0, water: 0.42, mouth, name: 'An island continent' };
+}
+
+/** A binary min-heap of cell indices by priority. */
+class MinHeap {
+  private readonly ids: Int32Array;
+  private readonly pri: Float32Array;
+  size = 0;
+  constructor(cap: number) {
+    this.ids = new Int32Array(cap);
+    this.pri = new Float32Array(cap);
+  }
+  push(id: number, p: number): void {
+    let k = this.size++;
+    while (k > 0) {
+      const up = (k - 1) >> 1;
+      if (this.pri[up] <= p) break;
+      this.ids[k] = this.ids[up];
+      this.pri[k] = this.pri[up];
+      k = up;
+    }
+    this.ids[k] = id;
+    this.pri[k] = p;
+  }
+  pop(): number {
+    const top = this.ids[0];
+    const id = this.ids[--this.size];
+    const p = this.pri[this.size];
+    let k = 0;
+    while (true) {
+      let c = 2 * k + 1;
+      if (c >= this.size) break;
+      if (c + 1 < this.size && this.pri[c + 1] < this.pri[c]) c++;
+      if (this.pri[c] >= p) break;
+      this.ids[k] = this.ids[c];
+      this.pri[k] = this.pri[c];
+      k = c;
+    }
+    this.ids[k] = id;
+    this.pri[k] = p;
+    return top;
+  }
+}
 
 export interface Province {
   id: number;
@@ -46,6 +129,10 @@ export interface Province {
   mountains: number;
   river: boolean;
   coast: boolean;
+  /** Borders a lake. */
+  lake: boolean;
+  /** Biggest river through it: 0 none, 1 stream, 2 river, 3 great river. */
+  riverSize: number;
   /** Id of the town that holds it, or -1 if unclaimed. */
   owner: number;
   neighbors: number[];
@@ -105,6 +192,7 @@ const PROV_KIND: Record<Land, string[]> = {
   [Land.Taiga]: ['Pinewood', 'Firs', 'Taiga'],
   [Land.Tundra]: ['Wastes', 'Tundra', 'Frostlands'],
   [Land.Jungle]: ['Wilds', 'Jungle', 'Thickets'],
+  [Land.Lake]: ['Lakes', 'Waters', 'Meres'],
 };
 
 export class Continent {
@@ -114,7 +202,11 @@ export class Continent {
   readonly temp: Float32Array;
   readonly moist: Float32Array;
   readonly land: Uint8Array;
+  /** River size per cell: 0 none, 1 stream, 2 river, 3 great river. */
   readonly river: Uint8Array;
+  /** Rain gathered upstream of each cell. */
+  readonly flow: Float32Array;
+  readonly shape: WorldShape;
   /** Province id per cell, -1 for sea. */
   readonly province: Int16Array;
   readonly provinces: Province[] = [];
@@ -129,17 +221,28 @@ export class Continent {
     this.height = new Float32Array(N);
     this.temp = new Float32Array(N);
     this.moist = new Float32Array(N);
-    this.land = new Uint8Array(N);
+    this.land = new Uint8Array(N).fill(Land.Plains);
     this.river = new Uint8Array(N);
+    this.flow = new Float32Array(N);
     this.province = new Int16Array(N).fill(-1);
+    this.shape = pickShape(this.rng);
+    // Each world lies at its own latitude: some reach the ice, some barely know snow.
+    const lat = this.rng.range(-0.06, 0.24);
     const hn = new Noise2D(seed ^ 0x11a1);
     const rn = new Noise2D(seed ^ 0x22b2);
     const wn = new Noise2D(seed ^ 0x33c3);
     const mn = new Noise2D(seed ^ 0x44d4);
     const tn = new Noise2D(seed ^ 0x55e5);
+    const sn = new Noise2D(seed ^ 0x66f6);
+    const shape = this.shape;
     // Mountain chains run along a few random lines across the land.
     const chains: Array<[number, number, number, number]> = [];
-    for (let k = 0; k < 3; k++) chains.push([this.rng.range(0.2, 0.8), this.rng.range(0.2, 0.8), this.rng.range(0, Math.PI), this.rng.range(0.25, 0.5)]);
+    const nChains = this.rng.int(2, 5);
+    for (let k = 0; k < nChains; k++) chains.push([this.rng.range(0.15, 0.85), this.rng.range(0.15, 0.85), this.rng.range(0, Math.PI), this.rng.range(0.2, 0.5)]);
+    // The great river's valley, for river lands: a bending line from one edge to the far one.
+    const valley = this.rng.chance(0.5) ? 0 : 1; // 0 runs west-east, 1 north-south
+    const valleyAt = this.rng.range(0.35, 0.65);
+    const inland = { x: this.rng.range(0.38, 0.62), y: this.rng.range(0.4, 0.6), rx: this.rng.range(0.18, 0.3), ry: this.rng.range(0.2, 0.32) };
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) {
         const i = y * W + x;
@@ -148,11 +251,36 @@ export class Continent {
         const wx = u * 3.2 + (wn.fbm(u * 2.5, v * 2.5, 3) - 0.5) * 1.1;
         const wy = v * 2 + (wn.fbm(u * 2.5 + 7, v * 2.5 + 7, 3) - 0.5) * 1.1;
         let h = hn.fbm(wx, wy, 6);
-        // Sea all round the edges, with ragged bays.
-        const ex = Math.min(u, 1 - u) / 0.5;
-        const ey = Math.min(v, 1 - v) / 0.5;
-        const edge = Math.min(ex * 1.15, ey * 1.25);
-        h = h * 0.75 + smoothstep(0.05, 0.55, edge + (hn.fbm(u * 6, v * 6, 3) - 0.5) * 0.35) * 0.45 - 0.2;
+        const rag = (sn.fbm(u * 6, v * 6, 3) - 0.5) * 0.3;
+        if (shape.kind === 'island') {
+          // Sea all round the edges, with ragged bays.
+          const ex = Math.min(u, 1 - u) / 0.5;
+          const ey = Math.min(v, 1 - v) / 0.5;
+          const edge = Math.min(ex * 1.15, ey * 1.25);
+          h = h * 0.75 + smoothstep(0.05, 0.55, edge + rag * 1.15) * 0.45 - 0.2;
+        } else {
+          // The land runs on past the map's edges, except where a sea lies.
+          h = h * 0.8 + 0.1;
+          for (const side of shape.seaSides) {
+            const d = side === 0 ? v : side === 1 ? 1 - u : side === 2 ? 1 - v : u;
+            h -= smoothstep(shape.seaDepth, 0, d + rag) * 0.5;
+            // The land slopes gently down toward the sea, so rivers find it.
+            h -= (1 - d) * 0.06;
+          }
+          if (shape.kind === 'inlandSea') {
+            const dx = (u - inland.x) / inland.rx;
+            const dy = (v - inland.y) / inland.ry;
+            h -= smoothstep(1.15, 0.2, Math.hypot(dx, dy) + rag * 1.6) * 0.42;
+          }
+          if (shape.kind === 'riverlands') {
+            const along = valley === 0 ? u : v;
+            const across = (valley === 0 ? v : u) - valleyAt - (rn.fbm(along * 2.2, 3.3, 3) - 0.5) * 0.45;
+            h -= smoothstep(0.22, 0, Math.abs(across)) * 0.16;
+            // The whole basin slopes down to the valley floor, and the valley falls toward its mouth.
+            h -= (0.5 - Math.min(0.5, Math.abs(across))) * 0.22;
+            h -= (shape.mouth === 1 ? along : 1 - along) * 0.22;
+          }
+        }
         // Ridges along the chains.
         let chain = 0;
         for (const [cx, cy, a, len] of chains) {
@@ -167,13 +295,32 @@ export class Continent {
         this.height[i] = h;
       }
     }
-    // Sea level: about 42% of the map is water.
+    // Sea level: the share of the map under water depends on the shape of the world.
     const sorted = Float32Array.from(this.height).sort();
-    this.seaLevel = sorted[Math.floor(N * 0.42)];
+    this.seaLevel = sorted[Math.floor(N * shape.water)];
     const sea = this.seaLevel;
     const landTop = sorted[N - 1];
-    // Distance to the sea, for coastal rain and the coast class.
-    const seaDist = this.distanceTo((i) => this.height[i] < sea, 24);
+    if (shape.kind === 'riverlands') {
+      // The great river's bed: a channel down the valley floor, falling steadily to its mouth.
+      const len = valley === 0 ? W : H;
+      for (let t = 0; t < len; t++) {
+        const along = t / len;
+        const across = valleyAt + (rn.fbm(along * 2.2, 3.3, 3) - 0.5) * 0.45;
+        const c = Math.round(across * (valley === 0 ? H : W));
+        const toMouth = shape.mouth === 1 ? 1 - along : along;
+        for (let o = -1; o <= 1; o++) {
+          const x = valley === 0 ? t : c + o;
+          const y = valley === 0 ? c + o : t;
+          if (x < 0 || y < 0 || x >= W || y >= H) continue;
+          const i = y * W + x;
+          this.height[i] = Math.min(this.height[i], sea + 0.004 + toMouth * 0.05 + Math.abs(o) * 0.003);
+        }
+      }
+    }
+    this.classifyWater();
+    // Distance to open water, for coastal rain and the coast class.
+    const seaDist = this.distanceTo((i) => this.land[i] === Land.Sea, 24);
+    const lakeDist = this.distanceTo((i) => this.land[i] === Land.Lake, 10);
     const hillAt = sorted[Math.floor(N * 0.9)];
     const mountAt = sorted[Math.floor(N * 0.965)];
     for (let y = 0; y < H; y++) {
@@ -181,14 +328,15 @@ export class Continent {
         const i = y * W + x;
         const h = this.height[i];
         const above = Math.max(0, (h - sea) / Math.max(0.01, landTop - sea));
-        // Cold north, warm south; heights are colder.
-        this.temp[i] = clamp01(0.02 + (y / H) * 0.95 + (tn.fbm(x / 30, y / 30, 3) - 0.5) * 0.22 - above * 0.45);
-        this.moist[i] = clamp01(mn.fbm(x / 34, y / 34, 4) * 0.95 - 0.05 + Math.max(0, 1 - seaDist[i] / 18) * 0.25);
+        // Cold north, warm south; heights are colder; far from the sea, summers and winters bite harder.
+        const inlandness = shape.seaSides.length || shape.kind === 'island' ? 0 : 0.04;
+        this.temp[i] = clamp01(0.02 + lat + (y / H) * 0.9 + (tn.fbm(x / 30, y / 30, 3) - 0.5) * 0.22 - above * 0.45 - inlandness);
+        this.moist[i] = clamp01(mn.fbm(x / 34, y / 34, 4) * 0.95 - 0.05 + Math.max(0, 1 - seaDist[i] / 18) * 0.25 + Math.max(0, 1 - lakeDist[i] / 6) * 0.1);
+        if (this.land[i] === Land.Sea || this.land[i] === Land.Lake) continue;
         const t = this.temp[i];
         const m = this.moist[i];
         let l: Land;
-        if (h < sea) l = Land.Sea;
-        else if (h >= mountAt) l = t < 0.28 ? Land.Snow : Land.Mountains;
+        if (h >= mountAt) l = t < 0.28 ? Land.Snow : Land.Mountains;
         else if (h >= hillAt) l = Land.Hills;
         else if (t < 0.08) l = Land.Snow;
         else if (t < 0.17) l = Land.Tundra;
@@ -201,9 +349,100 @@ export class Continent {
         this.land[i] = l;
       }
     }
-    this.carveRivers();
+    this.drain();
     this.makeProvinces();
     this.placeSeats();
+  }
+
+  /** Open water below sea level: seas where it reaches a sea coast or spreads wide, lakes otherwise. */
+  private classifyWater(): void {
+    const { W, H } = this;
+    const N = W * H;
+    const comp = new Int32Array(N).fill(-1);
+    const seaSides = this.shape.kind === 'island' ? [0, 1, 2, 3] : this.shape.seaSides;
+    for (let s = 0; s < N; s++) {
+      if (comp[s] >= 0 || this.height[s] >= this.seaLevel) continue;
+      const cells: number[] = [s];
+      comp[s] = s;
+      let open = false;
+      for (let k = 0; k < cells.length; k++) {
+        const i = cells[k];
+        const x = i % W;
+        const y = (i / W) | 0;
+        if ((y === 0 && seaSides.includes(0)) || (x === W - 1 && seaSides.includes(1)) || (y === H - 1 && seaSides.includes(2)) || (x === 0 && seaSides.includes(3))) open = true;
+        for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) {
+          if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+          const j = ny * W + nx;
+          if (comp[j] >= 0 || this.height[j] >= this.seaLevel) continue;
+          comp[j] = s;
+          cells.push(j);
+        }
+      }
+      // Small hollows become lakes; a wide one, or one open to the ocean, is a sea.
+      const kind = open || cells.length >= 700 ? Land.Sea : Land.Lake;
+      for (const i of cells) this.land[i] = kind;
+    }
+  }
+
+  /**
+   * Water runs downhill: every patch of land drains, through its neighbours, to a lake, the sea
+   * or off the map's edge. Hollows fill up into lakes. Where enough rain gathers, it runs as a
+   * stream, a river or, where a great basin drains, a great river.
+   */
+  private drain(): void {
+    const { W, H } = this;
+    const N = W * H;
+    const filled = new Float32Array(N);
+    const down = new Int32Array(N).fill(-1);
+    const done = new Uint8Array(N);
+    const order: number[] = [];
+    const heap = new MinHeap(N);
+    const isWater = (i: number): boolean => this.land[i] === Land.Sea || this.land[i] === Land.Lake;
+    for (let i = 0; i < N; i++) {
+      const x = i % W;
+      const y = (i / W) | 0;
+      if (isWater(i) || x === 0 || y === 0 || x === W - 1 || y === H - 1) {
+        filled[i] = this.height[i];
+        done[i] = 1;
+        heap.push(i, filled[i]);
+      }
+    }
+    while (heap.size) {
+      const i = heap.pop();
+      order.push(i);
+      const x = i % W;
+      const y = (i / W) | 0;
+      for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) {
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+        const j = ny * W + nx;
+        if (done[j]) continue;
+        done[j] = 1;
+        // A little jitter makes water wander across flats instead of running in straight lines.
+        filled[j] = Math.max(this.height[j] + hash2(nx, ny, this.seed + 17) * 0.004, filled[i] + 1e-5);
+        down[j] = i;
+        heap.push(j, filled[j]);
+      }
+    }
+    // Hollows deep enough, in country wet enough, hold lakes.
+    for (let i = 0; i < N; i++) {
+      if (isWater(i) || filled[i] - this.height[i] < 0.014 || this.moist[i] < 0.3) continue;
+      const l = this.land[i];
+      if (l === Land.Mountains || l === Land.Snow) continue;
+      this.land[i] = Land.Lake;
+    }
+    // Rain gathers downstream.
+    // Frozen land and dry land give little water.
+    for (let i = 0; i < N; i++) this.flow[i] = isWater(i) ? 0 : (0.25 + this.moist[i] * 1.2) * (this.temp[i] < 0.12 ? 0.25 : this.temp[i] < 0.2 ? 0.6 : 1);
+    for (let k = order.length - 1; k >= 0; k--) {
+      const i = order[k];
+      const d = down[i];
+      if (d >= 0 && !isWater(i)) this.flow[d] += this.flow[i];
+    }
+    for (let i = 0; i < N; i++) {
+      if (isWater(i)) continue;
+      const f = this.flow[i];
+      this.river[i] = f >= GREAT_RIVER ? 3 : f >= RIVER ? 2 : f >= STREAM ? 1 : 0;
+    }
   }
 
   /** Breadth-first distance (in cells) to the nearest cell matching a test, capped. */
@@ -233,50 +472,6 @@ export class Continent {
     return d;
   }
 
-  /** Rivers rise in hills and mountains and run downhill to the sea. */
-  private carveRivers(): void {
-    const { W, H } = this;
-    const starts: number[] = [];
-    for (let i = 0; i < W * H; i++) if ((this.land[i] === Land.Mountains || this.land[i] === Land.Hills) && hash2(i, 3, this.seed) < 0.05) starts.push(i);
-    for (let k = 0; k < 26 && starts.length; k++) {
-      let i = starts.splice(this.rng.int(0, starts.length), 1)[0];
-      if (this.river[i]) continue;
-      const path: number[] = [];
-      let ok = false;
-      for (let step = 0; step < 500; step++) {
-        path.push(i);
-        if (this.land[i] === Land.Sea) {
-          ok = true;
-          break;
-        }
-        if (this.river[i] && path.length > 1) {
-          ok = true; // joins another river
-          break;
-        }
-        const x = i % W;
-        const y = (i / W) | 0;
-        let next = -1;
-        let low = this.height[i] + 0.012;
-        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-          const nx = x + dx;
-          const ny = y + dy;
-          if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
-          const j = ny * W + nx;
-          if (path.includes(j)) continue;
-          const hj = this.height[j] + hash2(nx, ny, this.seed ^ k) * 0.01;
-          if (hj < low) {
-            low = hj;
-            next = j;
-          }
-        }
-        if (next < 0) break;
-        i = next;
-      }
-      // Rivers too short to matter, or stuck in a hollow, are dropped.
-      if (!ok || path.length < 8) continue;
-      for (const j of path) if (this.land[j] !== Land.Sea) this.river[j] = 1;
-    }
-  }
 
   /** Splits the land into provinces around scattered seed points, with ragged borders. */
   private makeProvinces(): void {
@@ -289,7 +484,7 @@ export class Continent {
           const x = Math.floor(gx + this.rng.range(1, step - 1));
           const y = Math.floor(gy + this.rng.range(1, step - 1));
           if (x >= W || y >= H) continue;
-          if (this.land[y * W + x] === Land.Sea) continue;
+          if (isWaterLand(this.land[y * W + x])) continue;
           seeds.push([x, y]);
           break;
         }
@@ -300,7 +495,7 @@ export class Continent {
       for (let y = 0; y < H; y++) {
         for (let x = 0; x < W; x++) {
           const i = y * W + x;
-          if (this.land[i] === Land.Sea) continue;
+          if (isWaterLand(this.land[i])) continue;
           const px = x + (warp.fbm(x / 9, y / 9, 3) - 0.5) * 9;
           const py = y + (warp.fbm(x / 9 + 30, y / 9 + 30, 3) - 0.5) * 9;
           let best = -1;
@@ -336,7 +531,7 @@ export class Continent {
     for (let i = 0; i < W * H; i++) if (this.province[i] >= 0) this.province[i] = remap[this.province[i]];
     // Islands cut off from their seed stay with it; that is fine for a sketch of the world.
     const landCount: number[][] = Array.from({ length: n }, () => new Array(LAND_COUNT).fill(0));
-    const sums = Array.from({ length: n }, () => ({ cells: 0, temp: 0, moist: 0, river: 0, coast: 0 }));
+    const sums = Array.from({ length: n }, () => ({ cells: 0, temp: 0, moist: 0, river: 0, coast: 0, lake: 0, bigRiver: 0 }));
     const nb = Array.from({ length: n }, () => new Set<number>());
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) {
@@ -348,12 +543,15 @@ export class Continent {
         s.temp += this.temp[i];
         s.moist += this.moist[i];
         if (this.river[i]) s.river++;
+        s.bigRiver = Math.max(s.bigRiver, this.river[i]);
         landCount[p][this.land[i]]++;
         for (const [nx, ny] of [[x + 1, y], [x, y + 1], [x - 1, y], [x, y - 1]]) {
           if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
           const q = this.province[ny * W + nx];
-          if (q < 0) s.coast++;
-          else if (q !== p) nb[p].add(q);
+          if (q < 0) {
+            if (this.land[ny * W + nx] === Land.Sea) s.coast++;
+            else s.lake++;
+          } else if (q !== p) nb[p].add(q);
         }
       }
     }
@@ -381,6 +579,8 @@ export class Continent {
         mountains: share(Land.Mountains, Land.Snow),
         river: s.river >= 3,
         coast: s.coast >= 4,
+        lake: s.lake >= 4,
+        riverSize: s.river >= 3 ? s.bigRiver : 0,
         owner: -1,
         neighbors: [...nb[p]],
       };
@@ -429,7 +629,7 @@ export class Continent {
           const y = this.rng.int(3, H - 3);
           const i = y * W + x;
           const l = this.land[i] as Land;
-          if (l === Land.Sea || l === Land.Snow) continue;
+          if (isWaterLand(l) || l === Land.Snow) continue;
           const p = this.province[i];
           if (p < 0 || this.provinces[p].owner >= 0) continue;
           if (this.seats.some((o) => Math.hypot(o.x - x, o.y - y) < 15)) continue;
@@ -478,7 +678,7 @@ export class Continent {
       if (p.owner >= 0) continue;
       const i = p.cy * W + p.cx;
       const l = this.land[i] as Land;
-      if (l === Land.Mountains || l === Land.Snow || l === Land.Sea) continue;
+      if (l === Land.Mountains || l === Land.Snow || isWaterLand(l)) continue;
       const mild = 1 - Math.abs(p.temp - 0.55) * 2.2;
       const kin = Math.min(...this.seats.filter((s) => s.race === founder).map((s) => Math.hypot(s.x - p.cx, s.y - p.cy)));
       const score = mild * 3 + (p.river ? 1 : 0) + p.forest - Math.abs(kin - 22) / 15 + (BIOMES[p.biome].difficulty === 'Easy' ? 1 : 0);
@@ -508,6 +708,9 @@ export class Continent {
     let mX = 0;
     let mY = 0;
     let mN = 0;
+    let lakeX = 0;
+    let lakeY = 0;
+    let lakeN = 0;
     const R = 4;
     for (let dy = -R; dy <= R; dy++) {
       for (let dx = -R; dx <= R; dx++) {
@@ -524,6 +727,14 @@ export class Continent {
           }
           continue;
         }
+        if (l === Land.Lake) {
+          if (Math.abs(dx) <= 2 && Math.abs(dy) <= 2) {
+            lakeX += dx;
+            lakeY += dy;
+            lakeN++;
+          }
+          continue;
+        }
         n++;
         temp += this.temp[i];
         moist += this.moist[i];
@@ -535,7 +746,54 @@ export class Continent {
           mY += dy;
           mN++;
         }
-        if (this.river[i] && Math.abs(dx) <= 1 && Math.abs(dy) <= 1) rivers = 1;
+      }
+    }
+    // The river past this spot: how big, which way it runs, and how far off the middle.
+    let riverSize = 0;
+    let riverAngle = 0;
+    let riverOffset = 0;
+    let lo = -1;
+    let hi = -1;
+    for (let dy = -1; dy <= 1; dy++)
+      for (let dx = -1; dx <= 1; dx++) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+        const i = ny * W + nx;
+        if (!this.river[i]) continue;
+        if (this.river[i] > riverSize) riverSize = this.river[i];
+        if (lo < 0 || this.flow[i] < this.flow[lo]) lo = i;
+        if (hi < 0 || this.flow[i] > this.flow[hi]) hi = i;
+      }
+    if (riverSize) {
+      rivers = 1;
+      // Follow it a few cells each way to get its heading.
+      const walk = (from: number, up: boolean): number => {
+        let i = from;
+        for (let k = 0; k < 3; k++) {
+          const cx = i % W;
+          const cy = (i / W) | 0;
+          let best = -1;
+          for (const [nx, ny] of [[cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]]) {
+            if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+            const j = ny * W + nx;
+            if (!this.river[j] && !isWaterLand(this.land[j])) continue;
+            const better = up ? this.flow[j] < this.flow[i] && this.river[j] && (best < 0 || this.flow[j] > this.flow[best]) : this.flow[j] > this.flow[i] || isWaterLand(this.land[j]);
+            if (better && (up || best < 0)) best = j;
+          }
+          if (best < 0) break;
+          i = best;
+        }
+        return i;
+      };
+      const a = walk(lo, true);
+      const b2 = walk(hi, false);
+      riverAngle = a === b2 ? hash2(x, y, this.seed + 3) * Math.PI * 2 : Math.atan2(((b2 / W) | 0) - ((a / W) | 0), (b2 % W) - (a % W));
+      // A river on a neighbouring cell runs along that side of the map, not through the middle.
+      if (!this.river[y * W + x]) {
+        const cx = (hi % W) - x;
+        const cy = ((hi / W) | 0) - y;
+        riverOffset = Math.sign(-cx * Math.sin(riverAngle) + cy * Math.cos(riverAngle)) * 0.3 || 0.3;
       }
     }
     n = Math.max(1, n);
@@ -550,17 +808,49 @@ export class Continent {
       winter: base.id === 'subtropical' ? 0 : Math.max(0, Math.min(1, winter)),
       rivers: Math.max(rivers, base.id === 'marsh' || base.id === 'subtropical' ? 2 : 0),
       seaCoast: seaN > 0,
+      riverSize,
+      riverAngle,
+      riverOffset,
+      lakeSide: lakeN > 0 && seaN === 0,
     };
     if (seaN) b.seaAngle = Math.atan2(seaY, seaX);
+    if (lakeN) b.lakeAngle = Math.atan2(lakeY, lakeX);
+    // Lake country is dotted with ponds and meres.
+    if (p?.lake || this.shape.kind === 'heartland') b.lakes = Math.max(b.lakes, 0.06);
+    if (riverSize >= 2) b.moisture = clamp01(b.moisture + 0.05);
     if (mN) b.mountainAngle = Math.atan2(mY, mX);
     // A lowland site with no river nearby still gets a stream now and then.
     if (!b.rivers && hash2(x, y, this.seed) < 0.3 && b.moisture > 0.35 && b.winter < 0.85) b.rivers = 1;
+    b.layout = layoutOf(b);
     b.difficulty = b.winter > 0.85 ? 'Very hard' : b.winter > 0.6 || b.moisture < 0.25 ? 'Hard' : b.ruggedness > 0.55 || b.moisture > 0.85 ? 'Normal' : 'Easy';
     return b;
+  }
+
+  /** Why the land lies as it does, for the site picker. */
+  get shapeName(): string {
+    return this.shape.name;
   }
 
   /** A seed for the local map, from the world seed and the spot. */
   siteSeed(x: number, y: number): number {
     return (Math.floor(hash2(x, y, this.seed) * 2 ** 31) ^ this.seed) >>> 0;
   }
+}
+
+const COMPASS = ['east', 'south-east', 'south', 'south-west', 'west', 'north-west', 'north', 'north-east'];
+/** The compass side an angle (screen axes) points to. */
+export function compass(a: number): string {
+  return COMPASS[((Math.round(a / (Math.PI / 4)) % 8) + 8) % 8];
+}
+
+/** A few words on the lie of a site's land: its sea, river or lake, or none. */
+export function layoutOf(b: Biome): string {
+  const parts: string[] = [];
+  if (b.seaCoast && b.seaAngle !== undefined) parts.push(`Sea coast to the ${compass(b.seaAngle)}`);
+  if (b.riverSize === 3) parts.push(b.riverOffset ? 'A great river along one side' : 'A great river through the middle');
+  else if (b.riverSize === 2) parts.push(b.riverOffset ? 'A river along one side' : 'A river through the middle');
+  else if (b.riverSize === 1) parts.push('A stream');
+  if (b.lakeSide && b.lakeAngle !== undefined) parts.push(`A lake to the ${compass(b.lakeAngle)}`);
+  if (!b.seaCoast) parts.unshift('Landlocked');
+  return parts.join(' · ');
 }

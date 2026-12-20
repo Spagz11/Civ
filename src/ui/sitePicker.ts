@@ -1,5 +1,5 @@
 import { BIOMES } from '../world/biomes';
-import { type Continent, Land, landName } from '../world/continent';
+import { type Continent, Land, RIVER_NAMES, landName } from '../world/continent';
 import { RACES, type RaceId } from '../world/races';
 import { h } from './dom';
 import { HOME_GLYPH, ROOF, TOWN_GLYPHS, glyph, outlineProvince, paintBorders, paintLand } from './landArt';
@@ -44,7 +44,7 @@ export class SitePicker {
         { class: 'pick-head' },
         h('button', { class: 'btn small', onclick: onBack }, '‹ Back'),
         h('span', { class: 'pick-title' }, 'Choose where to settle'),
-        h('span', { class: 'note' }, `World ${seedText}`),
+        h('span', { class: 'note' }, `World ${seedText} · ${continent.shapeName}`),
         h('button', { class: 'btn small', onclick: onNewWorld }, 'New world'),
       ),
       h('div', { class: 'pick-body' }, h('div', { class: 'pick-wrap' }, this.canvas), this.side),
@@ -133,13 +133,12 @@ export class SitePicker {
     const here = c.land[y * c.W + x] as Land;
     const winter = b.winter <= 0.05 ? 'None: a wet season instead' : b.winter < 0.35 ? 'Mild' : b.winter < 0.6 ? 'Cold' : b.winter < 0.85 ? 'Long and harsh' : 'Deadly';
     const grade = (v: number): string => (v < 0.15 ? 'Scarce' : v < 0.35 ? 'Some' : v < 0.6 ? 'Plenty' : 'Abundant');
-    let bigRiver = false;
-    for (let dy = -1; dy <= 1; dy++)
-      for (let dx = -1; dx <= 1; dx++) {
-        const xx = x + dx, yy = y + dy;
-        if (xx >= 0 && yy >= 0 && xx < c.W && yy < c.H && c.river[yy * c.W + xx]) bigRiver = true;
-      }
-    const water = [b.rivers ? (b.rivers > 1 ? 'Rivers' : bigRiver ? 'A river' : 'A stream') : '', b.seaCoast ? 'Sea coast' : '', !b.rivers && !b.seaCoast ? 'Lakes and ponds only' : ''].filter(Boolean).join(', ');
+    const water = [
+      b.riverSize ? RIVER_NAMES[b.riverSize] : b.rivers ? (b.rivers > 1 ? 'Streams' : 'A stream') : '',
+      b.seaCoast ? 'Sea coast' : '',
+      b.lakeSide ? 'A lake' : '',
+      !b.rivers && !b.seaCoast && !b.lakeSide ? 'Ponds only: dig wells' : '',
+    ].filter(Boolean).join(', ');
     const near = [...c.seats]
       .map((s) => ({ s, d: Math.hypot(s.x - x, s.y - y) }))
       .sort((a, b2) => a.d - b2.d)
@@ -149,6 +148,7 @@ export class SitePicker {
       h('h5', {}, p.name),
       h('div', { class: 'ptype' }, `${base.name} · ${landName(here)}`),
       h('div', { class: 'note' }, base.blurb),
+      row('Lie of land', b.layout ?? ''),
       row('Winters', winter),
       row('Water', water),
       row('Wood', grade(b.forest)),

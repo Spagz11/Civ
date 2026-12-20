@@ -51,6 +51,8 @@ export function generateMap(seed: number, biome: Biome, size = MAP_SIZE): TileMa
   const seaAngle = biome.seaAngle ?? randomSea;
   const sdx = Math.cos(seaAngle);
   const sdy = Math.sin(seaAngle);
+  const ldx = Math.cos(biome.lakeAngle ?? 0);
+  const ldy = Math.sin(biome.lakeAngle ?? 0);
 
   const r = biome.ruggedness;
   for (let y = 0; y < H; y++) {
@@ -73,6 +75,10 @@ export function generateMap(seed: number, biome: Biome, size = MAP_SIZE): TileMa
       if (biome.seaCoast) {
         const seaSide = (u - 0.5) * sdx + (v - 0.5) * sdy;
         e -= smoothstep(0.05, 0.5, seaSide) * 0.55;
+      } else if (biome.lakeSide) {
+        // A lake on one side: a wide, ragged bowl reaching in from that edge.
+        const lakeSide = (u - 0.5) * ldx + (v - 0.5) * ldy + (warpNoise.fbm(u * 5 + 3, v * 5, 3) - 0.5) * 0.25;
+        e -= smoothstep(0.18, 0.55, lakeSide) * 0.45;
       }
       elev[i] = e;
       moist[i] = clamp01(moistNoise.fbm(u * 5, v * 5, 4) * 0.8 + biome.moisture * 0.6 - 0.2);
@@ -83,7 +89,7 @@ export function generateMap(seed: number, biome: Biome, size = MAP_SIZE): TileMa
   // amounts are set by the biome rather than by noise luck.
   const sorted = Float32Array.from(elev).sort();
   const pct = (p: number): number => sorted[Math.min(N - 1, Math.max(0, Math.floor(p * N)))];
-  const seaFrac = biome.seaCoast ? 0.2 : biome.lakes;
+  const seaFrac = biome.seaCoast ? 0.2 : biome.lakeSide ? Math.max(biome.lakes, 0.13) : biome.lakes;
   const waterLevel = pct(seaFrac);
   const deepLevel = pct(seaFrac * 0.55);
   const mountainFrac = 0.015 + biome.ruggedness * 0.16;
@@ -323,7 +329,13 @@ function waterDistance(ground: Uint8Array, W: number, H: number, x: number, y: n
 /** Rivers enter from one map edge and leave by another, meandering around mountains. */
 function carveRivers(ground: Uint8Array, elev: Float32Array, moist: Float32Array, W: number, H: number, biome: Biome, rng: Rng): void {
   const meander = new Noise2D(rng.int(1, 1e9));
-  for (let r = 0; r < biome.rivers; r++) {
+  let extra = biome.rivers;
+  if (biome.riverSize) {
+    // The continent's own river crosses the map the way it really runs, as wide as it really is.
+    carveMain(ground, elev, moist, W, H, biome, rng, meander);
+    extra = Math.max(0, biome.rivers - 1);
+  }
+  for (let r = 0; r < extra; r++) {
     // Pick entry and exit points on opposite edges, preferring low ground.
     const vertical = rng.chance(0.5);
     const lowestOn = (fixed: number, isRow: boolean): number => {
@@ -392,6 +404,95 @@ function carveRivers(ground: Uint8Array, elev: Float32Array, moist: Float32Array
       fy = nfy;
     }
   }
+}
+
+/** Widths (radius in tiles) of a stream, a river and a great river, and of the deep channel in each. */
+const MAIN_WIDTH = [0, 1.2, 2.6, 6];
+const MAIN_DEEP = [0, 0, 0.9, 3.6];
+
+function carveMain(ground: Uint8Array, elev: Float32Array, moist: Float32Array, W: number, H: number, biome: Biome, rng: Rng, meander: Noise2D): void {
+  const size = biome.riverSize ?? 1;
+  const a = biome.riverAngle ?? 0;
+  const dx = Math.cos(a);
+  const dy = Math.sin(a);
+  // Through the middle, or off to one side.
+  const off = (biome.riverOffset ?? 0) * W;
+  const cx = W / 2 - dy * off;
+  const cy = H / 2 + dx * off;
+  // From where the line enters the map to where it leaves.
+  const reach = (sign: number): [number, number] => {
+    let t = 0;
+    while (true) {
+      const x = cx + dx * t * sign;
+      const y = cy + dy * t * sign;
+      if (x < 0 || y < 0 || x > W - 1 || y > H - 1) return [Math.max(0, Math.min(W - 1, Math.round(x))), Math.max(0, Math.min(H - 1, Math.round(y)))];
+      t += 1;
+    }
+  };
+  const [sx, sy] = reach(-1);
+  const [ex, ey] = reach(1);
+  const radius = MAIN_WIDTH[size];
+  const deep = MAIN_DEEP[size];
+  const seedOff = rng.range(0, 100);
+  const path: Array<[number, number]> = [];
+  let fx = sx;
+  let fy = sy;
+  for (let steps = 0; steps < W * 4; steps++) {
+    const remaining = Math.hypot(ex - fx, ey - fy);
+    path.push([fx, fy]);
+    if (remaining < 1.5) break;
+    const toTarget = Math.atan2(ey - fy, ex - fx);
+    // Big rivers swing in wide, lazy bends; streams wriggle.
+    const scale = size === 3 ? 90 : size === 2 ? 60 : 40;
+    const bend = ((meander.fbm(steps / scale + seedOff, seedOff, 2) - 0.5) * (size === 3 ? 2.4 : 3)) * Math.min(1, remaining / 50) * Math.min(1, steps / 20);
+    const ang = toTarget + bend;
+    fx = Math.max(0, Math.min(W - 1, fx + Math.cos(ang)));
+    fy = Math.max(0, Math.min(H - 1, fy + Math.sin(ang)));
+  }
+  // The width swells and narrows a little along the way.
+  const swell = new Noise2D(Math.floor(seedOff * 1000));
+  let k = 0;
+  for (const [px, py] of path) {
+    const r = radius * (0.85 + swell.value(k / 30, 1) * 0.3);
+    paintDisc(ground, moist, W, H, Math.round(px), Math.round(py), r);
+    if (deep > 0) paintDeep(ground, W, H, Math.round(px), Math.round(py), deep * (0.85 + swell.value(k / 30, 1) * 0.3));
+    k++;
+  }
+  // Fords: shallows where people can wade across a deep river.
+  if (deep > 0 && path.length > 20) {
+    const fords = size === 3 ? 3 : 2;
+    for (let f = 0; f < fords; f++) {
+      const at = Math.floor(path.length * ((f + 1) / (fords + 1) + rng.range(-0.08, 0.08)));
+      for (let j = Math.max(0, at - 2); j <= Math.min(path.length - 1, at + 2); j++) {
+        const [px, py] = path[j];
+        const R = Math.ceil(radius + 1);
+        for (let oy = -R; oy <= R; oy++)
+          for (let ox = -R; ox <= R; ox++) {
+            const x = Math.round(px) + ox;
+            const y = Math.round(py) + oy;
+            if (x < 0 || y < 0 || x >= W || y >= H) continue;
+            if (ground[y * W + x] === Ground.DeepWater && ox * ox + oy * oy <= R * R) ground[y * W + x] = Ground.ShallowWater;
+          }
+      }
+    }
+  }
+  // The land along a big river lies low and flat.
+  if (size >= 2) {
+    for (let i = 0; i < W * H; i++) if (ground[i] === Ground.Rock && moist[i] > 0.85) ground[i] = Ground.Grass;
+  }
+  void elev;
+}
+
+function paintDeep(ground: Uint8Array, W: number, H: number, cx: number, cy: number, radius: number): void {
+  const r = Math.ceil(radius);
+  for (let dy = -r; dy <= r; dy++)
+    for (let dx = -r; dx <= r; dx++) {
+      if (dx * dx + dy * dy > radius * radius) continue;
+      const x = cx + dx;
+      const y = cy + dy;
+      if (x < 0 || y < 0 || x >= W || y >= H) continue;
+      ground[y * W + x] = Ground.DeepWater;
+    }
 }
 
 function paintDisc(ground: Uint8Array, moist: Float32Array, W: number, H: number, cx: number, cy: number, radius: number): void {

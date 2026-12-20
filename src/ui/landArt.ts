@@ -16,6 +16,7 @@ const LAND_COLORS: Record<Land, number> = {
   [Land.Taiga]: 0x3e5a3a,
   [Land.Tundra]: 0x9a9c88,
   [Land.Jungle]: 0x3e6a2a,
+  [Land.Lake]: 0x3e6a78,
 };
 
 /**
@@ -38,7 +39,9 @@ export function paintLand(c: Continent): HTMLCanvasElement {
       let col = LAND_COLORS[l];
       const hh = c.height[i];
       let k = 1;
-      if (l === Land.Sea) {
+      if (l === Land.Lake) {
+        k = 1;
+      } else if (l === Land.Sea) {
         // Shallows near the shore are lighter.
         k = Math.max(0.62, Math.min(1.08, 1.08 - (sea - hh) * 2.4));
       } else {
@@ -53,7 +56,11 @@ export function paintLand(c: Continent): HTMLCanvasElement {
         if (l === Land.Steppe && n < 0.08) col = 0x8a7c50;
         if (l === Land.Mountains && hh > c.seaLevel + 0.45) col = 0xa8a294;
       }
-      if (c.river[i] && l !== Land.Sea) col = 0x46788a;
+      if (c.river[i] && l !== Land.Sea && l !== Land.Lake) {
+        // Streams are faint; rivers and great rivers are drawn bolder.
+        const r = c.river[i];
+        if (r >= 2 || hash2(x, y, c.seed + 9) < 0.75) col = r >= 3 ? 0x3a6a80 : r === 2 ? 0x46788a : 0x5a8890;
+      }
       const g = gradeRGB(Math.min(255, ((col >> 16) & 255) * k), Math.min(255, ((col >> 8) & 255) * k), Math.min(255, (col & 255) * k));
       d[i * 4] = (g >> 16) & 255;
       d[i * 4 + 1] = (g >> 8) & 255;
