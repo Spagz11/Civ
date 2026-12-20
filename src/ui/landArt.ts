@@ -1,7 +1,6 @@
 import { gradeRGB } from '../core/palette';
 import { hash2 } from '../core/rng';
 import { type Continent, Land } from '../world/continent';
-import { RACES } from '../world/races';
 
 const LAND_COLORS: Record<Land, number> = {
   [Land.Sea]: 0x2e4c5c,
@@ -73,8 +72,8 @@ export function paintLand(c: Continent): HTMLCanvasElement {
 }
 
 /**
- * Province borders at a scale, drawn once into their own canvas: dotted lines between
- * provinces, and land held by a people washed in that people's color.
+ * Borders, realms and roads at a scale, drawn once into their own canvas: dotted lines between
+ * provinces, each kingdom's land washed in its banner color with a solid edge, and the roads.
  */
 export function paintBorders(c: Continent, S: number): HTMLCanvasElement {
   const { W, H } = c;
@@ -82,23 +81,59 @@ export function paintBorders(c: Continent, S: number): HTMLCanvasElement {
   cv.width = Math.round(W * S);
   cv.height = Math.round(H * S);
   const ctx = cv.getContext('2d')!;
+  const realmAt = (x: number, y: number): number => {
+    if (x < 0 || y < 0 || x >= W || y >= H) return -2;
+    const p = c.province[y * W + x];
+    return p < 0 ? -2 : c.provinces[p].realm;
+  };
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       const p = c.province[y * W + x];
       if (p < 0) continue;
-      const prov = c.provinces[p];
-      if (prov.owner >= 0) {
-        ctx.fillStyle = RACES[c.seats[prov.owner].race].color + '30';
+      const realm = c.provinces[p].realm;
+      if (realm >= 0) {
+        ctx.fillStyle = c.kingdoms[realm].color + '3a';
         ctx.fillRect(x * S, y * S, S, S);
       }
-      // A border where the neighbour to the right or below is another province.
+      // A dotted border where the neighbour to the right or below is another province...
       const r = x + 1 < W ? c.province[y * W + x + 1] : -1;
       const b = y + 1 < H ? c.province[(y + 1) * W + x] : -1;
-      ctx.fillStyle = 'rgba(30, 22, 14, 0.5)';
+      ctx.fillStyle = 'rgba(30, 22, 14, 0.45)';
       if (r >= 0 && r !== p && (x + y) % 2 === 0) ctx.fillRect((x + 1) * S - 0.5, y * S, 1, S);
       if (b >= 0 && b !== p && (x + y) % 2 === 0) ctx.fillRect(x * S, (y + 1) * S - 0.5, S, 1);
+      // ...and a solid one in the realm's color along its frontier.
+      if (realm >= 0) {
+        const t = Math.max(1, S * 0.28);
+        ctx.fillStyle = c.kingdoms[realm].color + 'd0';
+        if (realmAt(x - 1, y) !== realm) ctx.fillRect(x * S, y * S, t, S);
+        if (realmAt(x + 1, y) !== realm) ctx.fillRect((x + 1) * S - t, y * S, t, S);
+        if (realmAt(x, y - 1) !== realm) ctx.fillRect(x * S, y * S, S, t);
+        if (realmAt(x, y + 1) !== realm) ctx.fillRect(x * S, (y + 1) * S - t, S, t);
+      }
     }
   }
+  // Roads: a dark line joining neighbouring road cells.
+  ctx.strokeStyle = 'rgba(70, 46, 22, 0.9)';
+  ctx.lineWidth = Math.max(1, S * 0.32);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      if (!c.road[y * W + x]) continue;
+      const cx = (x + 0.5) * S;
+      const cy = (y + 0.5) * S;
+      for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H || !c.road[ny * W + nx]) continue;
+        // Skip a diagonal when a straight pair already joins the two.
+        if (dx && dy && (c.road[y * W + nx] || c.road[ny * W + x])) continue;
+        ctx.moveTo(cx, cy);
+        ctx.lineTo((nx + 0.5) * S, (ny + 0.5) * S);
+      }
+    }
+  }
+  ctx.stroke();
   return cv;
 }
 

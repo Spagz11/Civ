@@ -750,7 +750,7 @@ export class Hud {
       );
     this.picker = h(
       'div',
-      { class: 'picker panel' },
+      { class: 'goods-picker panel' },
       h('h4', {}, h('span', {}, title), h('button', { class: 'x', onclick: () => this.showPicker(null), 'aria-label': 'Close' }, '×')),
       extra.length ? h('div', { class: 'pick-modes' }, ...extra.map(btn)) : null,
       h('div', { class: 'pick-grid' }, ...options.map(btn)),

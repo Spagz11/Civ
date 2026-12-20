@@ -92,7 +92,7 @@ export class Region {
     home: { x: number; y: number },
     readonly founder: RaceId,
     /** How many of the nearest towns trade with the settlement. */
-    partners = 9,
+    partners = 12,
   ) {
     this.W = continent.W;
     this.H = continent.H;
@@ -115,7 +115,7 @@ export class Region {
       for (const it of MAKES[race]) base[it] *= 0.62;
       for (const it of WANTS[race]) base[it] *= 1.55;
       // Distant towns pay more for what they lack: the road is long.
-      for (const it of TRADE_GOODS) base[it] *= 1 + dist / 220;
+      for (const it of TRADE_GOODS) base[it] *= 1 + dist / 330;
       const town: Town = {
         id: this.towns.length,
         name: seat.name,
@@ -123,7 +123,7 @@ export class Region {
         size: seat.size,
         x: seat.x,
         y: seat.y,
-        days: Math.max(1, Math.round(dist / 8)),
+        days: Math.max(1, Math.round(dist / 12)),
         relation: firstRelation(race, founder) - Math.max(0, dist - 40) / 4,
         base,
         mult: base.slice(),

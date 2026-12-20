@@ -211,7 +211,7 @@ export interface SaveFile {
   state: unknown;
 }
 
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 2;
 
 let askedPersist = false;
 

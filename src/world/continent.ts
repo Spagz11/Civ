@@ -30,9 +30,13 @@ export const landName = (l: Land): string => ['Sea', 'Coast', 'Plains', 'Forest'
 export const isWaterLand = (l: number): boolean => l === Land.Sea || l === Land.Lake;
 
 /** How much rain must gather before it runs as a stream, a river, a great river. */
-const STREAM = 75;
-const RIVER = 230;
-const GREAT_RIVER = 760;
+/** The continent's size in cells, and how much bigger it is than the old 200 x 124 one. */
+const CW = 300;
+const CH = 186;
+const AREA = (CW * CH) / (200 * 124);
+const STREAM = 75 * AREA;
+const RIVER = 230 * AREA;
+const GREAT_RIVER = 760 * AREA;
 export const RIVER_NAMES = ['', 'A stream', 'A river', 'A great river'];
 
 export type ShapeKind = 'heartland' | 'coast' | 'gulf' | 'inlandSea' | 'riverlands' | 'island';
@@ -133,8 +137,10 @@ export interface Province {
   lake: boolean;
   /** Biggest river through it: 0 none, 1 stream, 2 river, 3 great river. */
   riverSize: number;
-  /** Id of the town that holds it, or -1 if unclaimed. */
+  /** Id of the town that stands in it, or -1. */
   owner: number;
+  /** Id of the kingdom whose land it is, or -1 for wild land anyone may settle. */
+  realm: number;
   neighbors: number[];
 }
 
@@ -148,7 +154,37 @@ export interface Seat {
   x: number;
   y: number;
   province: number;
+  kingdom: number;
 }
+
+/** One of the realms of the continent: a people's capital, its towns and its land. */
+export interface Kingdom {
+  id: number;
+  name: string;
+  race: RaceId;
+  color: string;
+  capital: number;
+  seats: number[];
+  provinces: number[];
+}
+
+/** What each people calls its realm. */
+const REALM_TITLES: Record<RaceId, string[]> = {
+  human: ['Kingdom', 'Duchy', 'March', 'Free Cities'],
+  elf: ['Elvenrealm', 'Court', 'Greenwood'],
+  dwarf: ['Hold', 'Underkingdom', 'Deephold'],
+  orc: ['Horde', 'Warclan', 'Khanate'],
+  goblin: ['Gobbery', 'Warren League', 'Scrapclans'],
+  ratkin: ['Swarm', 'Nest League', 'Undercity'],
+  felari: ['Pride', 'Sultanate', 'Sun Court'],
+};
+
+/** Banner colors for the kingdoms, muted to sit on the map. */
+const REALM_COLORS = [
+  '#c8553d', '#d8a04a', '#7aa04a', '#4a8aa8', '#8a5aa8', '#c87a9a', '#5aa890', '#b0b05a', '#a8683a', '#6a7ac8',
+  '#d07050', '#90c060', '#c0a8e0', '#e0c060', '#60b0c0', '#b05a5a', '#a0a0a0', '#d890b0', '#70d0a0', '#c09060',
+  '#8090e0', '#e08860', '#90a040', '#b070c0',
+];
 
 /** Where each people likes to live. */
 export const HOME_LAND: Record<RaceId, Land[]> = {
@@ -196,8 +232,8 @@ const PROV_KIND: Record<Land, string[]> = {
 };
 
 export class Continent {
-  readonly W = 200;
-  readonly H = 124;
+  readonly W = CW;
+  readonly H = CH;
   readonly height: Float32Array;
   readonly temp: Float32Array;
   readonly moist: Float32Array;
@@ -379,7 +415,7 @@ export class Continent {
         }
       }
       // Small hollows become lakes; a wide one, or one open to the ocean, is a sea.
-      const kind = open || cells.length >= 700 ? Land.Sea : Land.Lake;
+      const kind = open || cells.length >= 700 * AREA ? Land.Sea : Land.Lake;
       for (const i of cells) this.land[i] = kind;
     }
   }
@@ -477,7 +513,7 @@ export class Continent {
   private makeProvinces(): void {
     const { W, H } = this;
     const seeds: Array<[number, number]> = [];
-    const step = 13;
+    const step = 17;
     for (let gy = 0; gy < H; gy += step) {
       for (let gx = 0; gx < W; gx += step) {
         for (let t = 0; t < 8; t++) {
@@ -519,7 +555,7 @@ export class Continent {
     for (let i = 0; i < W * H; i++) if (this.province[i] >= 0) count[this.province[i]]++;
     let changed = false;
     for (let k = 0; k < seeds.length; k++)
-      if (count[k] < 40) {
+      if (count[k] < 40 * AREA) {
         alive[k] = false;
         changed = true;
       }
@@ -582,6 +618,7 @@ export class Continent {
         lake: s.lake >= 4,
         riverSize: s.river >= 3 ? s.bigRiver : 0,
         owner: -1,
+        realm: -1,
         neighbors: [...nb[p]],
       };
       prov.biome = this.biomeOf(prov, lc);
@@ -616,39 +653,194 @@ export class Continent {
     return 'grassland';
   }
 
-  /** Each people's capital, then lesser towns, in the lands they like. */
+  readonly kingdoms: Kingdom[] = [];
+  /** Roads between the towns: 1 on a road cell. */
+  readonly road: Uint8Array = new Uint8Array(CW * CH);
+
+  /**
+   * The kingdoms: about twenty capitals, each in lands its people like, spread apart. Each grows
+   * a territory of neighbouring provinces, raises a few more towns in it, and roads join each
+   * town to its capital and each capital to its nearest neighbours. Wild land is left between.
+   */
   private placeSeats(): void {
     const { W, H } = this;
     const races = RACE_LIST.map((r) => r.id);
-    for (const size of [3, 2, 1]) {
-      for (const race of races) {
-        let best: { x: number; y: number; score: number } | null = null;
-        const kin = this.seats.filter((s) => s.race === race);
-        for (let t = 0; t < 400; t++) {
+    const nK = this.rng.int(18, 23);
+    // Every people has at least two realms; the rest go by chance.
+    const kRaces: RaceId[] = [...races, ...races];
+    while (kRaces.length < nK) kRaces.push(races[this.rng.int(0, races.length)]);
+    for (let k = kRaces.length - 1; k > 0; k--) {
+      const j = this.rng.int(0, k + 1);
+      [kRaces[k], kRaces[j]] = [kRaces[j], kRaces[k]];
+    }
+    const siteScore = (race: RaceId, x: number, y: number): number => {
+      const i = y * W + x;
+      const l = this.land[i] as Land;
+      let score = HOME_LAND[race].includes(l) ? 4 : 0;
+      if (this.river[i]) score += 1;
+      const p = this.province[i];
+      if (race === 'dwarf' && p >= 0 && this.provinces[p].mountains > 0.1) score += 2;
+      if (race !== 'dwarf' && (l === Land.Mountains || l === Land.Tundra)) score -= 3;
+      return score + this.rng.next() * 1.5;
+    };
+    const openCell = (x: number, y: number): boolean => {
+      const l = this.land[y * W + x] as Land;
+      return !isWaterLand(l) && l !== Land.Snow && this.province[y * W + x] >= 0;
+    };
+    // Capitals, well apart; the spacing relaxes if the land is crowded.
+    let spacing = 30;
+    for (const race of kRaces) {
+      let best: { x: number; y: number; score: number } | null = null;
+      for (let tries = 0; tries < 3 && !best; tries++, spacing *= 0.8) {
+        for (let t = 0; t < 700; t++) {
           const x = this.rng.int(3, W - 3);
           const y = this.rng.int(3, H - 3);
-          const i = y * W + x;
-          const l = this.land[i] as Land;
-          if (isWaterLand(l) || l === Land.Snow) continue;
-          const p = this.province[i];
-          if (p < 0 || this.provinces[p].owner >= 0) continue;
-          if (this.seats.some((o) => Math.hypot(o.x - x, o.y - y) < 15)) continue;
-          let score = HOME_LAND[race].includes(l) ? 4 : 0;
-          if (this.river[i]) score += 1;
-          if (race === 'dwarf' && this.provinces[p].mountains > 0.1) score += 2;
-          if (race !== 'dwarf' && (l === Land.Mountains || l === Land.Tundra)) score -= 3;
-          // Kin live in a loose cluster: lesser towns not too far from the capital.
-          for (const k of kin) score -= Math.max(0, Math.hypot(k.x - x, k.y - y) - 30) / 10;
-          score += this.rng.next() * 1.5;
+          if (!openCell(x, y)) continue;
+          const p = this.province[y * W + x];
+          if (this.provinces[p].realm >= 0) continue;
+          if (this.seats.some((o) => Math.hypot(o.x - x, o.y - y) < spacing)) continue;
+          const score = siteScore(race, x, y);
+          if (!best || score > best.score) best = { x, y, score };
+        }
+      }
+      if (!best) continue;
+      const id = this.kingdoms.length;
+      const seatId = this.seats.length;
+      const p = this.province[best.y * W + best.x];
+      const cap = townName(race, this.seed + seatId * 131);
+      const titles = REALM_TITLES[race];
+      this.seats.push({ id: seatId, name: cap, race, size: 3, x: best.x, y: best.y, province: p, kingdom: id });
+      this.kingdoms.push({ id, name: `${titles[Math.floor(hash2(id, 7, this.seed) * titles.length)]} of ${cap}`, race, color: REALM_COLORS[id % REALM_COLORS.length], capital: seatId, seats: [seatId], provinces: [p] });
+      this.provinces[p].owner = seatId;
+      this.provinces[p].realm = id;
+    }
+    // Territories grow a province at a time, in turns, until each reaches its size; a good share
+    // of the land stays wild for settlers.
+    const landProvs = this.provinces.length;
+    const maxHeld = Math.floor(landProvs * 0.6);
+    const target = this.kingdoms.map(() => this.rng.int(3, 9));
+    let held = this.kingdoms.length;
+    for (let grew = true; grew && held < maxHeld; ) {
+      grew = false;
+      for (const k of this.kingdoms) {
+        if (k.provinces.length >= target[k.id] || held >= maxHeld) continue;
+        const capSeat = this.seats[k.capital];
+        let bestP = -1;
+        let bestS = -Infinity;
+        for (const q of k.provinces) {
+          for (const n of this.provinces[q].neighbors) {
+            const pr = this.provinces[n];
+            if (pr.realm >= 0) continue;
+            const d = Math.hypot(pr.cx - capSeat.x, pr.cy - capSeat.y);
+            const s2 = -d / 10 + (HOME_LAND[k.race].includes(pr.land) ? 1.5 : 0) - pr.mountains * 2 + hash2(n, k.id, this.seed) * 0.8;
+            if (s2 > bestS) {
+              bestS = s2;
+              bestP = n;
+            }
+          }
+        }
+        if (bestP < 0) continue;
+        this.provinces[bestP].realm = k.id;
+        k.provinces.push(bestP);
+        held++;
+        grew = true;
+      }
+    }
+    // More towns in each realm: a town, then hamlets, each in its own province.
+    for (const k of this.kingdoms) {
+      const extra = Math.min(3, 1 + Math.floor(k.provinces.length / 3));
+      const spots = k.provinces.filter((q) => this.provinces[q].owner < 0);
+      for (let n = 0; n < extra && spots.length; n++) {
+        const q = spots.splice(this.rng.int(0, spots.length), 1)[0];
+        let best: { x: number; y: number; score: number } | null = null;
+        for (let i = 0; i < W * H; i++) {
+          if (this.province[i] !== q) continue;
+          const x = i % W;
+          const y = (i / W) | 0;
+          if (!openCell(x, y) || hash2(x, y, this.seed + 17) > 0.25) continue;
+          if (this.seats.some((o) => Math.hypot(o.x - x, o.y - y) < 9)) continue;
+          const score = siteScore(k.race, x, y);
           if (!best || score > best.score) best = { x, y, score };
         }
         if (!best) continue;
-        const id = this.seats.length;
-        const p = this.province[best.y * W + best.x];
-        this.seats.push({ id, name: townName(race, this.seed + id * 131), race, size, x: best.x, y: best.y, province: p });
-        this.provinces[p].owner = id;
+        const seatId = this.seats.length;
+        this.seats.push({ id: seatId, name: townName(k.race, this.seed + seatId * 131), race: k.race, size: n === 0 ? 2 : 1, x: best.x, y: best.y, province: q, kingdom: k.id });
+        k.seats.push(seatId);
+        this.provinces[q].owner = seatId;
       }
     }
+    this.buildRoads();
+  }
+
+  /** Roads: each town to its capital, and each capital to its two nearest. */
+  private buildRoads(): void {
+    const pairs: Array<[number, number]> = [];
+    const seen = new Set<string>();
+    const add = (a: number, b: number): void => {
+      const key = a < b ? `${a},${b}` : `${b},${a}`;
+      if (a === b || seen.has(key)) return;
+      seen.add(key);
+      pairs.push([a, b]);
+    };
+    for (const k of this.kingdoms) for (const s of k.seats) add(s, k.capital);
+    for (const k of this.kingdoms) {
+      const c = this.seats[k.capital];
+      const near = this.kingdoms
+        .filter((o) => o !== k)
+        .map((o) => ({ o, d: Math.hypot(this.seats[o.capital].x - c.x, this.seats[o.capital].y - c.y) }))
+        .sort((a, b) => a.d - b.d)
+        .slice(0, 2);
+      for (const { o, d } of near) if (d < 110) add(k.capital, o.capital);
+    }
+    // Shortest first, so long roads reuse the short ones.
+    pairs.sort((a, b) => Math.hypot(this.seats[a[0]].x - this.seats[a[1]].x, this.seats[a[0]].y - this.seats[a[1]].y) - Math.hypot(this.seats[b[0]].x - this.seats[b[1]].x, this.seats[b[0]].y - this.seats[b[1]].y));
+    for (const [a, b] of pairs) this.roadBetween(this.seats[a], this.seats[b]);
+  }
+
+  /** Lays a road along the easiest way between two towns, if there is one over land. */
+  private roadBetween(a: Seat, b: Seat): void {
+    const { W, H } = this;
+    const N = W * H;
+    const cost = (i: number): number => {
+      const l = this.land[i] as Land;
+      if (isWaterLand(l)) return 0;
+      if (this.road[i]) return 0.35;
+      let c = l === Land.Mountains ? 9 : l === Land.Snow ? 7 : l === Land.Marsh ? 3 : l === Land.Hills ? 2.4 : l === Land.Forest || l === Land.Jungle || l === Land.Taiga ? 1.7 : l === Land.Tundra ? 1.4 : 1;
+      if (this.river[i]) c += 1.5; // a bridge or ford
+      return c;
+    };
+    const g = new Float32Array(N).fill(Infinity);
+    const from = new Int32Array(N).fill(-1);
+    const heap = new MinHeap(N * 4);
+    const start = a.y * W + a.x;
+    const goal = b.y * W + b.x;
+    g[start] = 0;
+    heap.push(start, 0);
+    const hx = (i: number): number => Math.hypot((i % W) - b.x, ((i / W) | 0) - b.y) * 0.35;
+    let expanded = 0;
+    while (heap.size && expanded < 60000) {
+      const i = heap.pop();
+      if (i === goal) break;
+      expanded++;
+      const x = i % W;
+      const y = (i / W) | 0;
+      for (let d = 0; d < 8; d++) {
+        const nx = x + [1, -1, 0, 0, 1, 1, -1, -1][d];
+        const ny = y + [0, 0, 1, -1, 1, -1, 1, -1][d];
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+        const j = ny * W + nx;
+        const c = cost(j);
+        if (!c) continue;
+        const ng = g[i] + c * (d >= 4 ? 1.414 : 1);
+        if (ng < g[j]) {
+          g[j] = ng;
+          from[j] = i;
+          if (heap.size < N * 4 - 1) heap.push(j, ng + hx(j));
+        }
+      }
+    }
+    if (from[goal] < 0) return;
+    for (let i = goal; i >= 0 && i !== start; i = from[i]) this.road[i] = 1;
   }
 
   provinceAt(x: number, y: number): Province | null {
@@ -661,10 +853,8 @@ export class Continent {
   settleProblem(x: number, y: number): string | null {
     const p = this.provinceAt(x, y);
     if (!p) return 'That is open sea.';
-    if (p.owner >= 0) {
-      const s = this.seats[p.owner];
-      return `${p.name} belongs to ${s.name} (${s.race === 'elf' ? 'elves' : s.race === 'dwarf' ? 'dwarves' : `${s.race}s`}).`;
-    }
+    if (p.owner >= 0) return `The town of ${this.seats[p.owner].name} stands in ${p.name}.`;
+    if (p.realm >= 0) return `${p.name} is held by the ${this.kingdoms[p.realm].name}. Settle in the wild lands between the kingdoms.`;
     const l = this.land[Math.floor(y) * this.W + Math.floor(x)] as Land;
     if (l === Land.Mountains || l === Land.Snow) return 'Too steep and bare to settle: pick lower ground.';
     return null;
@@ -675,13 +865,13 @@ export class Continent {
     const { W } = this;
     let best = { x: this.provinces[0]?.cx ?? 100, y: this.provinces[0]?.cy ?? 60, score: -Infinity };
     for (const p of this.provinces) {
-      if (p.owner >= 0) continue;
+      if (p.owner >= 0 || p.realm >= 0) continue;
       const i = p.cy * W + p.cx;
       const l = this.land[i] as Land;
       if (l === Land.Mountains || l === Land.Snow || isWaterLand(l)) continue;
       const mild = 1 - Math.abs(p.temp - 0.55) * 2.2;
       const kin = Math.min(...this.seats.filter((s) => s.race === founder).map((s) => Math.hypot(s.x - p.cx, s.y - p.cy)));
-      const score = mild * 3 + (p.river ? 1 : 0) + p.forest - Math.abs(kin - 22) / 15 + (BIOMES[p.biome].difficulty === 'Easy' ? 1 : 0);
+      const score = mild * 3 + (p.river ? 1 : 0) + p.forest - Math.abs(kin - 30) / 20 + (BIOMES[p.biome].difficulty === 'Easy' ? 1 : 0);
       if (score > best.score) best = { x: p.cx, y: p.cy, score };
     }
     return { x: best.x, y: best.y };
@@ -711,7 +901,7 @@ export class Continent {
     let lakeX = 0;
     let lakeY = 0;
     let lakeN = 0;
-    const R = 4;
+    const R = 6;
     for (let dy = -R; dy <= R; dy++) {
       for (let dx = -R; dx <= R; dx++) {
         const nx = x + dx;
