@@ -76,6 +76,7 @@ export class Game {
   private researchOpen = false;
   private researchTimer = 0;
   private researchDay = -1;
+  private decayAcc = 0;
   private readonly animalArt: AnimalRenderer;
   readonly region: Region;
   readonly caravans: Caravans;
@@ -178,7 +179,7 @@ export class Game {
         else if (s.kind === 'watch') toast(this.uiRoot, 'The watch house is manned. Its guards patrol the streets and catch criminals. Add guards in Jobs.', true, 5000);
         else if (s.kind === 'library') toast(this.uiRoot, `The library is finished, with ${b?.shop?.stations.length ?? 0} desks. Its scholar makes knowledge: choose what to research under Research.`, true, 5000);
         else if (s.kind === 'lab') toast(this.uiRoot, 'The laboratory is finished. Its natural philosopher researches twice as fast as a scholar.', true, 4500);
-        else if (s.kind === 'store') toast(this.uiRoot, `The warehouse is finished, with ${b?.plan?.shelves.length ?? 0} shelves. Haulers will fill them first.`, true, 4000);
+        else if (s.kind === 'store') toast(this.uiRoot, `The warehouse is finished, with ${b?.plan?.shelves.length ?? 0} shelves. A hauler keeps it stocked: food on shelves keeps three times as long.`, true, 4000);
         else if (s.kind === 'barracks') toast(this.uiRoot, `The barracks is finished, with room for ${(b?.shop?.stations.length ?? 1) * SOLDIERS_PER_RACK} soldiers. Set how many under Army.`, true, 5000);
         else if (s.kind === 'training') toast(this.uiRoot, 'The training grounds are ready. Soldiers drill here, and reservists come in turns.', true, 4500);
         else if (s.kind === 'market') toast(this.uiRoot, `The market is open with ${b?.stalls.length ?? 0} stalls. Tap it and choose what each stall sells or buys.`, true, 5000);
@@ -1682,17 +1683,41 @@ export class Game {
       }
     }
     const cap = b.plan.shelves.length * SHELF_CAPACITY;
+    const doing = (b.haul?.workers ?? []).map((w) => this.pop.describe(w)).filter((d) => d !== 'Sleeping');
+    const spoiled = c.spoiledYesterday.reduce((a, n) => a + n, 0);
     return {
       key: `building${id}`,
       title: 'Warehouse',
       titleColor: '#d8b878',
       rows: [
         ['Holds', held.size ? [...held].sort((a, z) => z[1] - a[1]).map(([it, n]) => `${n} ${ITEM_NAMES[it].toLowerCase()}`).join(', ') : 'Nothing yet'],
-        ['Shelves', `${b.plan.shelves.length} · ${SHELF_CAPACITY} goods each, kept dry and safe`],
+        ['Shelves', `${b.plan.shelves.length} · ${SHELF_CAPACITY} goods each · food keeps 3× longer than outdoors`],
+        ['Haulers', `${b.haul?.workers.length ?? 0} of ${b.haul?.wanted ?? 0}${doing.length ? ` · ${doing[0]}` : ''}`],
+        ['Spoiled', spoiled ? `${spoiled} goods yesterday, all stores` : 'Nothing yesterday'],
         ['Doors', `${b.doors.length}`],
       ],
       bars: [['Full', cap ? used / cap : 0, '#d8b878']],
+      buttons: [
+        { label: '− hauler', onclick: () => this.changeWorkers(id, -1) },
+        { label: '+ hauler', onclick: () => this.changeWorkers(id, 1), kind: 'primary' },
+      ],
     };
+  }
+
+  /** Once a day: tell the player if much food went bad, and how to stop it. */
+  private reportSpoilage(): void {
+    const c = this.colony;
+    const food = [...c.spoiledYesterday.entries()].filter(([it, n]) => n > 0 && isFood(it)).sort((a, b) => b[1] - a[1]);
+    const total = food.reduce((a, [, n]) => a + n, 0);
+    if (total < Math.max(6, this.pop.aliveCount * 0.4)) return;
+    const what = food.slice(0, 3).map(([it, n]) => `${n} ${ITEM_NAMES[it].toLowerCase()}`).join(', ');
+    const stores = c.buildings.filter((b) => b.kind === 'store');
+    const hint = !stores.length
+      ? 'Build a warehouse (Build ▸ Warehouse): food on its shelves keeps three times as long.'
+      : !stores.some((b) => b.haul?.workers.length)
+        ? 'Give your warehouse a hauler to carry food in from the yards.'
+        : 'Loose goods rot fastest: build more storage, or eat the milk and fish first.';
+    toast(this.uiRoot, `${total} food spoiled yesterday (${what}). ${hint}`, true, 5000);
   }
 
   private setEditMode(m: 'doors' | 'machines' | 'shelves' | null): void {
@@ -1873,6 +1898,17 @@ export class Game {
       if (delta > 0 && next === shop.wanted) toast(this.uiRoot, shop.recipe === -1 && this.colony.buildingById(zoneId)?.kind === 'trade' ? 'Two traders is plenty.' : 'Every bench is taken. Build it bigger for more workers.');
       else if (delta > 0 && this.pop.laborers() === 0) toast(this.uiRoot, 'Everyone already has a job.');
       shop.wanted = next;
+      this.pop.assignJobs();
+      this.refreshJobs();
+      this.refreshCard();
+      return;
+    }
+    const haul = this.colony.buildingById(zoneId)?.haul;
+    if (haul) {
+      const next = Math.max(0, Math.min(6, haul.wanted + delta));
+      if (delta > 0 && next === haul.wanted) toast(this.uiRoot, 'Six haulers is plenty for one warehouse.');
+      else if (delta > 0 && this.pop.laborers() === 0) toast(this.uiRoot, 'Everyone already has a job.');
+      haul.wanted = next;
       this.pop.assignJobs();
       this.refreshJobs();
       this.refreshCard();
@@ -2105,6 +2141,12 @@ export class Game {
       const sp = SPECIES[b.pen!.species];
       rows.push({ id: b.id, name: `${sp.name} pen`, color: 0xc8a080, workers: b.pen!.workers.length, wanted: b.pen!.wanted, capacity: 4, note: `${n.total} ${n.total === 1 ? sp.name.toLowerCase() : sp.plural.toLowerCase()} · ${Math.floor(b.pen!.feed)} feed` });
     }
+    for (const b of this.colony.buildings) {
+      if (!b.haul) continue;
+      let held = 0;
+      for (const q of b.plan?.shelves ?? []) held += this.colony.itemAmt[q.y * this.colony.W + q.x];
+      rows.push({ id: b.id, name: 'Warehouse', color: 0xd8b878, workers: b.haul.workers.length, wanted: b.haul.wanted, capacity: 6, note: `Haulers · ${held} of ${(b.plan?.shelves.length ?? 0) * SHELF_CAPACITY} on the shelves` });
+    }
     for (const b of this.colony.shops()) {
       const sh = b.shop!;
       if (b.kind === 'jail' || b.kind === 'barracks' || b.kind === 'training') continue;
@@ -2334,6 +2376,11 @@ export class Game {
       this.disease.update(step);
       this.hostiles.update(step);
       this.order.update(step);
+      this.decayAcc += step;
+      if (this.decayAcc >= DAY_SECONDS / 48) {
+        this.colony.decay(this.decayAcc / DAY_SECONDS);
+        this.decayAcc = 0;
+      }
       gameDt -= step;
     }
     this.animals.newDay(date.totalDays);
@@ -2347,6 +2394,7 @@ export class Game {
       if (this.researchDay >= 0) {
         this.colony.research.daily();
         this.military.daily();
+        this.reportSpoilage();
       }
       this.researchDay = date.totalDays;
     }

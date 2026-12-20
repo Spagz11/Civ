@@ -9,17 +9,23 @@ dwarves, orcs, goblins, ratkin and the cat-folk Felari.
 
 ## Status
 
-Milestones 1 to 13 are done:
+Milestones 1 to 14 are done:
 
-- Start menu: starting race, bandit raids on or off, difficulty, world seed
-- **The continent:** each world seed grows a continent of about a hundred named provinces, with
+- Start menu: starting race, how many settlers (8, 10, 12 or 15), bandit raids on or off, difficulty,
+  world seed, and **Continue** to pick up a saved game
+- **Saving:** the game saves itself every two and a half minutes, whenever the app is put in the
+  background or closed, and from Menu ▸ Save game. Close the app, come back, tap Continue
+- **The continent:** each world seed grows a continent of 150 to 200 named provinces, with
   mountain chains, rivers running to the sea, cold tundra and glaciers in the north and warm forests,
-  marshes and jungle in the south. The seven peoples hold 21 towns across it. Tap anywhere to see what
-  settling there means: the province, its land, how hard its winters are, water, wood, stone and ore,
-  farmland, overall difficulty, and the nearest peoples and how many days off they are. Then found your
-  settlement there. The spot shapes the local map: its climate and season lengths, how wooded and
-  hilly it is, a river or the sea coast on the side where they really lie, mountains where the
-  continent's chains run. The provinces are the groundwork for conquest later.
+  marshes and jungle in the south. **About twenty kingdoms** of the seven peoples hold territories across
+  it, each with a capital and smaller towns, joined by roads. The site picker fills the screen: drag
+  to look around, pinch (or + and −) to zoom, with the realms tinted and named. Tap the wild land between
+  them to see what settling there means: the province, its land, how hard its winters are, water, wood,
+  stone and ore, farmland, whether a road passes near, overall difficulty, and the nearest kingdoms and
+  how many days off they are. Then found your settlement there. The spot shapes the local map: its
+  climate and season lengths, how wooded and hilly it is, a river or the sea coast on the side where
+  they really lie, mountains where the continent's chains run. The provinces are the groundwork for
+  conquest later.
 - A 256 × 256 tile map generated from the chosen spot: hills and mountains, lakes, meandering rivers,
   forests with ragged edges, clearings and groves, marshes, ore deposits, fertile soil
 - Top-down pixel art drawn in code, all through one muted, earthy color grade: trees of many species,
@@ -219,7 +225,19 @@ Milestones 1 to 13 are done:
 ![Houses, pens of sheep and cows, and the camp](docs/screenshots/m5-pens.png)
 ![Wheat, vegetables and clover](docs/screenshots/m5-crops.png)
 
-Next: milestone 14.
+Milestone 14 also brought:
+
+- **Goods decay:** milk, fish and meat spoil within days, fruit and vegetables more slowly, grain and
+  rations hardly at all; hides rot, wood and cloth weather, weapons rust; stone and metal last. Goods
+  lying loose go twice as fast as in a stockyard, and on a **warehouse's** shelves they last more than
+  three times as long. Food keeps better in winter. A daily note says what spoiled and what to do
+- **Haulers:** each warehouse takes haulers (Jobs, or + hauler on its card). With a handcart they carry
+  twice what a laborer does: first anything lying loose, then perishables from the open yards onto the
+  shelves
+- **Phone in portrait:** the toolbar and every menu fit an upright phone
+- **Pens:** herders cut wild grass for the trough when there is no fodder
+
+Next: milestone 15.
 
 ## Develop
 

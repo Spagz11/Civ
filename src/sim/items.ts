@@ -129,3 +129,42 @@ export const isFeed = (it: number): boolean => FEED_SET.has(it);
 export const TILE_CAPACITY = 40;
 /** How many items a person carries at once. */
 export const CARRY = 8;
+
+/**
+ * How fast goods spoil, rust or rot: the share lost per day in an open stockyard. Goods lying
+ * loose on the ground go twice as fast; on a warehouse's shelves, dry and out of the sun, less
+ * than a third as fast. Food keeps longer in the cold of winter. Stone and metal last forever.
+ */
+export const DECAY: Partial<Record<Item, number>> = {
+  [Item.Milk]: 0.22,
+  [Item.Fish]: 0.18,
+  [Item.Meat]: 0.12,
+  [Item.Berries]: 0.1,
+  [Item.Eggs]: 0.07,
+  [Item.Fruit]: 0.06,
+  [Item.Vegetables]: 0.03,
+  [Item.Fodder]: 0.015,
+  [Item.Hide]: 0.03,
+  [Item.Grain]: 0.006,
+  [Item.Straw]: 0.008,
+  [Item.Rations]: 0.004,
+  [Item.Ale]: 0.006,
+  [Item.Wood]: 0.002,
+  [Item.Wool]: 0.004,
+  [Item.Cloth]: 0.003,
+  [Item.Leather]: 0.002,
+  [Item.WoodSword]: 0.002,
+  [Item.Spear]: 0.002,
+  [Item.Bow]: 0.003,
+  [Item.IronSword]: 0.001,
+  [Item.LeatherArmor]: 0.002,
+  [Item.IronArmor]: 0.001,
+  [Item.StrawBed]: 0.004,
+  [Item.WoolBed]: 0.002,
+};
+export const DECAY_LOOSE = 2;
+export const DECAY_SHELF = 0.3;
+/** Goods that spoil fast enough to be worth moving indoors. */
+export const perishable = (it: number): boolean => (DECAY[it as Item] ?? 0) >= 0.01;
+/** A hauler's handcart carries this much. */
+export const CART = 16;

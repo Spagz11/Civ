@@ -5,7 +5,7 @@ import type { TileMap } from '../world/mapgen';
 import { type Skill, TRAITS, skillOf } from '../world/races';
 import { AnimalState, type Animals, SPECIES } from './animals';
 import { BATH_FUEL, BATH_FUEL_CAP, BATH_RECIPE, type Building, type Colony, CRAFTS, MARKET_RECIPE, roomQuality, CRAFT_JOBS, CROPS, RECIPES, SHOP_INPUT_CAP, type Site, TROUGH_CAP, type Zone, ZONE_INFO, isStudyKind } from './colony';
-import { CARRY, FEEDS, ITEM_NAMES, Item, isFood } from './items';
+import { CARRY, CART, FEEDS, ITEM_NAMES, Item, isFood } from './items';
 import { DRILL_GAIN, DRILL_SECONDS, type Military, STRENGTH } from './military';
 import { PathFinder, buildCostGrid, tileCost } from './pathfinding';
 import { DAY_SECONDS, SUNRISE, SUNSET, Season } from './time';
@@ -73,6 +73,7 @@ export enum Task {
   Trade = 19, // mind the trading post's counter
   Pave = 20, // lay a road tile
   HerdCut = 21, // scythe wild grass near the pen for the trough
+  Restock = 22, // a hauler moves perishables from an open yard onto a warehouse's shelves
 }
 
 /** People grow up at this age (years). */
@@ -91,6 +92,7 @@ const TASK_TEXT: Record<number, string> = {
   [Task.Build]: 'Building',
   [Task.Pave]: 'Laying a road',
   [Task.HerdCut]: 'Cutting grass for the trough',
+  [Task.Restock]: 'Moving goods into the warehouse',
   [Task.Pickup]: 'Picking up goods',
   [Task.Farm]: 'Farming',
   [Task.HerdCollect]: 'Collecting',
@@ -518,6 +520,7 @@ export class Population {
     if (b?.kind === 'lab') return 'Natural philosopher';
     if (b?.kind === 'bath') return 'Bath attendant';
     if (b?.kind === 'market') return 'Stallholder';
+    if (b?.haul) return 'Hauler';
     if (b?.shop) return b.shop.recipe >= 0 ? RECIPES[b.shop.recipe].job : (CRAFT_JOBS[b.kind] ?? 'Trader');
     return 'Laborer';
   }
@@ -737,7 +740,7 @@ export class Population {
     for (const z of c.zones) places.push({ id: z.id, wanted: z.wanted, workers: z.workers, cx: z.x + z.w / 2, cy: z.y + z.h / 2 });
     const ids = new Set<number>();
     for (const b of c.buildings) {
-      const crew = b.pen ?? b.shop;
+      const crew = b.pen ?? b.shop ?? b.haul;
       // The training grounds are filled by the army, not from the labor pool.
       if (crew && b.kind === 'training') ids.add(b.id);
       else if (crew) places.push({ id: b.id, wanted: crew.wanted, workers: crew.workers, cx: b.x + b.w / 2, cy: b.y + b.h / 2 });
@@ -908,6 +911,7 @@ export class Population {
         } else if (b?.kind === 'training') {
           if (this.planDrill(i, 1, b)) return;
         } else if (b?.shop && this.planShop(i, b)) return;
+        else if (b?.haul && this.planHaul(i, b)) return;
       }
       if (this.planLabor(i)) return;
     }
@@ -1015,10 +1019,16 @@ export class Population {
       }
     }
     // Haul goods lying around into storage.
+    return this.planHaulLoose(i, CARRY);
+  }
+
+  /** Picks up goods lying loose to carry them to storage. */
+  private planHaulLoose(i: number, carry: number): boolean {
+    const c = this.colony;
     if (c.loose.size && c.stockpiles.length) {
       const src = c.findItem(this.x[i], this.y[i], (t) => t !== Item.None, false);
       if (src >= 0 && c.findStorage(this.x[i], this.y[i], c.itemType[src]) >= 0) {
-        const n = Math.min(CARRY, c.itemAmt[src] - c.outgoing[src]);
+        const n = Math.min(carry, c.itemAmt[src] - c.outgoing[src]);
         c.reservePickup(src, n);
         this.reserved[i] = n;
         this.taskTile[i] = src;
@@ -1028,6 +1038,27 @@ export class Population {
       }
     }
     return false;
+  }
+
+  /**
+   * Haulers, with a handcart: first goods lying loose anywhere, then perishables from the open
+   * stockyards onto their warehouse's shelves, where they keep longer.
+   */
+  private planHaul(i: number, b: Building): boolean {
+    const c = this.colony;
+    this.taskSite[i] = b.id;
+    if (this.planHaulLoose(i, CART)) return true;
+    const src = c.findYardPerishable(b, this.x[i], this.y[i]);
+    if (src < 0) return false;
+    const n = Math.min(CART, c.itemAmt[src] - c.outgoing[src]);
+    if (n <= 0) return false;
+    c.reservePickup(src, n);
+    this.reserved[i] = n;
+    this.taskTile[i] = src;
+    this.taskSite[i] = b.id;
+    this.task[i] = Task.Restock;
+    this.request(i, src, Goal.Work);
+    return true;
   }
 
   // ---------- herding ----------
@@ -1463,6 +1494,32 @@ export class Population {
         }
         this.activity[i] = Activity.Working;
         this.timer[i] = BUILD_STINT;
+        return;
+      }
+      case Task.Restock: {
+        c.releasePickup(t, this.reserved[i]);
+        const it = c.itemType[t] as Item;
+        const got = it ? c.take(t, this.reserved[i]) : 0;
+        this.reserved[i] = 0;
+        this.task[i] = Task.None;
+        if (!got) {
+          this.rest(i, 0.5);
+          return;
+        }
+        this.carryItem[i] = it;
+        this.carryAmt[i] = got;
+        const b = c.buildingById(this.taskSite[i]);
+        const dest = b ? c.findShelf(b, it) : -1;
+        if (dest < 0) {
+          this.continueCarry(i);
+          return;
+        }
+        const n = Math.min(got, c.spaceFor(dest, it));
+        c.reserveDrop(dest, it, n);
+        this.reserved[i] = n;
+        this.taskTile[i] = dest;
+        this.task[i] = Task.Store;
+        this.request(i, dest, Goal.Work);
         return;
       }
       case Task.Pickup: {

@@ -1,7 +1,7 @@
 import { Research } from './research';
 import type { TileMap } from '../world/mapgen';
 import { Feature, Ground, isRoad, isTree } from '../world/terrain';
-import { FOODS, ITEM_COUNT, ITEM_NAMES, ITEM_VALUE, Item, TILE_CAPACITY, isFood } from './items';
+import { DECAY, DECAY_LOOSE, DECAY_SHELF, FOODS, ITEM_COUNT, ITEM_NAMES, ITEM_VALUE, Item, TILE_CAPACITY, isFood, perishable } from './items';
 import { type Door, MACHINE_NAMES, MAX_DOORS, type RoomPlan, defaultDoor, doorProblem, furnishable, inside, maxMachines, outside, planRoom, wallOf } from './rooms';
 import { DAY_SECONDS, Season } from './time';
 
@@ -230,6 +230,8 @@ export interface Building extends Rect {
   pen: Pen | null;
   /** Workshops and the trading post. */
   shop: Shop | null;
+  /** Warehouses: the haulers who keep it stocked. */
+  haul?: { wanted: number; workers: number[] };
   /** Walled rooms: the full plan, doors, furniture and all. */
   plan: RoomPlan | null;
   doors: Door[];
@@ -1474,6 +1476,7 @@ export class Colony {
     this.buildings.push(b);
     this.paint(this.buildingAt, s, b.id);
     if (plan && s.kind === 'store') {
+      b.haul = { wanted: 1, workers: [] };
       // The shelves become storage, holding more than goods on the ground.
       const st: Stockpile = { x: s.x, y: s.y, w: s.w, h: s.h, id: this.nextId++, shelf: b.id };
       this.stockpiles.push(st);
@@ -1752,6 +1755,8 @@ export class Colony {
   /** Daily upkeep: firewood for houses and the camp fire in cold winters, crops killed by frost. */
   newDay(day: number, people = 0): { burned: number; short: number } | null {
     if (day === this.lastDay) return null;
+    this.spoiledYesterday = this.spoiled;
+    this.spoiled = new Array(ITEM_COUNT).fill(0);
     const first = this.lastDay < 0;
     this.lastDay = day;
     const biome = this.map.biome;
@@ -1802,6 +1807,75 @@ export class Colony {
     burned += fire;
     this.campHeated = fire >= 1;
     return { burned, short };
+  }
+
+  /** Goods spoiled, rusted or rotted away today and yesterday, by item. */
+  spoiled: number[] = new Array(ITEM_COUNT).fill(0);
+  spoiledYesterday: number[] = new Array(ITEM_COUNT).fill(0);
+
+  /**
+   * Goods decay as time passes (days: the share of a day gone by): fast for loose goods,
+   * slower in a stockyard, slowest on a warehouse's shelves. Food keeps better in winter cold.
+   */
+  decay(days: number): void {
+    const winter = this.season === Season.Winter ? (this.map.biome.winter >= 0.2 ? 0.4 : 0.7) : 1;
+    const rot = (i: number, mul: number): void => {
+      const it = this.itemType[i];
+      const r = DECAY[it as Item];
+      if (!r) return;
+      const loss = this.itemAmt[i] * r * mul * days * (isFood(it) ? winter : 1);
+      const n = Math.floor(loss) + (this.rand() < loss - Math.floor(loss) ? 1 : 0);
+      if (n > 0) this.spoiled[it] += this.take(i, n);
+    };
+    for (const i of [...this.loose]) rot(i, DECAY_LOOSE);
+    for (const s of this.stockpiles) {
+      for (let y = s.y; y < s.y + s.h; y++) {
+        for (let x = s.x; x < s.x + s.w; x++) {
+          const i = y * this.W + x;
+          if (this.itemAmt[i]) rot(i, this.shelfAt[i] ? DECAY_SHELF : 1);
+        }
+      }
+    }
+  }
+
+  /** A shelf in this warehouse with room for the item, or -1. */
+  findShelf(b: Building, it: Item): number {
+    let best = -1;
+    let bestRoom = 0;
+    for (const q of b.plan?.shelves ?? []) {
+      const i = q.y * this.W + q.x;
+      const room = this.spaceFor(i, it);
+      if (room <= 0) continue;
+      // Top up a shelf of the same goods before starting an empty one.
+      const score = room + (this.itemType[i] === it ? 100 : 0);
+      if (score > bestRoom) {
+        bestRoom = score;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  /** The open-yard pile of perishable goods that most needs moving indoors, if this warehouse has room for it. */
+  findYardPerishable(b: Building, fromX: number, fromY: number): number {
+    let best = -1;
+    let bestScore = 0;
+    for (const s of this.stockpiles) {
+      if (s.shelf !== undefined) continue;
+      for (let y = s.y; y < s.y + s.h; y++) {
+        for (let x = s.x; x < s.x + s.w; x++) {
+          const i = y * this.W + x;
+          const it = this.itemType[i];
+          if (!it || !perishable(it) || this.itemAmt[i] <= this.outgoing[i]) continue;
+          const score = (DECAY[it as Item] ?? 0) * 1000 / (10 + Math.sqrt((x - fromX) ** 2 + (y - fromY) ** 2));
+          if (score > bestScore && this.findShelf(b, it) >= 0) {
+            bestScore = score;
+            best = i;
+          }
+        }
+      }
+    }
+    return best;
   }
 
   private rand(): number {
