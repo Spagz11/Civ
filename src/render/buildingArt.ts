@@ -2,6 +2,7 @@ import { Texture } from 'pixi.js';
 import { grade } from '../core/palette';
 import { hash2 } from '../core/rng';
 import type { Facing, HouseLayout, Rect, Rotation } from '../sim/colony';
+import type { Furn, RoomPlan } from '../sim/rooms';
 import { TILE } from './tileArt';
 
 /**
@@ -549,38 +550,49 @@ function crates(p: Pix, x: number, y: number, seed: number): void {
 export interface WallSeg extends Rect {}
 
 /** Wall pieces of a house or a pen's fence in world pixels, leaving a gap at the door. */
-export function wallSegments(r: Rect, door: { x: number; y: number }, rot: Rotation, thick = WALL_T): WallSeg[] {
+/** Doors as a list, from either a plan's doors or a single door and the building's rotation. */
+type DoorLike = { x: number; y: number; rot?: Rotation };
+function doorList(door: DoorLike | DoorLike[], rot: Rotation): Array<{ x: number; y: number; rot: Rotation }> {
+  return (Array.isArray(door) ? door : [door]).map((d) => ({ x: d.x, y: d.y, rot: d.rot ?? rot }));
+}
+
+export function wallSegments(r: Rect, door: DoorLike | DoorLike[], rot: Rotation, thick = WALL_T): WallSeg[] {
   const X = r.x * TILE;
   const Y = r.y * TILE;
   const W = r.w * TILE;
   const H = r.h * TILE;
   const t = thick;
+  const doors = doorList(door, rot);
   const segs: WallSeg[] = [];
-  const gapA = (rot === 0 || rot === 2 ? door.x : door.y) * TILE + 3;
-  const gapB = gapA + TILE - 6;
-  const horiz = (y: number, gap: boolean): void => {
-    if (!gap) segs.push({ x: X, y, w: W, h: t });
-    else {
-      segs.push({ x: X, y, w: gapA - X, h: t });
-      segs.push({ x: gapB, y, w: X + W - gapB, h: t });
+  // Gaps along one wall, in world pixels along it.
+  const gaps = (side: Rotation): Array<[number, number]> =>
+    doors
+      .filter((d) => d.rot === side)
+      .map((d) => {
+        const a = (side === 0 || side === 2 ? d.x : d.y) * TILE + 3;
+        return [a, a + TILE - 6] as [number, number];
+      })
+      .sort((p, q) => p[0] - q[0]);
+  const run = (from: number, to: number, side: Rotation, make: (a: number, b: number) => void): void => {
+    let at = from;
+    for (const [a, b] of gaps(side)) {
+      make(at, a);
+      at = b;
     }
+    make(at, to);
   };
-  const vert = (x: number, gap: boolean): void => {
-    if (!gap) segs.push({ x, y: Y + t, w: t, h: H - 2 * t });
-    else {
-      segs.push({ x, y: Y + t, w: t, h: gapA - Y - t });
-      segs.push({ x, y: gapB, w: t, h: Y + H - t - gapB });
-    }
-  };
-  horiz(Y, rot === 2);
-  horiz(Y + H - t, rot === 0);
-  vert(X, rot === 1);
-  vert(X + W - t, rot === 3);
-  return segs.filter((s) => s.w > 0 && s.h > 0);
+  run(X, X + W, 2, (a, b) => segs.push({ x: a, y: Y, w: b - a, h: t }));
+  run(X, X + W, 0, (a, b) => segs.push({ x: a, y: Y + H - t, w: b - a, h: t }));
+  run(Y + t, Y + H - t, 1, (a, b) => segs.push({ x: X, y: a, w: t, h: b - a }));
+  run(Y + t, Y + H - t, 3, (a, b) => segs.push({ x: X + W - t, y: a, w: t, h: b - a }));
+  return segs.filter((q) => q.w > 0 && q.h > 0);
 }
 
-function drawWalls(p: Pix, r: Rect, lay: HouseLayout, rot: Rotation, seed: number): void {
-  const segs = wallSegments(r, lay.door, rot);
+function drawWalls(p: Pix, r: Rect, lay: HouseLayout, rot: Rotation, seed: number, kind = 'house'): void {
+  const doors = doorList((lay as Partial<RoomPlan>).doors ?? lay.door, rot);
+  const segs = wallSegments(r, doors, rot);
+  // Jails are walled in stone; everything else in logs.
+  const stone = kind === 'jail';
   const X = r.x * TILE;
   const Y = r.y * TILE;
   for (const s of segs) {
@@ -596,8 +608,13 @@ function drawWalls(p: Pix, r: Rect, lay: HouseLayout, rot: Rotation, seed: numbe
         // Wall top seen from above: dark edges, a log cap lit from the top-left.
         let c: number;
         if (v === 0 || v === WT - 1) c = OUTLINE;
-        else c = [0, 0x8e6c48, 0x7a5a3a, 0x6c4e32, 0x6c4e32, 0x5c422a, 0x4a3420][v];
-        if (v > 0 && v < WT - 1) {
+        else c = (stone ? [0, 0x9a958a, 0x858075, 0x76726a, 0x76726a, 0x66625c, 0x524e48] : [0, 0x8e6c48, 0x7a5a3a, 0x6c4e32, 0x6c4e32, 0x5c422a, 0x4a3420])[v];
+        if (stone && v > 0 && v < WT - 1) {
+          // Courses of stone blocks.
+          const block = Math.floor((u + (v > 3 ? 6 : 0)) / 12);
+          if ((u + (v > 3 ? 6 : 0)) % 12 === 0) c = 0x3a3632;
+          else c = mul(c, 0.9 + hash2(block, v > 3 ? 1 : 0, seed) * 0.2);
+        } else if (v > 0 && v < WT - 1) {
           if (hash2(u >> 1, v, seed) < 0.1) c = mul(c, 0.88);
           if (u % T === 0 || u % T === T - 1) c = mul(c, 0.6); // joints between logs
           if (hash2(Math.floor(u / 9), v >> 1, seed + 1) < 0.04) c = 0x3a2818; // knot
@@ -637,36 +654,182 @@ function drawWalls(p: Pix, r: Rect, lay: HouseLayout, rot: Rotation, seed: numbe
   post(W - WT - 2, 0);
   post(0, H - WT - 2);
   post(W - WT - 2, H - WT - 2);
-  // Door: posts either side, a stone threshold, and the door swung open inward.
-  const d = lay.door;
-  const gx = (d.x - r.x) * T;
-  const gy = (d.y - r.y) * T;
+  // Doors: posts either side, a stone threshold, and the door swung open inward.
   const doorWood = (k: number, t: number): number => (t === 0 || t === 3 ? OUTLINE : k % 5 === 4 ? 0x4a3420 : 0x7e5a38);
-  if (rot === 0 || rot === 2) {
-    const wy = rot === 0 ? H - WT : 0;
-    post(gx + 4, wy - 1);
-    post(gx + T - WT - 6, wy - 1);
-    for (let xx = 10; xx < T - 10; xx++) for (let v = 0; v < WT; v++) p.set(gx + xx, wy + v, v === 0 || v === WT - 1 ? 0x4a4642 : 0x7a766e);
-    const dir = rot === 0 ? -1 : 1;
-    const base = rot === 0 ? wy - 1 : wy + WT;
-    for (let k = 0; k < 14; k++) for (let t = 0; t < 4; t++) p.set(gx + 10 + t, base + dir * k, doorWood(k, t));
-  } else {
-    const wx = rot === 1 ? 0 : W - WT;
-    post(wx - 1, gy + 4);
-    post(wx - 1, gy + T - WT - 6);
-    for (let yy = 10; yy < T - 10; yy++) for (let v = 0; v < WT; v++) p.set(wx + v, gy + yy, v === 0 || v === WT - 1 ? 0x4a4642 : 0x7a766e);
-    const dir = rot === 1 ? 1 : -1;
-    const base = rot === 1 ? wx + WT : wx - 1;
-    for (let k = 0; k < 14; k++) for (let t = 0; t < 4; t++) p.set(base + dir * k, gy + 10 + t, doorWood(k, t));
+  for (const d of doors) {
+    const gx = (d.x - r.x) * T;
+    const gy = (d.y - r.y) * T;
+    if (d.rot === 0 || d.rot === 2) {
+      const wy = d.rot === 0 ? H - WT : 0;
+      post(gx + 4, wy - 1);
+      post(gx + T - WT - 6, wy - 1);
+      for (let xx = 10; xx < T - 10; xx++) for (let v = 0; v < WT; v++) p.set(gx + xx, wy + v, v === 0 || v === WT - 1 ? 0x4a4642 : 0x7a766e);
+      const dir = d.rot === 0 ? -1 : 1;
+      const base = d.rot === 0 ? wy - 1 : wy + WT;
+      for (let k = 0; k < 14; k++) for (let t = 0; t < 4; t++) p.set(gx + 10 + t, base + dir * k, doorWood(k, t));
+    } else {
+      const wx = d.rot === 1 ? 0 : W - WT;
+      post(wx - 1, gy + 4);
+      post(wx - 1, gy + T - WT - 6);
+      for (let yy = 10; yy < T - 10; yy++) for (let v = 0; v < WT; v++) p.set(wx + v, gy + yy, v === 0 || v === WT - 1 ? 0x4a4642 : 0x7a766e);
+      const dir = d.rot === 1 ? 1 : -1;
+      const base = d.rot === 1 ? wx + WT : wx - 1;
+      for (let k = 0; k < 14; k++) for (let t = 0; t < 4; t++) p.set(base + dir * k, gy + 10 + t, doorWood(k, t));
+    }
   }
 }
 
-/** Floor with furniture, and walls on their own layer (above shadows), for one house. */
+// ---------------------------------------------------------------- furniture
+
+function shadeOval(p: Pix, cx: number, cy: number, rx: number, ry: number, k: number): void {
+  for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++) {
+    for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) if (((x + 0.5 - cx) / rx) ** 2 + ((y + 0.5 - cy) / ry) ** 2 <= 1) p.shade(x, y, k);
+  }
+}
+
+/** A tall cupboard against the wall: two doors, iron handles, a crock on top. */
+function cupboard(p: Pix, tx: number, ty: number, facing: Facing, seed: number): void {
+  const W = 22;
+  const D = 10;
+  const put = placer(p, tx, ty, facing, W);
+  for (let v = 0; v < D; v++) {
+    for (let u = 0; u < W; u++) {
+      let c = u === 0 || u === W - 1 || v === D - 1 ? OUTLINE : v < 3 ? 0x8a6440 : 0x6e4e30;
+      if (u === W / 2 && v >= 3) c = 0x3a2818;
+      if ((u === W / 2 - 2 || u === W / 2 + 1) && v === 6) c = 0x4a4642;
+      if (hash2(u >> 2, v, seed) < 0.08 && c !== OUTLINE) c = mul(c, 0.9);
+      put(u, v, c);
+    }
+  }
+  putOval(put, 6, 2, 2, 1.4, () => 0xa86a3a);
+}
+
+/** A simple stool-chair: seat and back. */
+function chair(p: Pix, tx: number, ty: number, seed: number): void {
+  const x0 = tx * T + 11;
+  const y0 = ty * T + 11;
+  for (let y = 0; y < 10; y++) {
+    for (let x = 0; x < 10; x++) {
+      const edge = x === 0 || y === 0 || x === 9 || y === 9;
+      p.set(x0 + x, y0 + y, edge ? OUTLINE : y < 3 ? 0x5a3e26 : hash2(x, y, seed) < 0.1 ? 0x6a4a2c : 0x8a6440);
+    }
+  }
+  for (let k = 1; k <= 10; k++) p.shade(x0 + k, y0 + 10, 0.6);
+}
+
+/** A potted plant: a clay pot and a leafy crown. */
+function plant(p: Pix, tx: number, ty: number, lx: number, ly: number, rw: number, rh: number, seed: number): void {
+  const cx = tx * T + (lx === 0 ? WT + 9 : lx === rw - 1 ? T - WT - 9 : T / 2);
+  const cy = ty * T + (ly === 0 ? WT + 9 : ly === rh - 1 ? T - WT - 9 : T / 2);
+  shadeOval(p, cx + 1, cy + 2, 6.5, 5.5, 0.6);
+  p.oval(cx, cy, 5, 5, OUTLINE);
+  p.oval(cx, cy, 4, 4, (dx, dy) => (dx + dy < -0.3 ? 0xc07a48 : 0x9a5a30));
+  for (let k = 0; k < 7; k++) {
+    const a = (k / 7) * Math.PI * 2 + hash2(tx, ty, seed) * 3;
+    const lx2 = cx + Math.cos(a) * 4.5;
+    const ly2 = cy + Math.sin(a) * 4.5 - 1;
+    p.oval(lx2, ly2, 3.2, 2.4, (dx, dy) => (dx + dy < -0.2 ? 0x7aa84a : 0x4a7a32));
+  }
+  p.oval(cx, cy - 1, 2.6, 2.6, 0x8ac05a);
+}
+
+/** A woven hanging on the wall: a band of patterned cloth with a fringe. */
+function tapestry(p: Pix, tx: number, ty: number, facing: Facing, seed: number): void {
+  const W = 22;
+  const put = placer(p, tx, ty, facing, W);
+  const base = [0x8a3a2e, 0x3e5a7a, 0x6a5a2a, 0x5a3a6a][Math.floor(hash2(tx, ty, seed) * 4)];
+  for (let v = 0; v < 6; v++) {
+    for (let u = 0; u < W; u++) {
+      let c = v === 0 ? 0x5a3e26 : (u + v) % 6 === 0 || (u - v + 12) % 6 === 0 ? 0xd8b860 : v === 2 || v === 4 ? mul(base, 1.25) : base;
+      if (v === 5) c = u % 2 ? 0xc8b890 : -1;
+      if (c >= 0) put(u, v, c);
+    }
+  }
+}
+
+/** A candle stand: an iron dish with three lit candles. */
+function candles(p: Pix, tx: number, ty: number): void {
+  const cx = tx * T + T / 2;
+  const cy = ty * T + T / 2;
+  shadeOval(p, cx + 1, cy + 2, 5, 4, 0.65);
+  p.oval(cx, cy, 4.5, 4.5, OUTLINE);
+  p.oval(cx, cy, 3.5, 3.5, 0x4a4642);
+  for (const [dx, dy] of [[-2, -1], [2, -1], [0, 2]]) {
+    p.set(cx + dx, cy + dy, 0xe8e0c8);
+    p.set(cx + dx, cy + dy - 1, 0xffd070);
+  }
+}
+
+/** A work table in the middle of a workshop, with tools and scraps on it. */
+function worktable(p: Pix, tx: number, ty: number, seed: number): void {
+  const x0 = tx * T + 3;
+  const y0 = ty * T + 7;
+  const w = T - 6;
+  const h = 17;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const edge = x === 0 || y === 0 || x === w - 1 || y === h - 1;
+      p.set(x0 + x, y0 + y, edge ? OUTLINE : y % 5 === 4 ? 0x5e4028 : hash2(x >> 2, y, seed) < 0.12 ? 0x6e4e30 : 0x8a6440);
+    }
+  }
+  for (let k = 1; k <= w; k++) p.shade(x0 + k, y0 + h, 0.6);
+  for (let k = 0; k < 7; k++) p.set(x0 + 4 + k, y0 + 5, 0x9a9aa2); // a blade
+  p.set(x0 + 11, y0 + 5, 0x5a3e26);
+  p.oval(x0 + 18, y0 + 9, 2.5, 2, 0xd8ccae);
+}
+
+/** Two barrels against a wall. */
+function barrels(p: Pix, tx: number, ty: number, facing: Facing): void {
+  const put = placer(p, tx, ty, facing, 24);
+  for (const cu of [6, 17]) {
+    putOval(put, cu, 6, 5.5, 5.5, (dx, dy, r) => (r > 0.85 ? OUTLINE : r > 0.7 ? 0x4a4642 : dx + dy < -0.3 ? 0x9a7048 : 0x6e4e30));
+  }
+}
+
+/** A long bench. */
+function bench(p: Pix, tx: number, ty: number): void {
+  const x0 = tx * T + 2;
+  const y0 = ty * T + 4;
+  for (let y = 0; y < 7; y++) for (let x = 0; x < T - 4; x++) p.set(x0 + x, y0 + y, x === 0 || y === 0 || x === T - 5 || y === 6 ? OUTLINE : y < 3 ? 0x8a6440 : 0x6e4e30);
+  for (let k = 1; k <= T - 4; k++) p.shade(x0 + k, y0 + 7, 0.6);
+}
+
+/** Storehouse shelving: a dark frame with three boards; goods are drawn on top. */
+function shelf(p: Pix, tx: number, ty: number, seed: number): void {
+  const x0 = tx * T + 2;
+  const y0 = ty * T + 1;
+  const w = T - 4;
+  const h = T - 4;
+  const face = 7;
+  // A shadow on the floor below and to the right.
+  for (let y = 2; y < h + 3; y++) for (let x = 3; x < w + 3; x++) p.shade(x0 + x, y0 + y, 0.6);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const edge = x === 0 || x === w - 1 || y === 0 || y === h - 1;
+      let c: number;
+      if (edge) c = OUTLINE;
+      else if (y >= h - face) {
+        // The front of the rack: two shelves between dark posts.
+        const fy = y - (h - face);
+        const post = x < 3 || x >= w - 3;
+        c = post ? 0x3e2a18 : fy === 3 ? 0x2e1e10 : fy < 3 ? 0x6a4a2c : 0x553a22;
+      } else {
+        // The top boards, lit from above, with dark seams.
+        c = y % 6 === 0 ? 0x4a3420 : y % 6 === 1 ? 0xb08a5c : 0x96704a;
+        if (hash2(x >> 3, y >> 1, seed) < 0.15) c = mul(c, 0.9);
+      }
+      p.set(x0 + x, y0 + y, c);
+    }
+  }
+}
+
+/** Floor with furniture, and walls on their own layer (above shadows), for one room. */
 export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: number, kind = 'house'): { floor: Texture; walls: Texture } {
+  const plan = lay as Partial<RoomPlan>;
   const W = r.w * T;
   const H = r.h * T;
   const floor = new Pix(W, H);
-  if (kind === 'brewery' || kind === 'jail') flagstoneFloor(floor, W, H, seed);
+  if (kind === 'brewery' || kind === 'jail' || kind === 'store') flagstoneFloor(floor, W, H, seed);
   else plankFloor(floor, W, H, rot === 1 || rot === 3, seed);
   // The walls throw a soft shadow onto the floor along their inner side.
   for (let y = 0; y < H; y++) {
@@ -676,6 +839,7 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
     }
   }
   const local = (tx: number, ty: number): [number, number] => [tx - r.x, ty - r.y];
+  const fine = plan.furnish ?? 0;
   if (lay.table) {
     const [tx, ty] = local(lay.table.x, lay.table.y);
     rug(floor, tx * T - 2, ty * T + 1, lay.table.w * T + 4, lay.table.h * T - 2, seed);
@@ -686,15 +850,17 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
     hearth(floor, hx, hy, lay.hearth.facing, seed);
     if (kind === 'brewery') kettle(floor, hx, hy, lay.hearth.facing);
   }
-  const used = new Set<string>();
   for (const st of lay.stations ?? []) {
     const [sx, sy] = local(st.x, st.y);
-    used.add(`${sx},${sy}`);
     if (kind === 'brewery') vat(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'weaver') loom(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'jail') cell(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'watch') weaponRack(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else counter(floor, sx, sy, st.facing, seed);
+  }
+  for (const q of plan.shelves ?? []) {
+    const [sx, sy] = local(q.x, q.y);
+    shelf(floor, sx, sy, seed + sx * 5 + sy);
   }
   if (kind === 'trade' && r.w * r.h >= 12) {
     // A worn rug where customers stand.
@@ -703,29 +869,58 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
     const cy = Math.max(1, Math.min(r.h - 2, d[1]));
     rug(floor, cx * T - 6, cy * T - 2, T + 12, T - 6, seed + 1);
   }
+  // Fine rooms get a rug down the middle of the floor.
+  if (fine >= 2 && !lay.table && r.w >= 4 && r.h >= 4 && kind !== 'store') rug(floor, T + 4, T + 4, W - 2 * T - 8, H - 2 * T - 8, seed + 2);
   lay.beds.forEach((b, k) => {
     const [bx, by] = local(Math.floor(b.x), Math.floor(b.y));
-    used.add(`${bx},${by}`);
     bed(floor, bx, by, b.facing, BLANKETS[Math.floor(hash2(k, seed, 5) * BLANKETS.length)], seed + k);
   });
-  if (lay.hearth) used.add(local(lay.hearth.x, lay.hearth.y).join(','));
-  // Empty corners away from the door become storage.
-  const dl = local(lay.door.x, lay.door.y);
-  for (const [cx, cy] of [
-    [0, 0],
-    [r.w - 1, 0],
-    [0, r.h - 1],
-    [r.w - 1, r.h - 1],
-  ]) {
-    if (kind === 'jail' || used.has(`${cx},${cy}`) || Math.abs(cx - dl[0]) + Math.abs(cy - dl[1]) <= 1) continue;
-    const ox = cx * T + WT + 1 + (cx ? 4 : 0);
-    const oy = cy * T + WT + 1 + (cy ? 4 : 0);
-    if (kind === 'weaver') woolPile(floor, ox, oy, seed + cx * 7 + cy);
-    else if (kind === 'trade') crates(floor, ox - (cx ? 3 : 0), oy - (cy ? 6 : 0), seed + cx * 7 + cy);
-    else storageCorner(floor, ox, oy, seed + cx * 7 + cy);
+  for (const f of plan.furniture ?? ([] as Furn[])) {
+    const [fx, fy] = local(f.x, f.y);
+    const fs = seed + fx * 7 + fy * 3;
+    switch (f.kind) {
+      case 'storage': {
+        const ox = fx * T + (fx === 0 ? WT + 1 : fx === r.w - 1 ? T - WT - 15 : 9);
+        const oy = fy * T + (fy === 0 ? WT + 1 : fy === r.h - 1 ? T - WT - 15 : 9);
+        if (kind === 'weaver') woolPile(floor, ox, oy, fs);
+        else if (kind === 'trade') crates(floor, ox - (fx ? 3 : 0), oy - (fy ? 6 : 0), fs);
+        else storageCorner(floor, ox, oy, fs);
+        break;
+      }
+      case 'chest': {
+        const put = placer(floor, fx, fy, f.facing, 9);
+        for (let v = 0; v < 6; v++) for (let u = 0; u < 9; u++) put(u, v + 1, u === 0 || v === 0 || u === 8 || v === 5 ? OUTLINE : (u === 3 || u === 5) ? 0x4a4642 : v === 1 ? 0x8a6440 : 0x6a4a2c);
+        break;
+      }
+      case 'cupboard':
+        cupboard(floor, fx, fy, f.facing, fs);
+        break;
+      case 'chair':
+        chair(floor, fx, fy, fs);
+        break;
+      case 'plant':
+        plant(floor, fx, fy, fx, fy, r.w, r.h, fs);
+        break;
+      case 'tapestry':
+        tapestry(floor, fx, fy, f.facing, fs);
+        break;
+      case 'candles':
+        candles(floor, fx, fy);
+        break;
+      case 'worktable':
+        worktable(floor, fx, fy, fs);
+        break;
+      case 'barrels':
+        barrels(floor, fx, fy, f.facing);
+        break;
+      case 'bench':
+        bench(floor, fx, fy);
+        break;
+    }
   }
+  void chest;
   const walls = new Pix(W, H);
-  drawWalls(walls, r, lay, rot, seed);
+  drawWalls(walls, r, lay, rot, seed, kind);
   return { floor: floor.toTexture(), walls: walls.toTexture() };
 }
 
@@ -789,7 +984,7 @@ export function penTextures(r: Rect, lay: PenLayout, rot: Rotation, seed: number
 
   // Fence: posts and two rails, on the wall layer.
   const fence = new Pix(W, H);
-  const segs = wallSegments(r, lay.gate, rot, 3);
+  const segs = wallSegments(r, { ...lay.gate, rot }, rot, 3);
   const X = r.x * TILE;
   const Y = r.y * TILE;
   for (const s of segs) {

@@ -1,6 +1,7 @@
 import { AnimatedSprite, Container, Graphics, Sprite, type Texture } from 'pixi.js';
 import { hash2 } from '../core/rng';
-import { type Building, type Colony, type HouseLayout, type Rect, type Site, ZONE_INFO, isShopKind, layoutHouse, layoutPen, layoutShop } from '../sim/colony';
+import { type Building, type Colony, type Rect, type Site, ZONE_INFO, isWalledKind, layoutHouse, layoutPen, sitePlan } from '../sim/colony';
+import { type RoomPlan, wallOf } from '../sim/rooms';
 import { Item } from '../sim/items';
 import { ART_SCALE, cropTextures, flameTextures, houseTextures, penTextures, torchTexture, wallSegments, type WallSeg } from './buildingArt';
 import { goodsArt } from './colonyArt';
@@ -49,6 +50,8 @@ export class ColonyRenderer {
   private lastView = '';
   /** A site being edited: corner handles are shown on it. */
   selectedSite = -1;
+  /** What a tap on the selected site changes, to highlight: doors, machines or shelves. */
+  editMode: 'doors' | 'machines' | 'shelves' | null = null;
   /** All wall pieces, in world pixels, for shadows. */
   wallSegs: WallSeg[] = [];
   /** Small things that cast shadows (torch stands). */
@@ -106,6 +109,7 @@ export class ColonyRenderer {
       for (const [x, y] of [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]]) g.circle(x, y, 1.6).fill({ color: col, alpha: 0.95 });
     }
     for (const s of c.stockpiles) {
+      if (s.shelf) continue;
       const r = px(s);
       g.rect(r.x, r.y, r.w, r.h).fill({ color: 0x2a1e12, alpha: 0.3 });
       for (let x = s.x; x <= s.x + s.w; x++) g.moveTo(x * TILE, r.y).lineTo(x * TILE, r.y + r.h);
@@ -123,7 +127,8 @@ export class ColonyRenderer {
     const live = new Set<number>();
     const add = (id: number, r: Rect & { kind: string; rot: Building['rot'] }, site: Site | null, b: Building | null): void => {
       live.add(id);
-      const key = `${r.kind}${r.x},${r.y},${r.w},${r.h},${r.rot},${site ? 's' : 'b'}`;
+      const sig = site && isWalledKind(site.kind) ? sitePlan(site).sig : (b?.plan?.sig ?? '');
+      const key = `${r.kind}${r.x},${r.y},${r.w},${r.h},${r.rot},${site ? 's' : 'b'}${sig}`;
       const old = this.views.get(id);
       if (old && old.key === key) return;
       if (old) this.dropView(id);
@@ -144,12 +149,7 @@ export class ColonyRenderer {
   }
 
   private makeHouse(id: number, r: Rect & { rot: Building['rot']; kind: string }, site: Site | null, b: Building | null): HouseView {
-    const shop = isShopKind(r.kind);
-    const lay: HouseLayout = b
-      ? { door: b.door, beds: b.beds, hearth: b.hearth, table: b.table, stations: b.shop?.stations }
-      : shop
-        ? layoutShop(r.kind as Building['kind'], r, r.rot)
-        : layoutHouse(r, r.rot);
+    const lay: RoomPlan = b?.plan ? { ...b.plan, beds: b.beds, table: b.table } : site ? sitePlan(site) : (layoutHouse(r, r.rot) as RoomPlan);
     const tex = houseTextures(r, lay, r.rot, id * 7919, r.kind);
     const floor = new Sprite(tex.floor);
     const walls = new Sprite(tex.walls);
@@ -159,7 +159,7 @@ export class ColonyRenderer {
     walls.scale.set(1 / ART_SCALE);
     this.floors.addChild(floor);
     this.wallLayer.addChild(walls);
-    const v: HouseView = { key: '', floor, walls, lights: [], segs: wallSegments(r, lay.door, r.rot) };
+    const v: HouseView = { key: '', floor, walls, lights: [], segs: wallSegments(r, lay.doors, r.rot) };
     if (site) {
       // Under construction: the floor appears as work goes on; walls rise faintly.
       const mask = new Graphics();
@@ -172,10 +172,14 @@ export class ColonyRenderer {
       if (lay.hearth) {
         v.lights.push(this.lights.add({ x: (lay.hearth.x + 0.5) * TILE, y: (lay.hearth.y + 0.5) * TILE, radius: Math.max(r.w, r.h) * TILE * 0.9, color: 0xffb070, intensity: 0.95, flicker: 1, seed: id }));
       }
-      // A lantern by the door outside.
-      const d = lay.door;
-      const out = r.rot === 0 ? [0, 1] : r.rot === 1 ? [-1, 0] : r.rot === 2 ? [0, -1] : [1, 0];
-      v.lights.push(this.lights.add({ x: (d.x + 0.5 + out[0] * 0.7) * TILE, y: (d.y + 0.5 + out[1] * 0.7) * TILE, radius: 3.2 * TILE, color: 0xffc888, intensity: 0.75, flicker: 0.4, seed: id + 5 }));
+      // A lantern by each door outside, and candlelight inside fine rooms.
+      lay.doors.forEach((d, k) => {
+        const out = d.rot === 0 ? [0, 1] : d.rot === 1 ? [-1, 0] : d.rot === 2 ? [0, -1] : [1, 0];
+        v.lights.push(this.lights.add({ x: (d.x + 0.5 + out[0] * 0.7) * TILE, y: (d.y + 0.5 + out[1] * 0.7) * TILE, radius: 3.2 * TILE, color: 0xffc888, intensity: 0.75, flicker: 0.4, seed: id + 5 + k }));
+      });
+      for (const f of lay.furniture) {
+        if (f.kind === 'candles') v.lights.push(this.lights.add({ x: (f.x + 0.5) * TILE, y: (f.y + 0.5) * TILE, radius: 2.6 * TILE, color: 0xffd090, intensity: 0.7, flicker: 0.7, seed: id + f.x * 3 + f.y }));
+      }
     }
     return v;
   }
@@ -266,8 +270,8 @@ export class ColonyRenderer {
         for (const w of wallSegments(s, pl.gate, s.rot, 3)) g.rect(w.x, w.y, w.w, w.h).stroke({ width: 0.8, color: BLUEPRINT, alpha: 0.95 });
         g.rect(pl.trough.x * TILE + 3, pl.trough.y * TILE + 5, TILE - 6, TILE - 10).stroke({ width: 0.6, color: BLUEPRINT, alpha: 0.7 });
       }
-      const lay = isShopKind(s.kind) ? layoutShop(s.kind, s, s.rot) : layoutHouse(s, s.rot);
-      if (s.kind === 'house' || isShopKind(s.kind)) for (const w of wallSegments(s, lay.door, s.rot)) g.rect(w.x, w.y, w.w, w.h).stroke({ width: 0.8, color: BLUEPRINT, alpha: 0.95 });
+      const lay = isWalledKind(s.kind) ? sitePlan(s) : (layoutHouse(s, s.rot) as RoomPlan);
+      if (isWalledKind(s.kind)) for (const w of wallSegments(s, lay.doors, s.rot)) g.rect(w.x, w.y, w.w, w.h).stroke({ width: 0.8, color: BLUEPRINT, alpha: 0.95 });
       if (s.kind === 'house' && p.construction < 0.05) {
         for (const b of lay.beds) {
           const vert = b.facing === 0 || b.facing === 2;
@@ -275,8 +279,9 @@ export class ColonyRenderer {
         }
         if (lay.hearth) g.circle((lay.hearth.x + 0.5) * TILE, (lay.hearth.y + 0.5) * TILE, 5).stroke({ width: 0.6, color: BLUEPRINT, alpha: 0.7 });
       }
-      if (isShopKind(s.kind) && p.construction < 0.05) {
+      if (isWalledKind(s.kind) && s.kind !== 'house' && p.construction < 0.05) {
         for (const st of lay.stations ?? []) g.rect(st.x * TILE + 2, st.y * TILE + 2, TILE - 4, TILE - 4).stroke({ width: 0.6, color: BLUEPRINT, alpha: 0.7 });
+        for (const q of lay.shelves) g.rect(q.x * TILE + 1.5, q.y * TILE + 1.5, TILE - 3, TILE - 3).stroke({ width: 0.5, color: 0xd8b878, alpha: 0.75 });
         if (lay.hearth) g.circle((lay.hearth.x + 0.5) * TILE, (lay.hearth.y + 0.5) * TILE, 5).stroke({ width: 0.6, color: BLUEPRINT, alpha: 0.7 });
       }
       // Delivered materials stacked in a corner, so you can see them arrive.
@@ -300,9 +305,31 @@ export class ColonyRenderer {
     const r = px(s);
     const rad = 7 / zoom;
     g.rect(r.x, r.y, r.w, r.h).stroke({ width: 2 / zoom, color: 0xffffff, alpha: 0.9 });
+    if (this.editMode && isWalledKind(s.kind)) this.drawEditable(g, s, zoom);
     for (const [x, y] of this.corners(s)) {
       g.circle(x, y, rad).fill({ color: 0x1a2a3a, alpha: 0.9 });
       g.circle(x, y, rad).stroke({ width: 2 / zoom, color: 0x8ac4ff });
+    }
+  }
+
+  /** In an edit mode, marks the tiles a tap can change and what is there now. */
+  private drawEditable(g: Graphics, s: Site, zoom: number): void {
+    const plan = sitePlan(s);
+    const mode = this.editMode;
+    const col = mode === 'doors' ? 0x7fe07f : mode === 'machines' ? 0x8ac4ff : 0xe8c878;
+    const lw = 1.2 / zoom;
+    const has = new Set<number>();
+    if (mode === 'doors') for (const d of plan.doors) has.add(d.y * 4096 + d.x);
+    else if (mode === 'machines') for (const st of plan.stations) has.add(st.y * 4096 + st.x);
+    else for (const q of plan.shelves) has.add(q.y * 4096 + q.x);
+    for (let y = s.y; y < s.y + s.h; y++) {
+      for (let x = s.x; x < s.x + s.w; x++) {
+        const on = has.has(y * 4096 + x);
+        const wall = wallOf(s, x, y) !== -1;
+        if (!on && mode !== 'shelves' && !wall) continue;
+        if (on) g.rect(x * TILE + 2, y * TILE + 2, TILE - 4, TILE - 4).fill({ color: col, alpha: 0.45 }).stroke({ width: lw * 1.5, color: col, alpha: 1 });
+        else g.rect(x * TILE + 3, y * TILE + 3, TILE - 6, TILE - 6).stroke({ width: lw, color: col, alpha: 0.45 });
+      }
     }
   }
 

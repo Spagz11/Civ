@@ -1,15 +1,18 @@
 import type { TileMap } from '../world/mapgen';
 import { Feature, Ground, isTree } from '../world/terrain';
-import { FOODS, ITEM_COUNT, Item, TILE_CAPACITY, isFood } from './items';
+import { FOODS, ITEM_COUNT, ITEM_NAMES, Item, TILE_CAPACITY, isFood } from './items';
+import { type Door, MACHINE_NAMES, MAX_DOORS, type RoomPlan, defaultDoor, doorProblem, furnishable, inside, maxMachines, outside, planRoom, wallOf } from './rooms';
 import { DAY_SECONDS, Season } from './time';
 
 export type ZoneKind = 'logging' | 'gathering' | 'quarry' | 'farm' | 'fishing';
-export type SiteKind = 'house' | 'torch' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail';
+export type SiteKind = 'house' | 'torch' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store';
 /** Buildings with workers inside: workshops and the trading post. */
 export const SHOP_KINDS: readonly SiteKind[] = ['trade', 'brewery', 'weaver', 'watch', 'jail'];
 export const isShopKind = (k: string): boolean => (SHOP_KINDS as readonly string[]).includes(k);
 /** Buildings with walls, a door, and a plan that can be stretched and turned. */
-export const isRoomKind = (k: string): boolean => k === 'house' || k === 'pen' || isShopKind(k);
+export const isRoomKind = (k: string): boolean => k === 'house' || k === 'pen' || k === 'store' || isShopKind(k);
+/** Walled rooms with doors (everything but pens and torches). */
+export const isWalledKind = (k: string): boolean => k === 'house' || k === 'store' || isShopKind(k);
 
 /** Which wall the door is in: 0 bottom, 1 left, 2 top, 3 right. */
 export type Rotation = 0 | 1 | 2 | 3;
@@ -61,6 +64,8 @@ export interface Zone extends Rect {
 
 export interface Stockpile extends Rect {
   id: number;
+  /** Set for a storehouse's shelves: the building's id. Only shelf tiles store. */
+  shelf?: number;
 }
 
 /** A building being built: clear the ground, bring materials, then build. */
@@ -76,6 +81,14 @@ export interface Site extends Rect {
   clearTotal: number; // features that had to be cleared at the start
   /** Pens: the animal chosen when it was planned. */
   species?: number;
+  /** Where the doors go (walled rooms). */
+  doors: Door[];
+  /** Machines, cells or counters the player placed; null leaves it to the plan. */
+  machines: Array<{ x: number; y: number }> | null;
+  /** A storehouse's shelves; null leaves it to the plan. */
+  shelves: Array<{ x: number; y: number }> | null;
+  /** 0 plain, 1 comfortable, 2 fine. */
+  furnish: number;
 }
 
 export interface Bed {
@@ -157,6 +170,9 @@ export interface Building extends Rect {
   pen: Pen | null;
   /** Workshops and the trading post. */
   shop: Shop | null;
+  /** Walled rooms: the full plan, doors, furniture and all. */
+  plan: RoomPlan | null;
+  doors: Door[];
 }
 
 /** A fenced pen for one kind of farm animal, worked by its herders. */
@@ -197,52 +213,46 @@ export const BUILDINGS: Record<SiteKind, BuildingSpec> = {
   trade: { name: 'Trading post', minW: 3, minH: 3, maxW: 6, maxH: 6, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 0.5 }, workPerTile: 20 },
   brewery: { name: 'Brewery', minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 0.75 }, workPerTile: 22 },
   weaver: { name: "Weaver's hall", minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 1.75 }, workPerTile: 20 },
+  store: { name: 'Storehouse', minW: 3, minH: 3, maxW: 10, maxH: 10, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 0.5 }, workPerTile: 16 },
   watch: { name: 'Watch house', minW: 3, minH: 3, maxW: 6, maxH: 6, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 1 }, workPerTile: 22 },
   jail: { name: 'Jail', minW: 3, minH: 3, maxW: 8, maxH: 8, costPerTile: { [Item.Wood]: 0.75, [Item.Stone]: 2 }, workPerTile: 26 },
 };
 
+/** Extra materials per tile for furnishing a room better. */
+export const FURNISH_COST: Array<Partial<Record<Item, number>>> = [{}, { [Item.Wood]: 0.6 }, { [Item.Wood]: 1, [Item.Stone]: 0.4, [Item.Cloth]: 0.12 }];
+/** Goods a storehouse shelf holds (a stockpile tile holds TILE_CAPACITY). */
+export const SHELF_CAPACITY = 80;
+
+/** Materials for a building of this kind, size and furnishing. */
+export function costOf(kind: SiteKind, area: number, furnish = 0): Partial<Record<Item, number>> {
+  const need: Partial<Record<Item, number>> = {};
+  const add = (per: Partial<Record<Item, number>>): void => {
+    for (const [k, v] of Object.entries(per)) need[Number(k) as Item] = (need[Number(k) as Item] ?? 0) + (v as number) * area;
+  };
+  add(BUILDINGS[kind].costPerTile);
+  if (furnishable(kind)) add(FURNISH_COST[furnish] ?? {});
+  for (const k of Object.keys(need)) need[Number(k) as Item] = Math.ceil(need[Number(k) as Item]!);
+  return need;
+}
+
+/** The plan for a site as it stands. */
+export function sitePlan(s: Site): RoomPlan {
+  return planRoom({ kind: s.kind, x: s.x, y: s.y, w: s.w, h: s.h, rot: s.rot, doors: s.doors, machines: s.machines, shelves: s.shelves, furnish: s.furnish });
+}
+
+/** The tiles just outside every door of a room or gate of a pen. */
+export function doorFronts(q: { kind: string; x: number; y: number; w: number; h: number; rot: Rotation; doors?: Door[] }): Array<{ x: number; y: number }> {
+  if (q.kind === 'torch') return [];
+  if (q.doors?.length) return q.doors.map(outside);
+  return [doorFront(q, q.rot)];
+}
+
 /** Guards a watch house can hold, from its size. */
 export const watchCap = (r: Rect): number => Math.max(2, Math.min(8, Math.floor((r.w * r.h) / 3)));
 
-/** A workshop's plan: the door, benches along the walls away from it, and a kettle fire for brewing. */
-export function layoutShop(kind: SiteKind, r: Rect, rot: Rotation): HouseLayout {
-  const base = layoutHouse(r, rot);
-  const hearth = kind === 'brewery' || kind === 'watch' ? base.hearth : null;
-  // Jail cells line the walls; a watch house has weapon racks.
-  const want = kind === 'trade' ? 1 : kind === 'jail' ? Math.max(1, Math.floor((r.w * r.h) / 3)) : kind === 'watch' ? Math.max(1, Math.min(3, Math.floor((r.w * r.h) / 6))) : Math.max(1, Math.min(4, Math.floor((r.w * r.h) / 5)));
-  const inward = (f: Facing): [number, number] => (f === 0 ? [0, 1] : f === 1 ? [-1, 0] : f === 2 ? [0, -1] : [1, 0]);
-  const taken = new Set<number>();
-  const key = (x: number, y: number): number => y * 4096 + x;
-  taken.add(key(base.door.x, base.door.y));
-  if (hearth) taken.add(key(hearth.x, hearth.y));
-  const inside = (x: number, y: number): boolean => x > r.x - 1 && y > r.y - 1 && x < r.x + r.w && y < r.y + r.h;
-  const stations: Station[] = [];
-  // Spots along the walls (not corners), farthest from the door first.
-  const edge: Array<{ x: number; y: number; facing: Facing }> = [];
-  for (let y = r.y; y < r.y + r.h; y++) {
-    for (let x = r.x; x < r.x + r.w; x++) {
-      const top = y === r.y;
-      const bottom = y === r.y + r.h - 1;
-      const left = x === r.x;
-      const right = x === r.x + r.w - 1;
-      if (!(top || bottom || left || right) || ((top || bottom) && (left || right))) continue;
-      edge.push({ x, y, facing: top ? 0 : bottom ? 2 : left ? 3 : 1 });
-    }
-  }
-  const far = (p: { x: number; y: number }): number => Math.abs(p.x - base.door.x) + Math.abs(p.y - base.door.y);
-  edge.sort((a, b) => far(b) - far(a) || a.x - b.x || a.y - b.y);
-  for (const p of edge) {
-    if (stations.length >= want) break;
-    const [dx, dy] = inward(p.facing);
-    const sx = p.x + dx;
-    const sy = p.y + dy;
-    if (far(p) <= 1 || !inside(sx, sy) || taken.has(key(p.x, p.y)) || taken.has(key(sx, sy))) continue;
-    stations.push({ x: p.x, y: p.y, facing: p.facing, standX: sx, standY: sy });
-    taken.add(key(p.x, p.y));
-    // Prisoners share the walkway in front of the cells.
-    if (kind !== 'jail') taken.add(key(sx, sy));
-  }
-  return { door: base.door, beds: [], hearth, table: kind === 'watch' ? base.table : null, stations };
+/** A workshop's plan with its door where the rotation says and machines placed automatically. */
+export function layoutShop(kind: SiteKind, r: Rect, rot: Rotation): RoomPlan {
+  return planRoom({ kind, x: r.x, y: r.y, w: r.w, h: r.h, rot });
 }
 
 /** A pen's gate sits mid-wall like a door; the trough just inside, beside the path in. */
@@ -267,58 +277,14 @@ export const ZONE_INFO: Record<ZoneKind, { name: string; verb: string; color: nu
   fishing: { name: 'Fishing spot', verb: 'Fishing', color: 0x4aa0e0, maxPerTiles: 8 },
 };
 
-/** The furniture plan for a house: door in the rotated wall, hearth opposite, beds along the walls. */
+/** A plain house's plan with its door where the rotation says. */
 export function layoutHouse(r: Rect, rot: Rotation): HouseLayout {
-  const { x, y, w, h } = r;
-  const midX = x + Math.floor(w / 2);
-  const midY = y + Math.floor(h / 2);
-  const door = rot === 0 ? { x: midX, y: y + h - 1 } : rot === 1 ? { x, y: midY } : rot === 2 ? { x: midX, y } : { x: x + w - 1, y: midY };
-  // Hearth against the wall opposite the door.
-  const hearth =
-    w * h >= 12
-      ? rot === 0
-        ? { x: midX, y, facing: 2 as Facing }
-        : rot === 1
-          ? { x: x + w - 1, y: midY, facing: 3 as Facing }
-          : rot === 2
-            ? { x: midX, y: y + h - 1, facing: 0 as Facing }
-            : { x, y: midY, facing: 1 as Facing }
-      : null;
-  const beds: Bed[] = [];
-  const cap = Math.max(1, Math.floor((w * h) / 2.5));
-  const sideways = rot === 0 || rot === 2; // door in a horizontal wall
-  // Walk the edge tiles, the wall facing the door first, then the sides.
-  const edge: Array<{ x: number; y: number; facing: Facing }> = [];
-  const add = (tx: number, ty: number): void => {
-    const top = ty === y;
-    const bottom = ty === y + h - 1;
-    const left = tx === x;
-    const right = tx === x + w - 1;
-    if (!(top || bottom || left || right)) return;
-    let facing: Facing;
-    if ((top || bottom) && (left || right)) facing = sideways ? (left ? 3 : 1) : top ? 0 : 2;
-    else facing = top ? 0 : bottom ? 2 : left ? 3 : 1;
-    edge.push({ x: tx, y: ty, facing });
-  };
-  for (let ty = y; ty < y + h; ty++) for (let tx = x; tx < x + w; tx++) add(tx, ty);
-  const far = (p: { x: number; y: number }): number => Math.abs(p.x - door.x) + Math.abs(p.y - door.y);
-  edge.sort((a, b) => far(b) - far(a));
-  for (const p of edge) {
-    if (beds.length >= cap) break;
-    if (far(p) <= 1) continue; // keep the doorway clear
-    if (hearth && Math.abs(p.x - hearth.x) + Math.abs(p.y - hearth.y) === 0) continue;
-    // A bed reaching out from the wall must not block the hearth's front.
-    beds.push({ x: p.x + 0.5, y: p.y + 0.5, owner: -1, facing: p.facing });
-  }
-  const iw = w - 2;
-  const ih = h - 2;
-  const table = iw >= 1 && ih >= 1 && w * h >= 16 ? { x: x + 1 + Math.floor((iw - Math.min(2, iw)) / 2), y: y + 1 + Math.floor((ih - 1) / 2), w: Math.min(2, iw), h: 1 } : null;
-  return { door, beds, hearth, table };
+  return planRoom({ kind: 'house', x: r.x, y: r.y, w: r.w, h: r.h, rot });
 }
 
 /** The tile just outside a building's door or gate. */
 export function doorFront(r: Rect, rot: Rotation): { x: number; y: number } {
-  const d = layoutHouse(r, rot).door;
+  const d = defaultDoor(r, rot);
   const out = rot === 0 ? [0, 1] : rot === 1 ? [-1, 0] : rot === 2 ? [0, -1] : [1, 0];
   return { x: d.x + out[0], y: d.y + out[1] };
 }
@@ -346,6 +312,8 @@ export class Colony {
   readonly zoneAt: Int16Array;
   readonly siteAt: Int16Array;
   readonly buildingAt: Int16Array;
+  /** 1 on storehouse shelves, which hold SHELF_CAPACITY. */
+  readonly shelfAt: Uint8Array;
   /** Who is harvesting or clearing this tile, so two people don't pick the same tree. */
   readonly claimedBy: Int32Array;
   /** Times a tile has been harvested (boulders run out). */
@@ -413,6 +381,7 @@ export class Colony {
     this.zoneAt = new Int16Array(N).fill(-1);
     this.siteAt = new Int16Array(N).fill(-1);
     this.buildingAt = new Int16Array(N).fill(-1);
+    this.shelfAt = new Uint8Array(N);
     this.claimedBy = new Int32Array(N).fill(-1);
     this.uses = new Uint8Array(N);
     this.regrowDay = new Uint16Array(N);
@@ -455,7 +424,7 @@ export class Colony {
       const inside = (p: { x: number; y: number }, q: Rect): boolean => p.x >= q.x && p.y >= q.y && p.x < q.x + q.w && p.y < q.y + q.h;
       for (const q of [...this.buildings, ...this.sites]) {
         if (q.kind === 'torch') continue;
-        if (inside(doorFront(q, q.rot), r)) return 'Blocks a door';
+        if (doorFronts(q).some((f) => inside(f, r))) return 'Blocks a door';
         if (rot !== undefined && r.w > 1 && inside(doorFront(r, rot), q)) return 'Its door would open into a wall';
       }
       if (rot !== undefined && r.w > 1) {
@@ -506,9 +475,9 @@ export class Colony {
   addSite(kind: SiteKind, r: Rect, rot: Rotation = 0): Site {
     const spec = BUILDINGS[kind];
     const area = r.w * r.h;
-    const need: Partial<Record<Item, number>> = {};
-    for (const [k, v] of Object.entries(spec.costPerTile)) need[Number(k) as Item] = Math.ceil((v as number) * area);
-    const s: Site = { ...r, id: this.nextId++, kind, need, delivered: {}, incoming: {}, rot, work: 0, workNeeded: spec.workPerTile * area, clearTotal: 0 };
+    const need = costOf(kind, area, 0);
+    const doors = isWalledKind(kind) ? [defaultDoor(r, rot)] : [];
+    const s: Site = { ...r, id: this.nextId++, kind, need, delivered: {}, incoming: {}, rot, work: 0, workNeeded: spec.workPerTile * area, clearTotal: 0, doors, machines: null, shelves: null, furnish: 0 };
     s.clearTotal = this.siteClearTiles(s).length;
     this.sites.push(s);
     this.paint(this.siteAt, r, s.id);
@@ -533,9 +502,10 @@ export class Colony {
     // Whatever stands in front of the door goes too, boulders included.
     const site = s as Site;
     if (site.kind && site.kind !== 'torch' && site.rot !== undefined && s.w > 1) {
-      const f = doorFront(s, site.rot);
-      const i = f.y * this.W + f.x;
-      if (f.x >= 0 && f.y >= 0 && f.x < this.W && f.y < this.H && this.map.feature[i] && !out.includes(i)) out.push(i);
+      for (const f of doorFronts(site)) {
+        const i = f.y * this.W + f.x;
+        if (f.x >= 0 && f.y >= 0 && f.x < this.W && f.y < this.H && this.map.feature[i] && !out.includes(i)) out.push(i);
+      }
     }
     return out;
   }
@@ -556,15 +526,11 @@ export class Colony {
     s.w = r.w;
     s.h = r.h;
     this.paint(this.siteAt, s, s.id);
-    for (const [k, v] of Object.entries(spec.costPerTile)) {
-      const it = Number(k) as Item;
-      s.need[it] = Math.ceil((v as number) * r.w * r.h);
-      const extra = (s.delivered[it] ?? 0) - (s.need[it] ?? 0);
-      if (extra > 0) {
-        s.delivered[it] = s.need[it];
-        this.drop(s.y * this.W + s.x, it, extra);
-      }
-    }
+    // A new size starts the inside plan afresh: one door where the rotation says.
+    if (isWalledKind(s.kind)) s.doors = [defaultDoor(s, s.rot)];
+    s.machines = null;
+    s.shelves = null;
+    this.recost(s);
     s.workNeeded = spec.workPerTile * r.w * r.h;
     s.clearTotal = Math.max(this.siteClearTiles(s).length, 0);
     this.version++;
@@ -590,8 +556,132 @@ export class Colony {
     this.paint(this.siteAt, s, s.id);
     if (why) return why;
     s.rot = next;
+    if (isWalledKind(s.kind)) s.doors = [defaultDoor(s, next)];
+    s.machines = null;
     this.version++;
     return null;
+  }
+
+  /** Works out a site's materials again (after a resize or new furnishing), returning any surplus. */
+  recost(s: Site): void {
+    s.need = costOf(s.kind, s.w * s.h, s.furnish);
+    for (const k of Object.keys(s.delivered)) {
+      const it = Number(k) as Item;
+      const extra = (s.delivered[it] ?? 0) - (s.need[it] ?? 0);
+      if (extra > 0) {
+        s.delivered[it] = s.need[it] ?? 0;
+        this.drop(s.y * this.W + s.x, it, extra);
+      }
+    }
+    this.version++;
+  }
+
+  /** Adds a door on a wall tile of a planned room, or takes one away. Returns why not, or null. */
+  toggleDoor(s: Site, x: number, y: number): string | null {
+    if (s.work > 0) return 'Construction has started';
+    const k = s.doors.findIndex((d) => d.x === x && d.y === y);
+    if (k >= 0) {
+      if (s.doors.length <= 1) return 'A building needs at least one door';
+      s.doors.splice(k, 1);
+      s.machines = s.machines?.filter((m) => !(m.x === x && m.y === y)) ?? null;
+      this.version++;
+      return null;
+    }
+    if (s.doors.length >= MAX_DOORS) return `At most ${MAX_DOORS} doors`;
+    const why = doorProblem(s, s.doors, x, y);
+    if (why) return why;
+    const rot = wallOf(s, x, y) as Rotation;
+    const d: Door = { x, y, rot };
+    const f = outside(d);
+    if (f.x < 0 || f.y < 0 || f.x >= this.W || f.y >= this.H) return 'It would open off the map';
+    const fi = f.y * this.W + f.x;
+    const g = this.map.ground[fi];
+    if (g === Ground.DeepWater || g === Ground.ShallowWater || g === Ground.Mountain) return 'It would open onto water or rock';
+    if (this.blocked[fi]) return 'It would open into the camp';
+    if ((this.buildingAt[fi] >= 0 && this.buildingById(this.buildingAt[fi])?.kind !== 'torch') || (this.siteAt[fi] >= 0 && this.siteAt[fi] !== s.id)) return 'It would open into a wall';
+    s.doors.push(d);
+    // Machines and shelves in the way give way to the door.
+    s.machines = s.machines?.filter((m) => Math.abs(m.x - x) + Math.abs(m.y - y) > 1) ?? null;
+    this.version++;
+    return null;
+  }
+
+  /** Places or removes a machine (vat, loom, cell…) on a wall tile of a planned building. */
+  toggleMachine(s: Site, x: number, y: number): string | null {
+    if (s.work > 0) return 'Construction has started';
+    // Start from the automatic plan the first time.
+    if (!s.machines) s.machines = sitePlan(s).stations.map((st) => ({ x: st.x, y: st.y }));
+    const k = s.machines.findIndex((m) => m.x === x && m.y === y);
+    const names = MACHINE_NAMES[s.kind] ?? ['machine', 'machines'];
+    if (k >= 0) {
+      if (s.machines.length <= 1) return `It needs at least one ${names[0]}`;
+      s.machines.splice(k, 1);
+      this.version++;
+      return null;
+    }
+    if (wallOf(s, x, y) === -1) return `${names[1][0].toUpperCase()}${names[1].slice(1)} stand against a wall, not in a corner`;
+    if (s.doors.some((d) => Math.abs(d.x - x) + Math.abs(d.y - y) <= 1)) return 'Too close to a door';
+    const max = maxMachines(s.kind, s);
+    if (s.machines.length >= max) return `Room for ${max} ${max === 1 ? names[0] : names[1]} at this size`;
+    const before = s.machines.length;
+    s.machines.push({ x, y });
+    if (sitePlan(s).stations.length <= before) {
+      s.machines.pop();
+      return `No room to work in front of it`;
+    }
+    this.version++;
+    return null;
+  }
+
+  /** Adds or removes a shelf on a tile of a planned storehouse. */
+  toggleShelf(s: Site, x: number, y: number): string | null {
+    if (s.work > 0) return 'Construction has started';
+    if (!s.shelves) s.shelves = sitePlan(s).shelves.map((q) => ({ ...q }));
+    const k = s.shelves.findIndex((q) => q.x === x && q.y === y);
+    if (k >= 0) {
+      s.shelves.splice(k, 1);
+      this.version++;
+      return null;
+    }
+    if (s.doors.some((d) => (d.x === x && d.y === y) || (inside(d).x === x && inside(d).y === y))) return 'Keep the doorway clear';
+    s.shelves.push({ x, y });
+    this.version++;
+    return null;
+  }
+
+  /** Changes how well a planned room will be furnished; more materials for finer. */
+  setFurnish(s: Site, level: number): void {
+    s.furnish = Math.max(0, Math.min(2, level));
+    this.recost(s);
+  }
+
+  /**
+   * Refurnishes a finished room, paying the extra from the stores. Returns why not, or the people
+   * who lost their bed (finer houses hold fewer beds).
+   */
+  refurnish(b: Building, level: number): string | number[] {
+    if (!b.plan) return 'Nothing to furnish';
+    level = Math.max(0, Math.min(2, level));
+    const area = b.w * b.h;
+    const now = costOf(b.kind, area, b.plan.furnish);
+    const next = costOf(b.kind, area, level);
+    const extra: Array<[Item, number]> = [];
+    for (const [k, v] of Object.entries(next)) {
+      const d = (v as number) - (now[Number(k) as Item] ?? 0);
+      if (d > 0) extra.push([Number(k) as Item, d]);
+    }
+    for (const [it, n] of extra) if (this.totals[it] < n) return `Needs ${extra.map(([i, m]) => `${m} ${ITEM_NAMES[i].toLowerCase()}`).join(', ')}`;
+    for (const [it, n] of extra) this.consume(it, n);
+    const plan = planRoom({ kind: b.kind, x: b.x, y: b.y, w: b.w, h: b.h, rot: b.rot, doors: b.doors, machines: b.plan.stations.map((st) => ({ x: st.x, y: st.y })), shelves: b.plan.shelves, furnish: level });
+    // Sleepers keep their beds in order; any beyond the new count are turned out.
+    const lost: number[] = [];
+    plan.beds.forEach((bed, k) => (bed.owner = b.beds[k]?.owner ?? -1));
+    for (let k = plan.beds.length; k < b.beds.length; k++) if (b.beds[k].owner >= 0) lost.push(b.beds[k].owner);
+    b.plan = plan;
+    b.beds = plan.beds;
+    b.table = plan.table;
+    this.version++;
+    return lost;
   }
 
   /** Removes a zone, stockpile or site covering a tile. Returns what was removed. */
@@ -615,7 +705,7 @@ export class Colony {
       return `${BUILDINGS[s.kind].name} construction`;
     }
     const pid = this.stockpileAt[i];
-    if (pid >= 0) {
+    if (pid >= 0 && !this.shelfAt[i]) {
       const p = this.stockpiles.find((q) => q.id === pid)!;
       this.stockpiles.splice(this.stockpiles.indexOf(p), 1);
       this.paint(this.stockpileAt, p, -1);
@@ -655,11 +745,16 @@ export class Colony {
 
   /** Space left on a stockpile tile for an item, counting promised deliveries. */
   spaceFor(i: number, it: Item): number {
-    if (this.stockpileAt[i] < 0 || this.blockedForStorage(i)) return 0;
+    if (this.stockpileAt[i] < 0 || (!this.shelfAt[i] && this.blockedForStorage(i))) return 0;
     const t = this.itemType[i];
     if (t !== Item.None && t !== it) return 0;
     if (t === Item.None && this.incoming[i] > 0 && this.pendingType[i] !== it) return 0;
-    return TILE_CAPACITY - this.itemAmt[i] - this.incoming[i];
+    return this.capOf(i) - this.itemAmt[i] - this.incoming[i];
+  }
+
+  /** How many goods a storage tile holds. */
+  capOf(i: number): number {
+    return this.shelfAt[i] ? SHELF_CAPACITY : TILE_CAPACITY;
   }
 
   private blockedForStorage(i: number): boolean {
@@ -676,8 +771,8 @@ export class Colony {
         for (let x = s.x; x < s.x + s.w; x++) {
           const i = y * this.W + x;
           if (this.spaceFor(i, it) <= 0) continue;
-          // Prefer topping up a pile of the same item over starting a new one.
-          const d = (x - fromX) ** 2 + (y - fromY) ** 2 - (this.itemType[i] === it ? 4 : 0);
+          // Prefer topping up a pile of the same item over starting a new one, and shelves indoors.
+          const d = (x - fromX) ** 2 + (y - fromY) ** 2 - (this.itemType[i] === it ? 4 : 0) - (this.shelfAt[i] ? 9 : 0);
           if (d < bestD) {
             bestD = d;
             best = i;
@@ -723,7 +818,7 @@ export class Colony {
       const g = this.map.ground[j];
       if (g === Ground.DeepWater || g === Ground.Mountain) return false;
       if (this.itemType[j] !== Item.None && this.itemType[j] !== it) return false;
-      if (this.stockpileAt[j] >= 0 && this.itemAmt[j] + amt + this.incoming[j] > TILE_CAPACITY) return false;
+      if (this.stockpileAt[j] >= 0 && this.itemAmt[j] + amt + this.incoming[j] > this.capOf(j)) return false;
       this.itemType[j] = it;
       this.itemAmt[j] += amt;
       this.totals[it] += amt;
@@ -759,7 +854,7 @@ export class Colony {
 
   /** Stores goods into a stockpile tile (the delivery a hauler promised). */
   store(i: number, it: number, amt: number): number {
-    const room = TILE_CAPACITY - this.itemAmt[i];
+    const room = this.capOf(i) - this.itemAmt[i];
     if (this.stockpileAt[i] < 0 || (this.itemType[i] !== Item.None && this.itemType[i] !== it) || room <= 0) return 0;
     const n = Math.min(room, amt);
     this.itemType[i] = it;
@@ -887,7 +982,8 @@ export class Colony {
   complete(s: Site): Building {
     this.sites.splice(this.sites.indexOf(s), 1);
     this.paint(this.siteAt, s, -1);
-    const lay: HouseLayout = s.kind === 'house' ? layoutHouse(s, s.rot) : isShopKind(s.kind) ? layoutShop(s.kind, s, s.rot) : { door: { x: s.x, y: s.y }, beds: [], hearth: null, table: null };
+    const plan = isWalledKind(s.kind) ? sitePlan(s) : null;
+    const lay: HouseLayout = plan ?? { door: { x: s.x, y: s.y }, beds: [], hearth: null, table: null };
     let shop: Shop | null = null;
     if (isShopKind(s.kind)) {
       const recipe = RECIPES.findIndex((rc) => rc.kind === s.kind);
@@ -899,9 +995,20 @@ export class Colony {
       lay.door = pl.gate;
       pen = { species: s.species ?? 0, keep: 6, wanted: 1, workers: [], feed: 0, products: 0, hungryDays: 0, fed: true, gate: pl.gate, trough: pl.trough };
     }
-    const b: Building = { id: s.id, kind: s.kind, x: s.x, y: s.y, w: s.w, h: s.h, rot: s.rot, beds: lay.beds, door: lay.door, hearth: lay.hearth, table: lay.table, heated: false, pen, shop };
+    const b: Building = { id: s.id, kind: s.kind, x: s.x, y: s.y, w: s.w, h: s.h, rot: s.rot, beds: lay.beds, door: lay.door, hearth: lay.hearth, table: lay.table, heated: false, pen, shop, plan, doors: plan?.doors ?? [] };
     this.buildings.push(b);
     this.paint(this.buildingAt, s, b.id);
+    if (plan && s.kind === 'store') {
+      // The shelves become storage, holding more than goods on the ground.
+      const st: Stockpile = { x: s.x, y: s.y, w: s.w, h: s.h, id: this.nextId++, shelf: b.id };
+      this.stockpiles.push(st);
+      for (const q of plan.shelves) {
+        const i = q.y * this.W + q.x;
+        this.stockpileAt[i] = st.id;
+        this.shelfAt[i] = 1;
+        if (this.loose.has(i)) this.loose.delete(i);
+      }
+    }
     this.version++;
     return b;
   }

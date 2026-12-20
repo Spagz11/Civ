@@ -9,7 +9,7 @@ dwarves, orcs, goblins, ratkin and the cat-folk Felari.
 
 ## Status
 
-Milestones 1 to 9 are done:
+Milestones 1 to 10 are done:
 
 - Start menu: starting race, bandit raids on or off, difficulty, world seed
 - **The continent:** each world seed grows a continent of about a hundred named provinces, with
@@ -98,6 +98,19 @@ Milestones 1 to 9 are done:
     until the guards round them up or a **festival** (coin and ale for everyone) calms them.
   - The **Order** button (or the mood chip at the top) opens the Happiness & law panel: the town's mood
     and law, what weighs on people, each people's mood and tastes, punishments and festivals.
+- **Rooms you lay out, furnished for you:** you decide the parts that matter and the rest is placed
+  where it suits that kind of room best.
+  - Tap a planned building and choose **Doors** to add doors on any wall (up to three) or take them
+    away. People walk in and out through every one of them.
+  - **Machines:** place a brewery's vats, a weaver's looms, the trading post's counter, the watch
+    house's weapon racks or the jail's cells along the walls yourself, or leave them where the plan puts them.
+  - **Storehouse:** a walled store whose **shelves** hold twice what open ground does. Shelves fill a
+    room in rows with aisles; tap the floor to add or remove them. Haulers fill shelves first.
+  - **Furnishing:** Plain, Comfortable or Fine. Beds, the hearth, the table and chairs, chests,
+    cupboards, plants, hangings, candles, workbenches and barrels arrange themselves around your doors
+    and machines. Finer rooms cost more wood, stone and cloth and hold fewer beds, but they make for
+    happier residents and faster workshops. A finished room can be furnished finer later from its card.
+  - Every room has a **quality**, from Bare to Splendid, shown on its card.
 - **Winter** in cold lands: each house burns firewood every day, the camp fire too; people who sleep
   cold lose warmth and then health
 - People eat from the stockpiles, sleep in a house bed if they have one (otherwise on a bedroll
@@ -105,6 +118,9 @@ Milestones 1 to 9 are done:
 - Dark, compact interface: stat chips, speed controls, a minimap you can tap to jump, a goods list,
   and an icon toolbar. While placing, one finger drags out the area and two fingers pan and zoom.
 
+![Placing doors and shelves in a planned storehouse](docs/screenshots/m10-shelves.png)
+![A storehouse with goods on its shelves](docs/screenshots/m10-store.png)
+![A finely furnished house: rug, table and chairs, hearth, plants and hangings](docs/screenshots/m10-fine.png)
 ![The Happiness & law panel during a riot](docs/screenshots/m9-panel.png)
 ![Prisoners in the jail's cells, a guard with his spear in the watch house](docs/screenshots/m9-jail.png)
 ![Rioters, flushed red, smashing the stores](docs/screenshots/m9-riot.png)
@@ -121,7 +137,7 @@ Milestones 1 to 9 are done:
 ![Houses, pens of sheep and cows, and the camp](docs/screenshots/m5-pens.png)
 ![Wheat, vegetables and clover](docs/screenshots/m5-crops.png)
 
-Next: milestone 10.
+Next: milestone 11.
 
 ## Develop
 
@@ -141,6 +157,6 @@ Testing aids: add `?day=47.5` to the URL to start on a given day (47 is winter, 
 | `src/world/` | Map generation, biomes, terrain and feature types, races, the continent (provinces, rivers, towns) and the region of towns you trade with |
 | `src/core/` | Random numbers, noise, and the color grade every texture passes through |
 | `src/render/` | Pixel-art generators (terrain, plants, people, animals), chunked terrain renderer, building art, people renderer, colony renderer (zones, fields, goods, blueprints, houses), light map, moving shadows, camera |
-| `src/sim/` | Game clock, people and their work, the colony (zones, crops, stockpiles, goods, construction), animals and pens, workshops, caravans and trade, sickness, wolves, bears and bandits, happiness, crime, guards and punishment, births and immigration, pathfinding, names |
+| `src/sim/` | Game clock, people and their work, the colony (zones, crops, stockpiles, goods, construction), animals and pens, room planning (doors, machines, shelves, furniture), workshops, caravans and trade, sickness, wolves, bears and bandits, happiness, crime, guards and punishment, births and immigration, pathfinding, names |
 | `src/ui/` | Start menu, site picker on the continent, in-game HUD, minimap, the World panel (region map and trade orders), styles |
 | `src/game.ts` | One running settlement: ties map, clock, camera and interface together |

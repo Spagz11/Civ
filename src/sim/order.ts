@@ -47,15 +47,17 @@ interface Temper {
   dislikes: RaceId[];
   /** How readily they turn to crime when unhappy. */
   crime: number;
+  /** How much a fine home means to them. */
+  comfort: number;
 }
 export const TEMPER: Record<RaceId, Temper> = {
-  human: { foods: [Item.Meat, Item.Vegetables], ale: 1, likes: ['dwarf'], dislikes: ['ratkin'], crime: 1 },
-  elf: { foods: [Item.Fruit, Item.Berries], ale: 0.5, likes: ['felari'], dislikes: ['orc', 'goblin', 'dwarf'], crime: 0.6 },
-  dwarf: { foods: [Item.Meat], ale: 1.7, likes: ['human'], dislikes: ['elf', 'goblin'], crime: 0.7 },
-  orc: { foods: [Item.Meat], ale: 1.2, likes: ['goblin'], dislikes: ['elf', 'dwarf'], crime: 1.3 },
-  goblin: { foods: [Item.Eggs, Item.Berries], ale: 1, likes: ['orc', 'ratkin'], dislikes: ['dwarf', 'elf'], crime: 1.6 },
-  ratkin: { foods: [Item.Grain, Item.Vegetables], ale: 0.8, likes: ['goblin'], dislikes: ['felari'], crime: 1.4 },
-  felari: { foods: [Item.Fish, Item.Milk], ale: 0.6, likes: ['elf', 'human'], dislikes: ['ratkin', 'orc'], crime: 0.9 },
+  human: { foods: [Item.Meat, Item.Vegetables], ale: 1, likes: ['dwarf'], dislikes: ['ratkin'], crime: 1, comfort: 1 },
+  elf: { foods: [Item.Fruit, Item.Berries], ale: 0.5, likes: ['felari'], dislikes: ['orc', 'goblin', 'dwarf'], crime: 0.6, comfort: 1.25 },
+  dwarf: { foods: [Item.Meat], ale: 1.7, likes: ['human'], dislikes: ['elf', 'goblin'], crime: 0.7, comfort: 1 },
+  orc: { foods: [Item.Meat], ale: 1.2, likes: ['goblin'], dislikes: ['elf', 'dwarf'], crime: 1.3, comfort: 0.6 },
+  goblin: { foods: [Item.Eggs, Item.Berries], ale: 1, likes: ['orc', 'ratkin'], dislikes: ['dwarf', 'elf'], crime: 1.6, comfort: 0.5 },
+  ratkin: { foods: [Item.Grain, Item.Vegetables], ale: 0.8, likes: ['goblin'], dislikes: ['felari'], crime: 1.4, comfort: 0.6 },
+  felari: { foods: [Item.Fish, Item.Milk], ale: 0.6, likes: ['elf', 'human'], dislikes: ['ratkin', 'orc'], crime: 0.9, comfort: 1.5 },
 };
 
 const JAIL_SECONDS = 3 * DAY_SECONDS;
@@ -199,7 +201,11 @@ export class Order {
     const fav = this.favorite[r];
     if (fav !== null) add(`Has ${ITEM_NAMES[fav].toLowerCase()} to eat`, 0.05);
     if (p.crime[i] === CrimeState.Jailed) add('Locked in a cell', -0.25);
-    else if (p.house[i] >= 0) add('Sleeps in a house', 0.08);
+    else if (p.house[i] >= 0) {
+      // A home's quality: its space, furnishing and hearth. Felari and elves care most.
+      const q = c.buildingById(p.house[i])?.plan?.quality ?? 0.4;
+      add(q < 0.3 ? 'Lives in a bare, cramped house' : q < 0.5 ? 'Sleeps in a house' : q < 0.7 ? 'Lives in a comfortable house' : 'Lives in a fine house', (0.02 + 0.14 * q) * t.comfort);
+    }
     else add('Sleeps rough on a bedroll', -0.08);
     if (p.warmth[i] < 0.5) add('Cold', -0.12);
     if (c.cold && c.clothed) add('Warm clothes', 0.04);

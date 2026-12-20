@@ -2,7 +2,7 @@ import { SEASON_NAMES, SPEEDS, Season, formatTimeOfDay, type CalendarDate } from
 import { h, toast } from './dom';
 import { Minimap } from './minimap';
 
-export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'torch' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
+export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'torch' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
 
 export interface Stocks {
   population: number;
@@ -129,6 +129,7 @@ const ICONS: Record<string, (cls?: string) => SVGSVGElement> = {
   mood: (c) => icon(['.aaaa.', 'abbbba', 'acbbca', 'abbbba', 'abccba', '.aaaa.'], { a: '#8a6a1a', b: '#e0c050', c: '#3a2a10' }, c),
   order: (c) => icon(['....a.....', '..aaaaaa..', '.b..a...b.', 'bbb.a..bbb', 'ccc.a..ccc', '....a.....', '....a.....', '....a.....', '..aaaaa...', '.ddddddd..'], { a: '#c8a050', b: '#8a6a3a', c: '#e0c050', d: '#5a4226' }, c),
   watch: (c) => icon(['....aa....', '...abba...', '..abbbba..', '.abbbbbba.', 'cccccccccc', '.d.eeee.d.', '.dfe..efd.', '.dfe..efd.', '.d.eeee.d.', 'dddddddddd'], { a: '#3a2a1a', b: '#6a6a72', c: '#4a2e1a', d: '#8a8478', e: '#b8b8c0', f: '#a03a2a' }, c),
+  store: (c) => icon(['aaaaaaaaaa', 'a.b.bc.b.a', 'addddddd.a', 'a.e.bb.f.a', 'addddddd.a', 'a.c.f.ee.a', 'addddddd.a', 'a.bb.c.f.a', 'addddddd.a', 'aaaaaaaaaa'], { a: '#3a2a1a', b: '#c8a060', c: '#8a5a32', d: '#7a5634', e: '#a8a39a', f: '#6a8a4a' }, c),
   jail: (c) => icon(['aaaaaaaaaa', 'abcbcbcbca', 'abcbcbcbca', 'abcbcbcbca', 'abcbcbcbca', 'abcbcbcbca', 'abcbcbcbca', 'abcbcbcbca', 'abcbcbcbca', 'aaaaaaaaaa'], { a: '#5a5650', b: '#2a2622', c: '#9a958a' }, c),
   remove: (c) => icon(['aa......aa', 'aaa....aaa', '.aaa..aaa.', '..aaaaaa..', '...aaaa...', '...aaaa...', '..aaaaaa..', '.aaa..aaa.', 'aaa....aaa', 'aa......aa'], { a: '#d8604a' }, c),
 };
@@ -155,6 +156,7 @@ const SUBMENUS: Record<'build' | 'zones', Array<{ tool: Tool; label: string }>> 
     { tool: 'weaver', label: 'Weaver' },
     { tool: 'watch', label: 'Watch' },
     { tool: 'jail', label: 'Jail' },
+    { tool: 'store', label: 'Store' },
     { tool: 'torch', label: 'Torch' },
   ],
   zones: [

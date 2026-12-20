@@ -17,7 +17,8 @@ import { fireTextures } from './render/sprites';
 import { ART_SCALE, cartTexture, fireRingTexture, tentTexture } from './render/buildingArt';
 import { TILE } from './render/tileArt';
 import { TerrainRenderer } from './render/terrainRenderer';
-import { BUILDINGS, CROPS, Colony, RECIPES, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isShopKind, layoutShop, watchCap, zoneCapacity } from './sim/colony';
+import { BUILDINGS, CROPS, Colony, RECIPES, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isWalledKind, layoutShop, SHELF_CAPACITY, sitePlan, watchCap, zoneCapacity } from './sim/colony';
+import { FURNISH_NAMES, MACHINE_NAMES, bedsFor, furnishable, qualityWord } from './sim/rooms';
 import { CaravanRenderer } from './render/caravanRenderer';
 import { Caravans, CaravanState } from './sim/trade';
 import { Region } from './world/region';
@@ -93,6 +94,8 @@ export class Game {
   private time = 0;
   private lastFullWarning = -999;
   private selection: Selection = null;
+  /** Editing a selected planned building: which of its parts taps change. */
+  private editMode: 'doors' | 'machines' | 'shelves' | null = null;
   private jobsOpen = false;
   // Placing
   private tool: Tool | null = null;
@@ -146,6 +149,7 @@ export class Game {
         else if (b?.pen) toast(this.uiRoot, `The pen is finished. Its herder will go out and catch wild ${SPECIES[b.pen.species].plural.toLowerCase()}.`, true, 4500);
         else if (s.kind === 'trade') toast(this.uiRoot, 'The trading post is open. Word will spread, and caravans will come. Set what to buy and sell under World ▸ Trade.', true, 5500);
         else if (s.kind === 'watch') toast(this.uiRoot, 'The watch house is manned. Its guards patrol the streets and catch criminals. Add guards in Jobs.', true, 5000);
+        else if (s.kind === 'store') toast(this.uiRoot, `The storehouse is finished, with ${b?.plan?.shelves.length ?? 0} shelves. Haulers will fill them first.`, true, 4000);
         else if (s.kind === 'jail') toast(this.uiRoot, `The jail is finished, with ${b?.shop?.stations.length ?? 0} cells.`, true, 4000);
         else if (b?.shop) toast(this.uiRoot, `The ${BUILDINGS[s.kind].name.toLowerCase()} is finished. Its worker will start ${RECIPES[b.shop.recipe].verb.toLowerCase()}.`, true, 4500);
         this.pop.assignJobs();
@@ -519,6 +523,7 @@ export class Game {
       weaver: "Weaver's hall",
       watch: 'Watch house',
       jail: 'Jail',
+      store: 'Storehouse',
       torch: 'Torch',
       stockpile: 'Stockpile',
       farm: 'Farm',
@@ -536,6 +541,7 @@ export class Game {
       weaver: "Drag out a weaver's hall, 3×3 to 7×7. Weavers turn wool into cloth.",
       watch: 'Drag out a watch house, 3×3 to 6×6. Its guards patrol and catch criminals.',
       jail: 'Drag out a jail, 3×3 to 8×8. Caught criminals serve their time in its cells.',
+      store: 'Drag out a storehouse, 3×3 to 10×10. Its shelves hold twice what open ground does.',
       torch: 'Tap where the torch should stand. It lights the night.',
       stockpile: 'Drag out an area for storing goods.',
       farm: 'Drag over open, fertile land. Sow in spring, harvest by autumn.',
@@ -550,7 +556,11 @@ export class Game {
       const size = `${r.w}×${r.h}`;
       if (t === 'house') {
         const cost = Object.entries(BUILDINGS.house.costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
-        detail = `${size} · ${Math.max(1, Math.floor((r.w * r.h) / 2.5))} beds · ${cost.join(', ')}`;
+        detail = `${size} · ${bedsFor(r, 0)} beds · ${cost.join(', ')}`;
+      } else if (t === 'store') {
+        const cost = Object.entries(BUILDINGS.store.costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
+        const shelves = layoutShop('store', r, this.placeRot).shelves.length;
+        detail = `${size} · ${shelves} shelves, holds ${shelves * SHELF_CAPACITY} · ${cost.join(', ')}`;
       } else if (t === 'pen') {
         const sp = SPECIES[this.nearestSpecies(r)];
         detail = `${size} · room for ${Math.max(2, Math.floor((r.w * r.h) / sp.space))} ${sp.plural.toLowerCase()} · ${Math.ceil(BUILDINGS.pen.costPerTile[Item.Wood]! * r.w * r.h)} wood`;
@@ -656,7 +666,7 @@ export class Game {
       const s = this.colony.addSite('pen', r, this.placeRot);
       s.species = this.nearestSpecies(r);
       toast(this.uiRoot, `Pen planned for ${SPECIES[s.species].plural.toLowerCase()}. Tap it to pick another animal.`);
-    } else if (t === 'trade' || t === 'brewery' || t === 'weaver' || t === 'watch' || t === 'jail') {
+    } else if (t === 'trade' || t === 'brewery' || t === 'weaver' || t === 'watch' || t === 'jail' || t === 'store') {
       if (t === 'trade' && (this.colony.tradingPost() || this.colony.sites.some((q) => q.kind === 'trade'))) {
         toast(this.uiRoot, 'One trading post is enough: caravans only stop at one.');
         return;
@@ -722,6 +732,8 @@ export class Game {
   private onTap(wx: number, wy: number): void {
     const tx = wx / TILE;
     const ty = wy / TILE;
+    // Editing a planned building's doors, machines or shelves: taps inside it change the plan.
+    if (this.editTap(tx, ty)) return;
     // People first: a tap near someone opens their card.
     const radius = Math.max(0.6, 10 / (this.camera.zoom * TILE));
     const foe = this.pickFoe(tx, ty, radius);
@@ -773,6 +785,10 @@ export class Game {
   }
 
   private select(sel: Selection): void {
+    if (this.editMode && !(sel?.kind === 'site' && this.selection?.kind === 'site' && sel.id === this.selection.id)) {
+      this.editMode = null;
+      this.colonyArt.editMode = null;
+    }
     this.selection = sel;
     this.people.selected = sel?.kind === 'person' ? sel.id : -1;
     this.animalArt.selected = sel?.kind === 'animal' ? sel.id : -1;
@@ -944,17 +960,44 @@ export class Game {
       const stage = c.siteStage(s);
       const needs = Object.entries(s.need).map(([k, v]) => `${Math.min(v as number, s.delivered[Number(k) as Item] ?? 0)}/${v} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
       const busy = stage === 'clearing' ? 'Clearing the ground' : stage === 'materials' ? 'Bringing materials' : 'Building';
+      const walled = isWalledKind(s.kind) && s.work === 0;
+      const plan = isWalledKind(s.kind) ? sitePlan(s) : null;
+      const machines = MACHINE_NAMES[s.kind];
+      const mode = this.editMode;
+      const modeBtn = (m: 'doors' | 'machines' | 'shelves', label: string) => ({
+        label: mode === m ? `✓ ${label}` : label,
+        onclick: () => this.setEditMode(mode === m ? null : m),
+        kind: mode === m ? ('primary' as const) : undefined,
+      });
+      const hint =
+        mode === 'doors'
+          ? 'Tap a wall to add a door (up to 3), tap a door to remove it'
+          : mode === 'machines'
+            ? `Tap along a wall to place ${machines?.[1] ?? 'machines'}, tap one to remove it`
+            : mode === 'shelves'
+              ? 'Tap the floor to add or remove shelves'
+              : isRoomKind(s.kind) && s.work === 0
+                ? 'Drag a corner to resize'
+                : '';
+      const sizeRow = (): [string, string] | null => {
+        if (!plan) return null;
+        if (s.kind === 'house') return ['Size', `${s.w}×${s.h} · ${plan.beds.length} bed${plan.beds.length === 1 ? '' : 's'} · ${qualityWord(plan.quality).toLowerCase()} (${Math.round(plan.quality * 100)}%)`];
+        if (s.kind === 'store') return ['Size', `${s.w}×${s.h} · ${plan.shelves.length} shelves, holds ${plan.shelves.length * SHELF_CAPACITY}`];
+        if (machines) return ['Size', `${s.w}×${s.h} · ${plan.stations.length} ${plan.stations.length === 1 ? machines[0] : machines[1]}`];
+        return ['Size', `${s.w}×${s.h}`];
+      };
+      const size = sizeRow();
       return {
-        key: `site${id}-${s.species ?? -1}`,
+        key: `site${id}-${s.species ?? -1}-${mode ?? ''}-${s.furnish}`,
         title: `${BUILDINGS[s.kind].name} construction`,
         titleColor: '#8ac4ff',
         rows: [
           ['Now', busy],
           ['Materials', needs.join(', ')],
-          ...(s.kind === 'house' ? [['Size', `${s.w}×${s.h} · ${Math.max(1, Math.floor((s.w * s.h) / 2.5))} beds`] as [string, string]] : []),
+          ...(size ? [size] : []),
+          ...(furnishable(s.kind) ? [['Furnishing', `${FURNISH_NAMES[s.furnish]}: furniture is placed where it suits best`] as [string, string]] : []),
           ...(s.kind === 'pen' ? [['Animal', `${SPECIES[s.species ?? 0].plural} (${this.animals.wildCount(s.species ?? 0)} wild nearby)`] as [string, string]] : []),
-          ...(isShopKind(s.kind) ? [['Size', `${s.w}×${s.h}`] as [string, string]] : []),
-          ...(isRoomKind(s.kind) && s.work === 0 ? [['Plan', 'Drag a corner to resize'] as [string, string]] : []),
+          ...(hint ? [['Plan', hint] as [string, string]] : []),
         ],
         bars: [
           ['Cleared', pr.cleared, '#8fb35a'],
@@ -962,6 +1005,10 @@ export class Game {
           ['Construction', pr.construction, '#5aa8ff'],
         ],
         buttons: [
+          ...(walled ? [modeBtn('doors', 'Doors')] : []),
+          ...(walled && machines ? [modeBtn('machines', machines[1][0].toUpperCase() + machines[1].slice(1))] : []),
+          ...(walled && s.kind === 'store' ? [modeBtn('shelves', 'Shelves')] : []),
+          ...(walled && furnishable(s.kind) ? [{ label: `${FURNISH_NAMES[s.furnish]} ▸`, onclick: () => this.cycleSiteFurnish(s) }] : []),
           ...(isRoomKind(s.kind) ? [{ label: '⟳ Turn', onclick: () => this.rotateSite(s) }] : []),
           ...(s.kind === 'pen' ? [{ label: 'Animal ▸', onclick: () => this.cycleSiteSpecies(s) }] : []),
           { label: 'Cancel', onclick: () => this.removeThing(s.y * c.W + s.x), kind: 'danger' as const },
@@ -974,16 +1021,19 @@ export class Game {
       if (b.kind === 'torch') return { key: `building${id}`, title: 'Torch', rows: [['Light', 'Burns from dusk until dawn']] };
       if (b.pen) return this.penCard(b.id);
       if (b.shop) return this.shopCard(b.id);
+      if (b.kind === 'store') return this.storeCard(b.id);
       const residents = b.beds.filter((bd) => bd.owner >= 0 && p.alive[bd.owner]).map((bd) => personName(p.raceId(bd.owner), p.seed[bd.owner]));
       return {
-        key: `building${id}`,
+        key: `building${id}-${b.plan?.furnish ?? 0}`,
         title: BUILDINGS[b.kind].name,
         rows: [
           ['Size', `${b.w}×${b.h}`],
           ['Beds', `${residents.length} of ${b.beds.length} taken`],
           ['Residents', residents.length ? residents.slice(0, 6).join(', ') + (residents.length > 6 ? '…' : '') : 'Nobody yet'],
+          ...this.roomRows(b.id),
           ...(c.cold ? [['Hearth', b.heated ? 'Warm: firewood burning' : 'Cold: no firewood!'] as [string, string]] : []),
         ],
+        buttons: this.furnishButtons(b.id),
       };
     }
     const s = c.stockpiles.find((q) => q.id === id);
@@ -1074,12 +1124,14 @@ export class Game {
           ['Coverage', `${Math.round(o.coverage() * 100)}%: one guard keeps about 20 people in line`],
           ['Wanted', `${o.wanted()} criminal${o.wanted() === 1 ? '' : 's'} at large`],
           ['Punishment', `${PUNISH_INFO[o.punishment].name} (change in Order)`],
+          ...this.roomRows(id),
         ],
         bars: [['Law', o.law, '#6a9ac8']],
         buttons: [
           { label: '− guard', onclick: () => this.changeWorkers(id, -1) },
           { label: '+ guard', onclick: () => this.changeWorkers(id, 1), kind: 'primary' },
           { label: 'Order', onclick: () => { this.select(null); this.orderOpen = true; this.refreshOrder(); } },
+          ...this.furnishButtons(id),
         ],
       };
     }
@@ -1116,8 +1168,9 @@ export class Game {
           ['Caravans', here.length ? `From ${here.join(', ')}, here now` : next ? `${next.town.name} in ${next.days} day${next.days === 1 ? '' : 's'}` : 'Word is spreading'],
           ...(last ? [['Last trade', `${last.town.name}: +${Math.round(last.earned)} / −${Math.round(last.spent)} coin`] as [string, string]] : []),
           ...(workers.length ? [] : [['Warning', 'Caravans need a trader here'] as [string, string]]),
+          ...this.roomRows(id),
         ],
-        buttons: [{ label: 'Trade orders', onclick: () => this.openWorld('trade'), kind: 'primary' }, ...workerBtns.map((x) => ({ ...x, kind: undefined }))],
+        buttons: [{ label: 'Trade orders', onclick: () => this.openWorld('trade'), kind: 'primary' }, ...workerBtns.map((x) => ({ ...x, kind: undefined })), ...this.furnishButtons(id)],
       };
     }
     const rec = RECIPES[shop.recipe];
@@ -1131,8 +1184,9 @@ export class Game {
     ];
     if (rec.output === Item.Ale) rows.push(['Ale ration', this.colony.aleRation ? `On: a cup for one in six each evening${this.colony.merry ? ' · spirits high' : ''}` : 'Off: all ale is kept for trade']);
     if (rec.output === Item.Cloth) rows.push(['Use', 'Warm clothes in cold winters; sells well']);
+    rows.push(...this.roomRows(id));
     return {
-      key: `shop${id}-${this.colony.aleRation}`,
+      key: `shop${id}-${this.colony.aleRation}-${b.plan?.furnish ?? 0}`,
       title: BUILDINGS[b.kind].name,
       titleColor: '#d8b070',
       rows,
@@ -1140,8 +1194,104 @@ export class Game {
       buttons: [
         ...workerBtns,
         ...(rec.output === Item.Ale ? [{ label: this.colony.aleRation ? 'Stop ale ration' : 'Serve ale', onclick: () => this.toggleAle() }] : []),
+        ...this.furnishButtons(id),
       ],
     };
+  }
+
+  /** Quality and furnishing rows for a finished room. */
+  private roomRows(id: number): Array<[string, string]> {
+    const b = this.colony.buildingById(id);
+    if (!b?.plan) return [];
+    const q = b.plan.quality;
+    const rows: Array<[string, string]> = [['Quality', `${qualityWord(q)} (${Math.round(q * 100)}%)${b.kind === 'house' ? ': residents are happier in finer homes' : ': finer workshops work faster'}`]];
+    if (furnishable(b.kind)) rows.push(['Furnishing', FURNISH_NAMES[b.plan.furnish]]);
+    return rows;
+  }
+
+  /** A button to furnish a finished room one step finer (paid from the stores). */
+  private furnishButtons(id: number): Array<{ label: string; onclick: () => void }> {
+    const b = this.colony.buildingById(id);
+    if (!b?.plan || !furnishable(b.kind) || b.plan.furnish >= 2) return [];
+    return [{ label: `Furnish: ${FURNISH_NAMES[b.plan.furnish + 1]}`, onclick: () => this.furnishBuilding(id) }];
+  }
+
+  private furnishBuilding(id: number): void {
+    const b = this.colony.buildingById(id);
+    if (!b?.plan) return;
+    const level = b.plan.furnish + 1;
+    const res = this.colony.refurnish(b, level);
+    if (typeof res === 'string') {
+      toast(this.uiRoot, res);
+      return;
+    }
+    // Finer houses hold fewer beds: whoever lost theirs looks for another.
+    const p = this.pop;
+    for (const who of res) if (p.alive[who]) p.house[who] = -1;
+    // The beds are rearranged around the new furniture: sleepers follow theirs.
+    for (const bed of b.beds) {
+      const who = bed.owner;
+      if (who < 0 || !p.alive[who] || p.house[who] !== b.id) continue;
+      p.bedX[who] = p.homeX[who] = bed.x;
+      p.bedY[who] = p.homeY[who] = bed.y;
+      p.bedFacing[who] = bed.facing;
+    }
+    if (res.length) p.assignBeds();
+    toast(this.uiRoot, `${BUILDINGS[b.kind].name} furnished: ${FURNISH_NAMES[level].toLowerCase()}.${res.length ? ` ${res.length} ${res.length === 1 ? 'resident moves' : 'residents move'} out for the space.` : ''}`);
+    this.refreshCard();
+  }
+
+  private storeCard(id: number): CardSpec | null {
+    const c = this.colony;
+    const b = c.buildingById(id);
+    if (!b?.plan) return null;
+    const held = new Map<number, number>();
+    let used = 0;
+    for (const sh of b.plan.shelves) {
+      const i = sh.y * c.W + sh.x;
+      if (c.itemAmt[i]) {
+        held.set(c.itemType[i], (held.get(c.itemType[i]) ?? 0) + c.itemAmt[i]);
+        used += c.itemAmt[i];
+      }
+    }
+    const cap = b.plan.shelves.length * SHELF_CAPACITY;
+    return {
+      key: `building${id}`,
+      title: 'Storehouse',
+      titleColor: '#d8b878',
+      rows: [
+        ['Holds', held.size ? [...held].sort((a, z) => z[1] - a[1]).map(([it, n]) => `${n} ${ITEM_NAMES[it].toLowerCase()}`).join(', ') : 'Nothing yet'],
+        ['Shelves', `${b.plan.shelves.length} · ${SHELF_CAPACITY} goods each, kept dry and safe`],
+        ['Doors', `${b.doors.length}`],
+      ],
+      bars: [['Full', cap ? used / cap : 0, '#d8b878']],
+    };
+  }
+
+  private setEditMode(m: 'doors' | 'machines' | 'shelves' | null): void {
+    this.editMode = m;
+    this.colonyArt.editMode = m;
+    this.refreshCard();
+  }
+
+  private cycleSiteFurnish(s: Site): void {
+    this.colony.setFurnish(s, (s.furnish + 1) % 3);
+    this.refreshCard();
+  }
+
+  /** A tap inside the selected planned building while editing it. True if handled. */
+  private editTap(tx: number, ty: number): boolean {
+    const m = this.editMode;
+    if (!m || this.selection?.kind !== 'site') return false;
+    const s = this.colony.siteById(this.selection.id);
+    if (!s) return false;
+    const x = Math.floor(tx);
+    const y = Math.floor(ty);
+    if (x < s.x || y < s.y || x >= s.x + s.w || y >= s.y + s.h) return false;
+    const why = m === 'doors' ? this.colony.toggleDoor(s, x, y) : m === 'machines' ? this.colony.toggleMachine(s, x, y) : this.colony.toggleShelf(s, x, y);
+    if (why) toast(this.uiRoot, why);
+    this.refreshCard();
+    return true;
   }
 
   private toggleAle(): void {

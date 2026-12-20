@@ -1206,7 +1206,7 @@ export class Population {
         }
         shop.input -= rec.inAmt;
         this.activity[i] = Activity.Working;
-        this.timer[i] = (rec.seconds * this.rng.range(0.9, 1.1)) / this.skill(i, 'crafting');
+        this.timer[i] = (rec.seconds * this.rng.range(0.9, 1.1)) / (this.skill(i, 'crafting') * (0.9 + 0.25 * (b.plan?.quality ?? 0.4)));
         return;
       }
       case Task.CraftFetch: {
@@ -1372,10 +1372,11 @@ export class Population {
   private completeSite(s: Site): void {
     const b = this.colony.complete(s);
     const W = this.map.width;
-    if (b.kind === 'house') {
+    if (b.plan) {
+      // Walls all round; people pass only through the doors. Machines and the hearth block the way.
       for (let y = b.y; y < b.y + b.h; y++) for (let x = b.x; x < b.x + b.w; x++) this.finder.room[y * W + x] = b.id;
-      this.finder.door[b.door.y * W + b.door.x] = 1;
-      // Furniture you can't walk through.
+      for (const d of b.doors) this.finder.door[d.y * W + d.x] = 1;
+      for (const st of b.plan.stations) this.finder.cost[st.y * W + st.x] = 0;
       if (b.hearth) this.finder.cost[b.hearth.y * W + b.hearth.x] = 0;
     }
     if (b.pen) {
@@ -1383,13 +1384,6 @@ export class Population {
       for (let y = b.y; y < b.y + b.h; y++) for (let x = b.x; x < b.x + b.w; x++) this.finder.room[y * W + x] = b.id;
       this.finder.door[b.pen.gate.y * W + b.pen.gate.x] = 1;
       this.finder.cost[b.pen.trough.y * W + b.pen.trough.x] = 0;
-    }
-    if (b.shop) {
-      // Walls and a door like a house; benches and the brewing fire can't be walked through.
-      for (let y = b.y; y < b.y + b.h; y++) for (let x = b.x; x < b.x + b.w; x++) this.finder.room[y * W + x] = b.id;
-      this.finder.door[b.door.y * W + b.door.x] = 1;
-      for (const st of b.shop.stations) this.finder.cost[st.y * W + st.x] = 0;
-      if (b.hearth) this.finder.cost[b.hearth.y * W + b.hearth.x] = 0;
     }
     // Give the new beds to people who have none.
     this.assignBeds();
