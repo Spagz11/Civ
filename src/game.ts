@@ -1760,9 +1760,9 @@ export class Game {
     const u = t.unlocks ?? [];
     const more = u.includes('lab') ? ' Laboratories can now be built (Build ▸ Lab).'
       : u.includes('fine') ? ' Rooms can now be finely furnished.'
-      : u.includes('tannery') ? ' Tanneries can now be built (Build ▸ Workshops).'
-      : u.includes('smithy') ? ' Smithies can now be built (Build ▸ Workshops).'
-      : u.includes('kiln') ? ' Brick kilns can now be built (Build ▸ Workshops).'
+      : u.includes('tannery') ? ' Tanneries can now be built (Industry menu).'
+      : u.includes('smithy') ? ' Smithies can now be built (Industry menu).'
+      : u.includes('kiln') ? ' Brick kilns can now be built (Industry menu).'
       : '';
     this.alertResearch(`Research finished: ${t.name}. ${t.text}.${more}`);
     this.researchTimer = 0;

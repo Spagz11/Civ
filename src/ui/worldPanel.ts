@@ -202,7 +202,7 @@ export class WorldPanel {
       const home = v.region.continent.provinceAt(v.region.home.x, v.region.home.y);
       kids.push(h('h5', {}, home ? home.name : 'The region'));
       kids.push(h('div', { class: 'note' }, `Your settlement. ${v.region.towns.length} nearby towns trade with you; the dim ones are too far.`));
-      if (!v.hasPost) kids.push(h('div', { class: 'warn' }, 'Build a trading post (Build ▸ Trading) and give it a trader: then caravans will come.'));
+      if (!v.hasPost) kids.push(h('div', { class: 'warn' }, 'Build a trading post (Industry ▸ Trading) and give it a trader: then caravans will come.'));
       else if (v.skill <= 0) kids.push(h('div', { class: 'warn' }, 'Nobody minds the trading post. Give it a trader in Jobs.'));
       kids.push(h('div', { class: 'note' }, 'Tap a town to see what it wants and what it sells.'));
       const list = [...v.region.towns].sort((a, b) => a.days - b.days);
@@ -269,7 +269,7 @@ export class WorldPanel {
       return row;
     });
     const note = !v.hasPost
-      ? h('div', { class: 'warn' }, 'No trading post yet. Build one (Build ▸ Trading) and give it a trader, and caravans will come to it.')
+      ? h('div', { class: 'warn' }, 'No trading post yet. Build one (Industry ▸ Trading) and give it a trader, and caravans will come to it.')
       : h('div', { class: 'note' }, 'Caravans buy what you store above “Sell above” and sell you goods until you have “Buy below”. Each caravan pays its own town’s prices; the best on offer are shown.');
     return h('div', { class: 'trade-wrap' }, note, h('div', { class: 'trade-table' }, head, ...rows));
   }

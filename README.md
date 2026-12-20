@@ -9,7 +9,7 @@ dwarves, orcs, goblins, ratkin and the cat-folk Felari.
 
 ## Status
 
-Milestones 1 to 11 are done:
+Milestones 1 to 12 are done:
 
 - Start menu: starting race, bandit raids on or off, difficulty, world seed
 - **The continent:** each world seed grows a continent of about a hundred named provinces, with
@@ -115,13 +115,41 @@ Milestones 1 to 11 are done:
   knowledge, which flows into whatever you have chosen in the **Research** panel. Elves and dwarves
   make the best scholars, orcs and goblins the worst, and finer rooms study faster. Knowledge made
   while nothing is chosen is saved up for later.
-  - 19 technologies in five branches: **Farming** (crop rotation, husbandry, irrigation, preserving,
+  - Technologies in six branches: **Farming** (crop rotation, husbandry, irrigation, preserving,
     calendars), **Industry** (better tools, guild crafts, bloomery iron), **Building** (joinery,
     masonry, architecture), **Society** (music, written law, herbal medicine, coinage, theatre) and
-    **Learning** (writing, natural philosophy, printing).
+    **Learning** (writing, natural philosophy, printing), plus **Military** (see Armies below).
   - Each one makes some work faster, cheers the town, strengthens the law, eases sickness, saves food
     or firewood. Some open up something new: **Joinery** allows Fine furnishing, and **Natural
     philosophy** lets you build a **laboratory**, whose philosophers research twice as fast.
+- **Seasons that change tree by tree:** leafy trees and berry bushes bud and blossom in spring, go
+  deep green in summer and pale in late summer, then each follows its own autumn path (to orange and
+  deep red, to brown, to gold), thins out and stands bare. Every tree runs up to a week early or late,
+  in patches across a grove, so the woods never turn at once. Snow drifts in over the first days of
+  winter and melts in early spring; snow and rain fall.
+- **Water:** people grow thirsty (more in summer) and walk to a **well** or a river or lake edge to drink.
+  Wells give clean water, which cheers people a little, and keep flowing when rivers freeze. Without
+  water people go thirsty, then sicken and die.
+- **Crafting:** the **Industry** menu holds the workshops: **carpenter** (wooden swords, spears, bows,
+  straw and wool beds), **tannery** (leather, leather armour), **smithy** (iron, iron swords, iron armour)
+  and **kiln** (bricks). Tap a workshop and use **+** and **−** on each item to queue it up; workers
+  fetch the materials and make the queue in order. Wheat harvests give straw, slaughtered beasts and
+  slain wolves give hides, quarries on ore give iron ore and on clay ground give clay.
+- **Upgrades:** people sleep on the floor until there are better beds. Straw and wool beds made at the
+  carpenter are fitted into houses on their own, best first, and better beds mean better rest. A
+  finished building's card offers **Walls: Stone** (after Masonry) and then **Walls: Brick** (after
+  Brick kilns): builders rebuild the walls while people go on living there, and finer walls make a
+  better room and need less firewood.
+- **Armies:** build **barracks** (weapon racks, room for 3 soldiers per rack) and **training grounds**
+  (dummies and archery butts) from the Build menu, then open **Army** on the toolbar.
+  - **Soldiers** serve full time: they drill, guard and patrol as police, and fight first.
+  - The **reserve** keeps working, but a few at a time leave for three-day stints at the training
+    grounds. **Mobilise reserve** calls them all up; **Stand down** sends them back to work.
+  - Skill fades slowly without training. Soldiers take the best weapons and armour in store: a club
+    by default, then wooden swords, spears (longer reach), bows (shoot from range), iron swords,
+    leather and iron armour. More soldiers need more barracks and grounds.
+  - The new **Military** research branch unlocks spears, archery, drill, iron swords, armour and
+    tactics; **Industry** gains tanning, smelting and brick kilns.
 - **Winter** in cold lands: each house burns firewood every day, the camp fire too; people who sleep
   cold lose warmth and then health
 - People eat from the stockpiles, sleep in a house bed if they have one (otherwise on a bedroll
@@ -129,6 +157,15 @@ Milestones 1 to 11 are done:
 - Dark, compact interface: stat chips, speed controls, a minimap you can tap to jump, a goods list,
   and an icon toolbar. While placing, one finger drags out the area and two fingers pan and zoom.
 
+![The Army panel: soldiers, reserve and the store of arms](docs/screenshots/m12a-panel1.png)
+![Training grounds with dummies and archery butts](docs/screenshots/m12a-training.png)
+![A carpenter's queue](docs/screenshots/m12c-card1.png)
+![A smithy: forge and anvil](docs/screenshots/m12c-smithy.png)
+![A house rebuilt in brick](docs/screenshots/m12u-brick.png)
+![Autumn: every tree on its own path](docs/screenshots/m12-autumn.png)
+![Winter: bare trees and snow drifts](docs/screenshots/m12-winter.png)
+![A well](docs/screenshots/m12-water-well.png)
+![The Research panel with the Military branch](docs/screenshots/m12-research.png)
 ![The Research panel](docs/screenshots/m11-panel.png)
 ![A library: desks, bookcases and a rug](docs/screenshots/m11-library.png)
 ![A laboratory with flasks and retorts](docs/screenshots/m11-lab.png)
@@ -151,7 +188,7 @@ Milestones 1 to 11 are done:
 ![Houses, pens of sheep and cows, and the camp](docs/screenshots/m5-pens.png)
 ![Wheat, vegetables and clover](docs/screenshots/m5-crops.png)
 
-Next: milestone 12.
+Next: milestone 13.
 
 ## Develop
 
@@ -171,6 +208,6 @@ Testing aids: add `?day=47.5` to the URL to start on a given day (47 is winter, 
 | `src/world/` | Map generation, biomes, terrain and feature types, races, the continent (provinces, rivers, towns) and the region of towns you trade with |
 | `src/core/` | Random numbers, noise, and the color grade every texture passes through |
 | `src/render/` | Pixel-art generators (terrain, plants, people, animals), chunked terrain renderer, building art, people renderer, colony renderer (zones, fields, goods, blueprints, houses), light map, moving shadows, camera |
-| `src/sim/` | Game clock, people and their work, the colony (zones, crops, stockpiles, goods, construction), animals and pens, room planning (doors, machines, shelves, furniture), research and technologies, workshops, caravans and trade, sickness, wolves, bears and bandits, happiness, crime, guards and punishment, births and immigration, pathfinding, names |
+| `src/sim/` | Game clock, people and their work, the colony (zones, crops, stockpiles, goods, construction), animals and pens, room planning (doors, machines, shelves, furniture), research and technologies, workshops and crafting queues, building upgrades, the army (soldiers, reserve, training, arms), thirst and wells, weather, caravans and trade, sickness, wolves, bears and bandits, happiness, crime, guards and punishment, births and immigration, pathfinding, names |
 | `src/ui/` | Start menu, site picker on the continent, in-game HUD, minimap, the World panel (region map and trade orders), styles |
 | `src/game.ts` | One running settlement: ties map, clock, camera and interface together |
