@@ -57,15 +57,21 @@ const BASE: Record<number, RGB[]> = {
   [Ground.DeepWater]: pal('#213f51', '#25465a', '#294d62', '#2e556a'),
 };
 const SNOW = pal('#b9c3cf', '#d3d9e0', '#e2e6ea', '#eef1f3');
+/** Snow on open ground is drawn by the terrain renderer, in drifts across tiles. */
+const groundSnowInRenderer = true;
+/** Snow colors, packed, dark (shadowed drift edge) to bright. */
+export const SNOW_PACKED = SNOW.map((c) => pack(c));
 const ICE = pal('#8fb0bf', '#a0bdca', '#b1cad5', '#c4d7df');
 
 const VEGETATED = new Set<number>([Ground.Grass, Ground.Meadow, Ground.ForestFloor, Ground.Tundra, Ground.Marsh]);
 
 /** How much snow lies on open ground in winter for this biome (0..1). */
 export function snowCover(biome: Biome, season: Season): number {
-  if (season !== Season.Winter) return 0;
-  return smoothstep(0.25, 0.75, biome.winter);
+  if (season !== Season.Winter && season !== Season.Spring) return 0;
+  return smoothstep(0.12, 0.62, biome.winter) * snowK;
 }
+/** How far the snow has built up (winter) or is left (early spring), 0..1; set while building art. */
+let snowK = 1;
 
 function groundPalette(g: number, season: Season, biome: Biome): RGB[] {
   let p = BASE[g].map((c) => [...c] as RGB);
@@ -261,7 +267,7 @@ function makeGround(art: number, season: Season, biome: Biome, variant: number):
 
   // Snow on top of the ground.
   let cover = isPeak ? 0.88 : 0;
-  if (!isPeak && !isIce && g !== Ground.ShallowWater && g !== Ground.DeepWater) {
+  if (!isPeak && !isIce && g !== Ground.ShallowWater && g !== Ground.DeepWater && !groundSnowInRenderer) {
     cover = snowCover(biome, season);
     if (g === Ground.Mountain) cover = Math.min(1, cover * 1.1);
     if (g === Ground.Marsh) cover *= 0.8;
@@ -673,9 +679,12 @@ export interface SeasonArt {
   ground: Pixels[][];
   /** feature[feature][variant] -> 32 x 32 pixels (alpha 0 = empty, SHADOW_ALPHA = shadow) */
   feature: Pixels[][];
+  /** leaf[feature][variant][Leaf] for deciduous trees in lands with a winter; empty elsewhere. */
+  leaf: Pixels[][][];
 }
 
-export function buildSeasonArt(season: Season, biome: Biome): SeasonArt {
+export function buildSeasonArt(season: Season, biome: Biome, snow = season === Season.Winter ? 1 : 0): SeasonArt {
+  snowK = snow;
   const ground: Pixels[][] = [];
   for (let a = 0; a < ART_COUNT; a++) {
     ground.push([]);
@@ -694,5 +703,171 @@ export function buildSeasonArt(season: Season, biome: Biome): SeasonArt {
       feature[f].push(px);
     }
   }
-  return { season, ground, feature };
+  const leaf: Pixels[][][] = [];
+  if (biome.winter >= 0.1) {
+    for (const f of DECIDUOUS) {
+      leaf[f] = [];
+      for (let v = 0; v < FVARIANTS; v++) {
+        leaf[f][v] = [];
+        for (let k = 0; k < LEAF_COUNT; k++) {
+          const px = makeLeafy(f, v, k as Leaf, snowCover(biome, season));
+          gradeBuffer(px, SHADOW_ALPHA);
+          leaf[f][v].push(px);
+        }
+      }
+    }
+  }
+  return { season, ground, feature, leaf };
+}
+
+// ---------- deciduous trees through the year ----------
+
+/** The looks a deciduous tree passes through. Each tree takes its own path, at its own pace. */
+export enum Leaf {
+  Bud,
+  Blossom,
+  Spring,
+  Summer,
+  Summer2,
+  Pale,
+  Yellow,
+  Gold,
+  LightOrange,
+  DeepOrange,
+  Red,
+  Crimson,
+  Brown,
+  ThinWarm,
+  ThinGold,
+  ThinBrown,
+  Bare,
+}
+export const LEAF_COUNT = 17;
+export const DECIDUOUS: readonly Feature[] = [Feature.TreeBroadleaf, Feature.TreeBirch, Feature.FruitTree, Feature.BerryBush];
+export const isDeciduous = (f: number): boolean => f === Feature.TreeBroadleaf || f === Feature.TreeBirch || f === Feature.FruitTree || f === Feature.BerryBush;
+
+const LEAF_PAL: Partial<Record<Leaf, RGB[]>> = {
+  [Leaf.Spring]: LEAVES.spring,
+  [Leaf.Blossom]: LEAVES.spring,
+  [Leaf.Summer]: LEAVES.summer,
+  [Leaf.Summer2]: LEAVES.summer2,
+  [Leaf.Pale]: pal('#34461c', '#455a22', '#5a702c', '#728838', '#8fa24c'),
+  [Leaf.Yellow]: LEAVES.yellow,
+  [Leaf.Gold]: LEAVES.birchAutumn,
+  [Leaf.LightOrange]: pal('#56380f', '#764e16', '#986820', '#bc882e', '#d8a846'),
+  [Leaf.DeepOrange]: LEAVES.orange,
+  [Leaf.Red]: LEAVES.red,
+  [Leaf.Crimson]: pal('#341014', '#4a1418', '#641c20', '#82262a', '#a03436'),
+  [Leaf.Brown]: LEAVES.brown,
+  [Leaf.ThinWarm]: pal('#4a1c10', '#6a2c16', '#8a421e', '#a85a28', '#c07834'),
+  [Leaf.ThinGold]: pal('#5a4a12', '#7a6416', '#9a8020', '#b89c30', '#d0b84a'),
+  [Leaf.ThinBrown]: LEAVES.brown,
+};
+
+/** A deciduous tree or bush in one of its looks: the same shape all year, only the leaves change. */
+function makeLeafy(f: Feature, variant: number, look: Leaf, snow: number): Pixels {
+  const buf = new Uint32Array(FSIZE * FSIZE);
+  const seed = f * 977 + variant * 31 + 5;
+  const rnd = (k: number): number => hash2(variant, k, seed);
+  const size = SIZES[(variant * 5 + f) % SIZES.length];
+  const bush = f === Feature.BerryBush;
+  const birch = f === Feature.TreeBirch;
+  const R = bush ? 3.8 * (0.8 + size * 0.3) : (f === Feature.FruitTree ? 5.2 : birch ? 5 : 7) * size;
+  const lobes = bush
+    ? makeLobes(R, 3 + Math.floor(rnd(3) * 3), rnd, 0.6).map((l) => ({ ...l, x: l.x + (rnd(40) - 0.5) * 6, y: l.y + (rnd(41) - 0.5) * 6 }))
+    : makeLobes(R, birch ? 6 : 4 + Math.floor(rnd(3) * 3), rnd, birch ? 0.6 : 0.5);
+  const branchR = R * (bush ? 1.1 : 1.2);
+  if (look === Leaf.Bare || look === Leaf.Bud) {
+    bareBranches(buf, branchR, rnd, look === Leaf.Bare ? snow : 0, seed);
+    if (birch) fput(buf, FC, FC - 1, pack(hex('#d8d4c8')));
+    if (look === Leaf.Bud) {
+      // The first green: tiny leaves at the tips of the twigs.
+      for (let y = 0; y < FSIZE; y++) for (let x = 0; x < FSIZE; x++) if (solid(fget(buf, x, y)) && hash2(x, y, seed + 21) < 0.35) fput(buf, x, y, pack(LEAVES.spring[3 + (hash2(x, y, seed + 22) < 0.5 ? 1 : 0)]));
+    }
+    return buf;
+  }
+  const thin = look === Leaf.ThinWarm || look === Leaf.ThinGold || look === Leaf.ThinBrown;
+  const shades = LEAF_PAL[look] ?? LEAVES.summer;
+  if (thin) {
+    // Half the leaves are down: branches show through what is left.
+    bareBranches(buf, branchR, rnd, 0, seed);
+    const keep = (x: number, y: number): boolean => hash2(x >> 1, y >> 1, seed + 13) < 0.42;
+    const tmp = new Uint32Array(FSIZE * FSIZE);
+    canopy(tmp, lobes, shades, seed, 0.3);
+    for (let y = 0; y < FSIZE; y++) for (let x = 0; x < FSIZE; x++) if (solid(tmp[y * FSIZE + x]) && keep(x, y)) buf[y * FSIZE + x] = tmp[y * FSIZE + x];
+    return buf;
+  }
+  const sh = bush ? 1.5 : R * 0.4 + 1.5;
+  castShadow(buf, (x, y) => lobeDepth(lobes, x, y).depth > 0, sh, sh);
+  canopy(buf, lobes, shades, seed, bush ? 0.1 : birch ? 0.35 : look === Leaf.Spring ? 0.2 : 0.08);
+  // Flecks of the next colour, so a turning tree is never one flat tone.
+  const fleck = look === Leaf.Pale ? LEAVES.yellow : look === Leaf.Yellow ? LEAF_PAL[Leaf.LightOrange]! : look === Leaf.LightOrange ? LEAVES.orange : look === Leaf.DeepOrange ? LEAVES.red : look === Leaf.Gold ? LEAVES.yellow : null;
+  if (fleck) for (let y = 0; y < FSIZE; y++) for (let x = 0; x < FSIZE; x++) if (solid(fget(buf, x, y)) && hash2(x >> 1, y >> 1, seed + 31) < 0.18) fput(buf, x, y, pack(fleck[3]));
+  if (look === Leaf.Blossom || (f === Feature.FruitTree && look !== Leaf.Spring)) {
+    const fruit =
+      look === Leaf.Blossom ? ['#f2dce4', '#ffffff', '#e8b8c8'] : look === Leaf.Summer || look === Leaf.Summer2 ? ['#c6402e', '#e0603a'] : look === Leaf.Pale || look === Leaf.Yellow ? ['#d9862e', '#e8b040'] : [];
+    for (let k = 0; k < fruit.length * (look === Leaf.Blossom ? 7 : 4); k++) {
+      const a = rnd(k + 80) * Math.PI * 2;
+      const d = rnd(k + 90) * R * 0.85;
+      const x = FC + Math.cos(a) * d;
+      const y = FC + Math.sin(a) * d;
+      if (solid(fget(buf, Math.floor(x), Math.floor(y)))) fput(buf, x, y, pack(hex(fruit[k % fruit.length])));
+    }
+  }
+  if (bush && (look === Leaf.Summer || look === Leaf.Summer2 || look === Leaf.Pale)) {
+    const berry = variant % 2 ? '#c03a40' : '#5a5fb0';
+    for (let k = 0; k < 7; k++) {
+      const x = FC + (rnd(k + 10) - 0.5) * R * 2;
+      const y = FC + (rnd(k + 20) - 0.5) * R * 2;
+      if (solid(fget(buf, Math.floor(x), Math.floor(y)))) fput(buf, x, y, pack(hex(berry)));
+    }
+  }
+  return buf;
+}
+
+/** Autumn paths: the colours a tree passes through after the late-summer pale green. */
+const PATHS: Leaf[][] = [
+  [Leaf.Pale, Leaf.LightOrange, Leaf.DeepOrange, Leaf.Red, Leaf.Crimson, Leaf.ThinWarm], // maple: to deep red
+  [Leaf.Pale, Leaf.Yellow, Leaf.LightOrange, Leaf.DeepOrange, Leaf.ThinWarm], // to orange
+  [Leaf.Pale, Leaf.Yellow, Leaf.Brown, Leaf.Brown, Leaf.ThinBrown], // oak: dull brown, clinging on
+  [Leaf.Pale, Leaf.Yellow, Leaf.Gold, Leaf.ThinGold], // birch, aspen: pure gold
+  [Leaf.Pale, Leaf.LightOrange, Leaf.Red, Leaf.ThinWarm], // quick to red
+];
+
+/**
+ * Which look a deciduous tree has on a day of the year (0..59, fractional). Every tree has its own
+ * autumn path and runs early or late; neighbours run alike, so groves turn in patches.
+ * Returns -1 where trees stay green all year.
+ */
+export function leafLook(f: number, tx: number, ty: number, seed: number, day: number, winter: number): Leaf | -1 {
+  if (winter < 0.1) return -1;
+  const h = hash2(tx, ty, seed + 301);
+  const grove = hash2(tx >> 3, ty >> 3, seed + 302);
+  // Days early (negative) or late (positive): up to a week either way.
+  const off = (h - 0.5) * 7 + (grove - 0.5) * 5;
+  const path =
+    f === Feature.TreeBirch
+      ? PATHS[hash2(tx, ty, seed + 303) < 0.8 ? 3 : 1]
+      : f === Feature.BerryBush
+        ? PATHS[hash2(tx, ty, seed + 303) < 0.6 ? 4 : 0]
+        : f === Feature.FruitTree
+          ? PATHS[hash2(tx, ty, seed + 303) < 0.5 ? 1 : 3]
+          : PATHS[[0, 0, 1, 1, 2, 3, 4, 0][Math.floor(hash2(tx, ty, seed + 303) * 8)]];
+  // Milder lands keep their leaves longer and green sooner.
+  const mild = winter < 0.3 ? 3 : 0;
+  const t = day - off * (day > 40 || day < 10 ? 0.6 : day > 24 ? 0.7 : 1);
+  // Spring: buds, then fresh leaves (fruit trees blossom first).
+  if (t < 1.5 - mild) return Leaf.Bare;
+  if (t < 4 - mild) return Leaf.Bud;
+  if (t < 8 && f === Feature.FruitTree) return Leaf.Blossom;
+  if (t < 13) return Leaf.Spring;
+  // Summer: deep green, two shades.
+  if (t < 28) return hash2(tx, ty, seed + 304) < 0.35 ? Leaf.Summer2 : Leaf.Summer;
+  // Late summer: the green fades before any colour shows.
+  if (t < 32) return Leaf.Pale;
+  // Late summer to the end of autumn: the path, then bare.
+  const end = 46 + mild + (path[path.length - 1] === Leaf.ThinBrown ? 2 : 0);
+  if (t >= end) return Leaf.Bare;
+  const k = 1 + Math.floor(((t - 32) / (end - 32)) * (path.length - 1));
+  return path[Math.max(1, Math.min(path.length - 1, k))];
 }

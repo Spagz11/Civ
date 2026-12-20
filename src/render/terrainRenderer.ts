@@ -5,7 +5,8 @@ import type { TileMap } from '../world/mapgen';
 import { GROUND_BLEND_PRIORITY, Ground, isTree, isWater } from '../world/terrain';
 import { Season } from '../sim/time';
 import { gradeBuffer } from '../core/palette';
-import { ART_ICE, ART_SNOWPEAK, FSIZE, FVARIANTS, SHADOW_ALPHA, TILE, VARIANTS, buildSeasonArt, type SeasonArt } from './tileArt';
+import { ART_ICE, ART_SNOWPEAK, FSIZE, FVARIANTS, SHADOW_ALPHA, TILE, VARIANTS, SNOW_PACKED, buildSeasonArt, isDeciduous, leafLook, snowCover, type SeasonArt } from './tileArt';
+import { DAYS_PER_SEASON } from '../sim/time';
 
 export const CHUNK_TILES = 32;
 const CHUNK_PX = CHUNK_TILES * TILE;
@@ -43,6 +44,15 @@ export class TerrainRenderer {
   private readonly chunksY: number;
   private art!: SeasonArt;
   private season: Season | -1 = -1;
+  private snow = -1;
+  /** How much open ground the snow covers now, 0..1. */
+  private cover = 0;
+  private readonly snowNoise: Noise2D;
+  private snowGraded: number[] = [];
+  /** Day of the year (0..59) the trees are drawn for. */
+  private day = 20;
+  /** The look each tile's deciduous tree was last drawn with (255: none). */
+  private readonly looks: Uint8Array;
   private readonly W: number;
   private readonly H: number;
   /** Brightness and color tint at tile corners, interpolated across each tile. */
@@ -73,6 +83,11 @@ export class TerrainRenderer {
     this.flowerDensity = new Uint8Array(N);
     this.flowerColor = new Uint8Array(N);
     this.featureLook = new Float32Array(N);
+    this.looks = new Uint8Array(N).fill(255);
+    this.snowNoise = new Noise2D(map.seed ^ 0x5a0a5a);
+    const sg = new Uint32Array(SNOW_PACKED);
+    gradeBuffer(sg);
+    this.snowGraded = [...sg];
     this.warpW = Math.ceil((this.W * TILE) / WARP_CELL);
     this.warpX = new Int8Array(this.warpW * this.warpW);
     this.warpY = new Int8Array(this.warpW * this.warpW);
@@ -121,12 +136,51 @@ export class TerrainRenderer {
     return this.H * TILE;
   }
 
-  setSeason(season: Season): void {
-    if (season === this.season) return;
+  setSeason(season: Season, dayOfYear = season * DAYS_PER_SEASON + 7): void {
+    this.day = dayOfYear;
+    const snow = snowAmount(season, dayOfYear % DAYS_PER_SEASON);
+    if (season === this.season && snow === this.snow) {
+      this.refreshLeaves();
+      return;
+    }
     this.season = season;
-    this.art = buildSeasonArt(season, this.map.biome);
+    this.snow = snow;
+    this.art = buildSeasonArt(season, this.map.biome, snow);
+    this.cover = snowCover(this.map.biome, season);
     for (let i = 0; i < this.W * this.H; i++) this.artId[i] = this.artFor(i);
+    this.refreshLeaves(false);
     for (const c of this.chunks) c.dirty = true;
+  }
+
+  /** The look of a tile's deciduous tree today, or 255. */
+  private lookAt(i: number): number {
+    const f = this.map.feature[i];
+    if (!isDeciduous(f) || !this.art.leaf[f]) return 255;
+    const l = leafLook(f, i % this.W, Math.floor(i / this.W), this.map.seed, this.day, this.map.biome.winter);
+    return l < 0 ? 255 : l;
+  }
+
+  /** Works out every tree's look for the day; redraws where any changed. */
+  private refreshLeaves(redraw = true): void {
+    const W = this.W;
+    const changed = new Map<number, number[]>();
+    for (let i = 0; i < W * this.H; i++) {
+      const l = this.lookAt(i);
+      if (l === this.looks[i]) continue;
+      this.looks[i] = l;
+      if (!redraw) continue;
+      const x = i % W;
+      const y = Math.floor(i / W);
+      const k = Math.floor(y / CHUNK_TILES) * this.chunksX + Math.floor(x / CHUNK_TILES);
+      let list = changed.get(k);
+      if (!list) changed.set(k, (list = []));
+      list.push(i);
+    }
+    // Many changes in a chunk: redraw it whole; a few: just around those trees.
+    for (const [k, list] of changed) {
+      if (list.length > 60) this.chunks[k].dirty = true;
+      else for (const i of list) this.invalidateTile(i % W, Math.floor(i / W));
+    }
   }
 
   /** Queues a redraw of the area a tile's drawing touches, e.g. after a tree is felled. */
@@ -374,6 +428,16 @@ export class TerrainRenderer {
             }
           }
         }
+        if (this.cover > 0 && !water && this.artId[i] !== ART_SNOWPEAK) {
+          // Drifts: a smooth field across the land, so snow gathers in patches that grow and join.
+          const c = this.cover * (g === Ground.Marsh ? 0.8 : g === Ground.Mountain ? 1.1 : 1);
+          const n = this.snowAt(wx, wy);
+          if (n < c) {
+            const edge = this.snowAt(wx, wy + 2) >= c;
+            col = this.snowGraded[edge ? 0 : n < c * 0.45 ? 3 : n < c * 0.8 ? 2 : 1];
+            k = 0.94 + (k - 0.94) * 0.35;
+          }
+        }
         out[py * CHUNK_PX + px] = shadeTint(col, k, tr, tb);
       }
     }
@@ -392,7 +456,8 @@ export class TerrainRenderer {
         const f = feature[i];
         if (!f) continue;
         const v = Math.floor(hash2(tx, ty, seed + 70) * FVARIANTS);
-        const spr = art.feature[f][v];
+        const look = this.looks[i];
+        const spr = look !== 255 && art.leaf[f] ? art.leaf[f][v][look] : art.feature[f][v];
         // Trees wander well off the grid; small plants a little.
         const reach = isTree(f) ? 6 : 4;
         const jx = Math.floor(hash2(tx, ty, seed + 71) * (reach * 2 + 1)) - reach;
@@ -419,6 +484,12 @@ export class TerrainRenderer {
     }
   }
 
+  /** The snow field at a world pixel: below the cover, there is snow. */
+  private snowAt(wx: number, wy: number): number {
+    const nz = this.snowNoise;
+    return nz.value(wx / 22, wy / 22) * 0.62 + nz.value(wx / 6 + 50, wy / 6) * 0.28 + hash2(wx >> 1, wy >> 1, this.map.seed + 909) * 0.1;
+  }
+
   /** A neighbour's pixel to show near the shared edge (dithered), or 0 for none. */
   private blendFrom(j: number, pri: number, dist: number, wx: number, wy: number, n: number, p: number): number {
     const ng = this.map.ground[j];
@@ -427,6 +498,13 @@ export class TerrainRenderer {
     if (hash2(wx, wy, this.map.seed + n) >= chance) return 0;
     return this.art.ground[this.artId[j]][this.variant[j]][p];
   }
+}
+
+/** How much of the season's snow lies on the ground: building up through early winter, melting in early spring. */
+function snowAmount(season: Season, dayOfSeason: number): number {
+  if (season === Season.Winter) return dayOfSeason < 1 ? 0.25 : dayOfSeason < 2 ? 0.5 : dayOfSeason < 3 ? 0.75 : 1;
+  if (season === Season.Spring) return dayOfSeason < 1 ? 0.6 : dayOfSeason < 2 ? 0.3 : 0;
+  return 0;
 }
 
 function shadeTint(c: number, k: number, tr: number, tb: number): number {

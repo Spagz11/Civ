@@ -1,6 +1,7 @@
 import { AnimatedSprite, Application, Container, Sprite, Texture } from 'pixi.js';
 import { ShadowLayer, type ShadowCaster } from './render/shadows';
-import { Rng } from './core/rng';
+import { Rng, hash2 } from './core/rng';
+import { Weather } from './render/weather';
 import { Camera, type DragHandler, type DragPhase } from './render/camera';
 import { ColonyRenderer } from './render/colonyRenderer';
 import { LightEngine, nightness, sunAt } from './render/lighting';
@@ -92,6 +93,8 @@ export class Game {
   private readonly uiRoot: HTMLElement;
   private fireGlow!: Sprite;
   private season: Season;
+  private readonly weather = new Weather();
+  private leafDay = -1;
   private hudTimer = 0;
   private mapTimer = 0;
   private terrainSampleTimer = 0;
@@ -129,7 +132,8 @@ export class Game {
     if (startDay > 0) this.clock.seconds = startDay * DAY_SECONDS;
     const stress = Math.min(10000, Math.max(0, Number(params.get('stress')) || 0));
     this.season = this.clock.date.season;
-    this.terrain.setSeason(this.season);
+    this.terrain.setSeason(this.season, this.clock.date.dayOfYear);
+    this.leafDay = this.clock.date.totalDays;
 
     this.colony = new Colony(map);
     this.colony.threat = THREAT[settings.difficulty] ?? 1;
@@ -197,7 +201,8 @@ export class Game {
     this.world.addChild(this.terrain.container, this.colonyArt.ground, this.shadows.container, this.colonyArt.wallLayer);
     const camp = this.buildCamp();
     this.world.addChild(this.people.container, camp, this.colonyArt.overlay);
-    this.app.stage.addChild(this.world, this.lighting.sprite, this.lighting.glow);
+    this.app.stage.addChild(this.world, this.weather.container, this.lighting.sprite, this.lighting.glow);
+    this.rollWeather(this.clock.date.totalDays, this.clock.date.season);
     this.makeStarterStockpile();
     this.spawnFirstPeople();
     if (stress) this.spawnStressCrowd(stress);
@@ -1513,6 +1518,19 @@ export class Game {
     this.refreshResearch();
   }
 
+  /** Today's weather: snow in cold winters, rain now and then the rest of the year. */
+  private rollWeather(day: number, season: Season): void {
+    const w = this.map.biome.winter;
+    const r = hash2(day, 7, this.map.seed);
+    const k = 0.4 + hash2(day, 8, this.map.seed) * 0.6;
+    if (season === Season.Winter && w >= 0.25) this.weather.set(r < 0.55 ? 'snow' : 'clear', k);
+    else if (season === Season.Winter && w >= 0.1) this.weather.set(r < 0.25 ? 'snow' : r < 0.45 ? 'rain' : 'clear', k);
+    else {
+      const rainy = season === Season.Summer ? 0.15 : 0.3;
+      this.weather.set(r < rainy + (w < 0.1 ? 0.15 : 0) ? 'rain' : 'clear', k);
+    }
+  }
+
   /** The Research panel. */
   private refreshResearch(): void {
     if (!this.researchOpen) {
@@ -1838,10 +1856,16 @@ export class Game {
 
     if (date.season !== this.season) {
       this.season = date.season;
-      this.terrain.setSeason(this.season);
       this.hud.announceSeason(this.season, this.map.biome.winter >= 0.1);
+    }
+    if (date.totalDays !== this.leafDay) {
+      // A new day: trees turn, snow builds or melts, and the weather changes.
+      this.leafDay = date.totalDays;
+      this.terrain.setSeason(this.season, date.dayOfYear);
+      this.rollWeather(date.totalDays, date.season);
       this.terrainSampleTimer = 1;
     }
+    this.weather.update(dt, this.clock.speed, this.camera.zoom);
     this.camera.update(dt);
     this.terrain.update(this.camera.view, 6);
     const view = this.camera.view;
@@ -1918,6 +1942,7 @@ export class Game {
     this.app.renderer.resize(w, h);
     this.camera.resize(w, h);
     this.lighting.resize(w, h);
+    this.weather.resize(w, h);
     this.shadows.resize(w, h);
   };
 
