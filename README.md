@@ -18,7 +18,8 @@ Milestones 1 to 14 are done:
 - **The continent:** each world seed grows a continent of 150 to 200 named provinces, with
   mountain chains, rivers running to the sea, cold tundra and glaciers in the north and warm forests,
   marshes and jungle in the south. **About twenty kingdoms** of the seven peoples hold territories across
-  it, each with a capital and smaller towns, joined by roads. The site picker fills the screen: drag
+  it, each with a capital and smaller towns, joined by roads, with wide frontiers of good wild land
+  between them for settlers. The site picker fills the screen: drag
   to look around, pinch (or + and −) to zoom, with the realms tinted and named. Tap the wild land between
   them to see what settling there means: the province, its land, how hard its winters are, water, wood,
   stone and ore, farmland, whether a road passes near, overall difficulty, and the nearest kingdoms and

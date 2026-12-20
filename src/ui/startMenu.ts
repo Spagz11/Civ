@@ -20,6 +20,8 @@ export interface GameSettings {
   seed: number;
   /** The spot on the continent, in cells. */
   site: { x: number; y: number };
+  /** The continent generator's version; missing in games saved before there were versions. */
+  worldGen?: number;
 }
 
 const STORE_KEY = 'sandboxciv.lastSettings';
@@ -89,7 +91,7 @@ export function showStartMenu(root: HTMLElement, saved?: SaveMeta): Promise<Game
         continent,
         s.race,
         (site) => {
-          const settings: GameSettings = { race: s.race, biome: continent.provinceAt(site.x, site.y)?.biome ?? 'temperate', raids: s.raids, difficulty: s.difficulty, settlers: s.settlers, seedText, seed, site };
+          const settings: GameSettings = { race: s.race, biome: continent.provinceAt(site.x, site.y)?.biome ?? 'temperate', raids: s.raids, difficulty: s.difficulty, settlers: s.settlers, seedText, seed, site, worldGen: continent.gen };
           localStorage.setItem(STORE_KEY, JSON.stringify({ race: s.race, raids: s.raids, difficulty: s.difficulty, settlers: s.settlers }));
           picker.destroy();
           menu.remove();

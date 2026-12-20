@@ -316,7 +316,7 @@ export class Game {
     };
     await step(0.05, 'Shaping the land…');
     // The world, then the land at the chosen spot, shaped by what is around it.
-    const continent = new Continent(settings.seed);
+    const continent = new Continent(settings.seed, settings.worldGen ?? 1);
     const { x, y } = settings.site;
     const map = generateMap(continent.siteSeed(x, y), continent.siteBiome(x, y));
     if (saved) {

@@ -27,6 +27,8 @@ export enum Land {
 }
 export const LAND_COUNT = 13;
 export const landName = (l: Land): string => ['Sea', 'Coast', 'Plains', 'Forest', 'Hills', 'Mountains', 'Marsh', 'Snowfields', 'Steppe', 'Pine forest', 'Tundra', 'Jungle', 'Lake'][l];
+/** The current version of the continent generator. */
+export const WORLD_GEN = 2;
 export const isWaterLand = (l: number): boolean => l === Land.Sea || l === Land.Lake;
 
 /** How much rain must gather before it runs as a stream, a river, a great river. */
@@ -250,7 +252,14 @@ export class Continent {
   readonly seaLevel: number;
   private readonly rng: Rng;
 
-  constructor(readonly seed: number) {
+  /**
+   * gen: which version of the generator made this world, so a saved game keeps its continent.
+   * 1: kingdoms of 3-8 provinces. 2: smaller kingdoms and wide frontiers left wild for settlers.
+   */
+  constructor(
+    readonly seed: number,
+    readonly gen = WORLD_GEN,
+  ) {
     const { W, H } = this;
     const N = W * H;
     this.rng = new Rng(seed ^ 0xc0471e);
@@ -687,6 +696,25 @@ export class Continent {
       const l = this.land[y * W + x] as Land;
       return !isWaterLand(l) && l !== Land.Snow && this.province[y * W + x] >= 0;
     };
+    // Frontiers first: wide stretches of good, mild land that no kingdom may take, so settlers
+    // always have real room between the realms. Each is a province and its neighbours.
+    const FRONTIER = -2;
+    const goodLand = (pr: Province): boolean => pr.land !== Land.Mountains && pr.land !== Land.Snow && pr.land !== Land.Tundra && pr.mountains < 0.35;
+    const fronts: Province[] = [];
+    const wantFronts = this.gen >= 2 ? this.rng.int(7, 11) : 0;
+    const byMild = (wantFronts ? this.provinces : [])
+      .filter(goodLand)
+      .map((pr) => ({ pr, s: 1 - Math.abs(pr.temp - 0.55) * 2 + this.rng.next() * 0.8 + (pr.river ? 0.2 : 0) }))
+      .sort((a, b) => b.s - a.s);
+    for (let gap = 40; fronts.length < wantFronts && gap >= 20; gap -= 5) {
+      for (const { pr } of byMild) {
+        if (fronts.length >= wantFronts) break;
+        if (pr.realm !== -1 || fronts.some((f) => Math.hypot(f.cx - pr.cx, f.cy - pr.cy) < gap)) continue;
+        fronts.push(pr);
+        pr.realm = FRONTIER;
+        for (const n of pr.neighbors) if (goodLand(this.provinces[n])) this.provinces[n].realm = FRONTIER;
+      }
+    }
     // Capitals, well apart; the spacing relaxes if the land is crowded.
     let spacing = 30;
     for (const race of kRaces) {
@@ -697,7 +725,7 @@ export class Continent {
           const y = this.rng.int(3, H - 3);
           if (!openCell(x, y)) continue;
           const p = this.province[y * W + x];
-          if (this.provinces[p].realm >= 0) continue;
+          if (this.provinces[p].realm !== -1) continue;
           if (this.seats.some((o) => Math.hypot(o.x - x, o.y - y) < spacing)) continue;
           const score = siteScore(race, x, y);
           if (!best || score > best.score) best = { x, y, score };
@@ -717,8 +745,8 @@ export class Continent {
     // Territories grow a province at a time, in turns, until each reaches its size; a good share
     // of the land stays wild for settlers.
     const landProvs = this.provinces.length;
-    const maxHeld = Math.floor(landProvs * 0.6);
-    const target = this.kingdoms.map(() => this.rng.int(3, 9));
+    const maxHeld = Math.floor(landProvs * (this.gen >= 2 ? 0.4 : 0.6));
+    const target = this.kingdoms.map(() => (this.gen >= 2 ? this.rng.int(2, 6) : this.rng.int(3, 9)));
     let held = this.kingdoms.length;
     for (let grew = true; grew && held < maxHeld; ) {
       grew = false;
@@ -730,7 +758,7 @@ export class Continent {
         for (const q of k.provinces) {
           for (const n of this.provinces[q].neighbors) {
             const pr = this.provinces[n];
-            if (pr.realm >= 0) continue;
+            if (pr.realm !== -1) continue;
             const d = Math.hypot(pr.cx - capSeat.x, pr.cy - capSeat.y);
             const s2 = -d / 10 + (HOME_LAND[k.race].includes(pr.land) ? 1.5 : 0) - pr.mountains * 2 + hash2(n, k.id, this.seed) * 0.8;
             if (s2 > bestS) {
@@ -746,6 +774,7 @@ export class Continent {
         grew = true;
       }
     }
+    for (const pr of this.provinces) if (pr.realm === FRONTIER) pr.realm = -1;
     // More towns in each realm: a town, then hamlets, each in its own province.
     for (const k of this.kingdoms) {
       const extra = Math.min(3, 1 + Math.floor(k.provinces.length / 3));
