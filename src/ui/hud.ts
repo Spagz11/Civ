@@ -260,6 +260,7 @@ const SUBMENUS: Record<SubKind, Array<{ tool: Tool; label: string }>> = {
 export interface HudCallbacks {
   onSpeed: (speed: number) => void;
   onNewGame: () => void;
+  onSave: () => void;
   onTool: (tool: Tool | null) => void;
   onJobs: (open: boolean) => void;
   onWorld: () => void;
@@ -847,6 +848,7 @@ export class Hud {
     this.menuSheet = h(
       'div',
       { class: 'sheet-menu panel' },
+      h('button', { class: 'btn primary', onclick: () => { this.toggleMenu(false); this.cb.onSave(); } }, 'Save game'),
       h('button', { class: 'btn', onclick: () => { this.toggleMenu(false); this.cb.onNewGame(); } }, 'New game'),
       h('button', { class: 'btn', onclick: () => this.toggleMenu(false) }, 'Close'),
     );

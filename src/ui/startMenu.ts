@@ -1,3 +1,4 @@
+import type { SaveMeta } from '../core/save';
 import type { BiomeId } from '../world/biomes';
 import { Continent } from '../world/continent';
 import { RACE_LIST, type RaceId } from '../world/races';
@@ -38,8 +39,8 @@ function loadLast(): Omit<GameSettings, 'seed' | 'seedText' | 'site' | 'biome'> 
   return def;
 }
 
-/** Shows the new-game screen; resolves when the player taps Start. */
-export function showStartMenu(root: HTMLElement): Promise<GameSettings> {
+/** Shows the new-game screen; resolves with new settings, or 'continue' to load the saved game. */
+export function showStartMenu(root: HTMLElement, saved?: SaveMeta): Promise<GameSettings | 'continue'> {
   return new Promise((resolve) => {
     const s = { ...loadLast(), seedText: randomSeedText() };
     s.settlers = Math.max(8, Math.min(15, s.settlers || 12));
@@ -108,6 +109,15 @@ export function showStartMenu(root: HTMLElement): Promise<GameSettings> {
       root.append(picker.el);
     };
     const start = h('button', { class: 'btn primary', onclick: openPicker }, 'Choose where to settle ▸');
+    const ago = saved ? Math.round((Date.now() - saved.savedAt) / 60000) : 0;
+    const resume = saved
+      ? h(
+          'div',
+          { class: 'resume' },
+          h('button', { class: 'btn primary', onclick: () => { menu.remove(); resolve('continue'); } }, 'Continue ▸'),
+          h('div', { class: 'note', style: { margin: 0 } }, `${saved.name} · ${saved.date} · ${saved.people} people · saved ${ago < 1 ? 'just now' : ago < 60 ? `${ago} min ago` : ago < 1440 ? `${Math.round(ago / 60)} h ago` : `${Math.round(ago / 1440)} days ago`}`),
+        )
+      : null;
 
     const menu = h(
       'div',
@@ -117,6 +127,9 @@ export function showStartMenu(root: HTMLElement): Promise<GameSettings> {
         { class: 'menu-inner' },
         h('div', { class: 'title' }, 'SANDBOXCIV'),
         h('div', { class: 'subtitle' }, 'A band of your people, a cart of supplies, and an untamed land.'),
+        resume,
+        saved ? h('h3', {}, 'Or start a new settlement') : null,
+        saved ? h('div', { class: 'note' }, 'A new game replaces your saved one when it first saves.') : null,
         h('h3', {}, 'Starting race'),
         h('div', { class: 'note' }, 'Other races can join later through immigration.'),
         h('div', { class: 'cards' }, ...raceCards),

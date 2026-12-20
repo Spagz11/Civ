@@ -30,7 +30,11 @@ import { ARMOURS, FEEDS, ITEM_NAMES, Item, TRADE_GOODS, WEAPONS, isFood } from '
 import { personName } from './sim/names';
 import { tileCost } from './sim/pathfinding';
 import { ADULT_AGE, Population } from './sim/population';
-import { DAY_SECONDS, GameClock, Season } from './sim/time';
+import { DAY_SECONDS, GameClock, SEASON_NAMES, Season } from './sim/time';
+import { Rng as RngClass } from './core/rng';
+import { Research } from './sim/research';
+import { SAVE_VERSION, SaveCodec, type SaveFile, writeSave } from './core/save';
+import { PathFinder } from './sim/pathfinding';
 import { type CardSpec, Hud, type JobRow, type OrderInfo, type QueueRow, type Tool } from './ui/hud';
 import { toast } from './ui/dom';
 import type { GameSettings } from './ui/startMenu';
@@ -47,6 +51,8 @@ export interface GameHooks {
 const SIM_STEP = 0.5; // longest single simulation step, in game seconds
 const ZONE_MAX = 40;
 const ROAD_MAX = 60;
+/** Real seconds between autosaves. */
+const AUTOSAVE_SECONDS = 150;
 const STOCKPILE_MAX = 16;
 const START_GOODS: Array<[Item, number]> = [
   [Item.Rations, 150],
@@ -128,6 +134,7 @@ export class Game {
     uiRoot: HTMLElement,
     hooks: GameHooks,
     map: TileMap,
+    saved: SaveFile | null,
     readonly continent: Continent,
   ) {
     this.map = map;
@@ -226,6 +233,8 @@ export class Game {
     this.ensureWater();
     this.spawnFirstPeople();
     if (stress) this.spawnStressCrowd(stress);
+    // A saved game: everything above is replaced by what was saved.
+    if (saved) this.loadState(saved.state as Record<string, Record<string, unknown>>);
 
     this.camera = new Camera(this.app.canvas, this.world, {
       worldWidth: this.terrain.pixelWidth,
@@ -239,7 +248,11 @@ export class Game {
         this.clock.setSpeed(s);
         this.hud.setSpeed(s);
       },
-      onNewGame: hooks.onNewGame,
+      onNewGame: () => {
+        // Keep what was built: save before leaving for the start menu.
+        void this.save().then(() => hooks.onNewGame());
+      },
+      onSave: () => void this.save(true),
       onTool: (t) => this.setTool(t),
       onJobs: (open) => {
         this.jobsOpen = open;
@@ -290,11 +303,12 @@ export class Game {
     this.camera.centerOn((map.landing.x + 0.5) * TILE, (map.landing.y + 0.5) * TILE, 3);
     window.addEventListener('resize', this.resize);
     document.addEventListener('visibilitychange', this.onVisibility);
+    window.addEventListener('pagehide', this.onPageHide);
     this.app.ticker.add(this.tick);
   }
 
   /** Generates the world in steps so a progress bar can show between them. */
-  static async create(app: Application, settings: GameSettings, uiRoot: HTMLElement, hooks: GameHooks): Promise<Game> {
+  static async create(app: Application, settings: GameSettings, uiRoot: HTMLElement, hooks: GameHooks, saved: SaveFile | null = null): Promise<Game> {
     const step = async (f: number, label: string): Promise<void> => {
       hooks.onProgress?.(f, label);
       await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
@@ -304,8 +318,14 @@ export class Game {
     const continent = new Continent(settings.seed);
     const { x, y } = settings.site;
     const map = generateMap(continent.siteSeed(x, y), continent.siteBiome(x, y));
-    await step(0.3, 'Growing forests…');
-    const game = new Game(app, settings, uiRoot, hooks, map, continent);
+    if (saved) {
+      // The land as it was left: felled trees, fields, roads.
+      const land = (saved.state as { land?: { f: { ground: Uint8Array; feature: Uint8Array } } }).land?.f;
+      if (land?.ground?.length === map.ground.length) map.ground.set(land.ground);
+      if (land?.feature?.length === map.feature.length) map.feature.set(land.feature);
+    }
+    await step(0.3, saved ? 'Loading your settlement…' : 'Growing forests…');
+    const game = new Game(app, settings, uiRoot, hooks, map, saved, continent);
     // Draw the chunks near the landing first, then the rest, keeping the bar moving.
     const total = game.terrain.pendingChunks;
     while (game.terrain.pendingChunks > 0) {
@@ -2296,6 +2316,11 @@ export class Game {
   private frame(): void {
     const dt = Math.min(0.25, this.app.ticker.deltaMS / 1000);
     this.time += dt;
+    // Autosave every few minutes of play.
+    if (this.time - this.lastSave > AUTOSAVE_SECONDS) {
+      this.lastSave = this.time;
+      void this.save();
+    }
     // Simulate in steps no longer than SIM_STEP game seconds, so 10x stays accurate.
     let gameDt = this.clock.advance(dt);
     const date = this.clock.date;
@@ -2437,17 +2462,96 @@ export class Game {
   };
 
   private onVisibility = (): void => {
-    // Pause when the app goes to the background, so nobody starves while the phone is locked.
-    if (document.hidden && this.clock.speed > 0) {
-      this.clock.togglePause();
-      this.hud.setSpeed(0);
+    // Pause when the app goes to the background, so nobody starves while the phone is locked,
+    // and save: the phone may close the app while it is away.
+    if (document.hidden) {
+      if (this.clock.speed > 0) {
+        this.clock.togglePause();
+        this.hud.setSpeed(0);
+      }
+      void this.save();
     }
   };
+
+  private onPageHide = (): void => {
+    void this.save();
+  };
+
+  // ---------- saving ----------
+
+  /** Everything the simulation is made of, by name. Land and map are saved apart. */
+  private saveRoots(): Record<string, object> {
+    return {
+      land: { ground: this.map.ground, feature: this.map.feature },
+      clock: this.clock,
+      colony: this.colony,
+      pop: this.pop,
+      finder: this.pop.finder,
+      animals: this.animals,
+      society: this.society,
+      order: this.order,
+      region: this.region,
+      caravans: this.caravans,
+      disease: this.disease,
+      hostiles: this.hostiles,
+      military: this.military,
+      misc: this.miscState(),
+      // Linked to, never saved: rebuilt from the seed.
+      map: this.map,
+      continent: this.region.continent,
+    };
+  }
+
+  private static readonly SAVED = ['land', 'clock', 'colony', 'pop', 'finder', 'animals', 'society', 'order', 'region', 'caravans', 'disease', 'hostiles', 'military', 'misc'] as const;
+
+  /** The game's own bits of state worth keeping. */
+  private miscState(): Record<string, unknown> {
+    return { season: this.season, leafDay: this.leafDay, wasMerry: this.wasMerry, researchDay: this.researchDay };
+  }
+
+  private saving = false;
+  private lastSave = 0;
+
+  /** Saves to the phone. Quietly does nothing if a save is already under way. */
+  async save(toastIt = false): Promise<boolean> {
+    if (this.saving) return false;
+    this.saving = true;
+    try {
+      const state = CODEC.snapshot(this.saveRoots(), Game.SAVED);
+      const d = this.clock.date;
+      await writeSave('auto', {
+        version: SAVE_VERSION,
+        meta: { name: this.region.continent.provinceAt(this.settings.site.x, this.settings.site.y)?.name ?? 'Your settlement', date: `${SEASON_NAMES[d.season]}, year ${d.year}`, people: this.pop.aliveCount, savedAt: Date.now() },
+        settings: this.settings,
+        state,
+      });
+      this.lastSave = this.time;
+      if (toastIt) toast(this.uiRoot, 'Saved. The game also saves itself every few minutes and when you leave the app.');
+      return true;
+    } catch (e) {
+      console.error('save failed', e);
+      if (toastIt) toast(this.uiRoot, `Could not save: ${(e as Error).message}`, true, 5000);
+      return false;
+    } finally {
+      this.saving = false;
+    }
+  }
+
+  private loadState(state: Record<string, Record<string, unknown>>): void {
+    const roots = this.saveRoots();
+    const misc = roots.misc as Record<string, unknown>;
+    CODEC.restore(state, roots);
+    this.season = misc.season as Season;
+    this.leafDay = misc.leafDay as number;
+    this.wasMerry = misc.wasMerry as boolean;
+    this.researchDay = misc.researchDay as number;
+  }
 
   destroy(): void {
     this.app.ticker.remove(this.tick);
     window.removeEventListener('resize', this.resize);
     document.removeEventListener('visibilitychange', this.onVisibility);
+    window.removeEventListener('pagehide', this.onPageHide);
     this.camera.dragTool = null;
     this.closeWorld();
     this.hud.destroy();
@@ -2458,6 +2562,9 @@ export class Game {
     this.lighting.destroy();
   }
 }
+
+/** The classes that live inside the saved state. Append only: the index is what is saved. */
+const CODEC = new SaveCodec([RngClass, Research, GameClock, PathFinder]);
 
 let glowTex: Texture | null = null;
 function glowTexture(): Texture {

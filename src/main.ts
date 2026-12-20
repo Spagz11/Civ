@@ -3,6 +3,9 @@ import './ui/styles.css';
 import { Game } from './game';
 import { h } from './ui/dom';
 import { showStartMenu } from './ui/startMenu';
+import { readSave, readSaveMeta, type SaveFile } from './core/save';
+import type { GameSettings } from './ui/startMenu';
+import { toast } from './ui/dom';
 
 const gameEl = document.getElementById('game')!;
 const uiRoot = document.getElementById('ui')!;
@@ -37,18 +40,38 @@ async function boot(): Promise<void> {
   const newGame = async (): Promise<void> => {
     game?.destroy();
     game = null;
-    const settings = await showStartMenu(uiRoot);
+    const meta = await readSaveMeta('auto');
+    const choice = await showStartMenu(uiRoot, meta);
+    let settings: GameSettings;
+    let file: SaveFile | null = null;
+    if (choice === 'continue') {
+      file = (await readSave('auto').catch(() => undefined)) ?? null;
+      if (!file) {
+        toast(uiRoot, 'That save could not be read. Start a new game.', true, 5000);
+        return newGame();
+      }
+      settings = file.settings as GameSettings;
+    } else settings = choice;
     const bar = h('div', {});
     const label = h('div', {}, 'Preparing…');
     const loading = h('div', { class: 'loading' }, label, h('div', { class: 'bar' }, bar));
     uiRoot.append(loading);
-    game = await Game.create(app, settings, uiRoot, {
+    const create = (f: SaveFile | null): Promise<Game> => Game.create(app, settings, uiRoot, {
       onNewGame: () => void newGame(),
       onProgress: (f, text) => {
         bar.style.width = `${Math.round(f * 100)}%`;
         label.textContent = text;
       },
-    });
+    }, f);
+    try {
+      game = await create(file);
+    } catch (e) {
+      if (!file) throw e;
+      console.error('load failed', e);
+      loading.remove();
+      toast(uiRoot, `Your saved game could not be loaded (${(e as Error).message}). Start a new one.`, true, 6000);
+      return newGame();
+    }
     loading.remove();
     // Handy for debugging from the browser console.
     (window as unknown as { sandboxciv: Game }).sandboxciv = game;

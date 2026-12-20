@@ -401,3 +401,5 @@ button { font: inherit; color: inherit; cursor: pointer; }
   .o-body { flex-direction: column; }
   .picker { width: calc(100vw - 16px); }
 }
+.resume { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 6px 0 4px; }
+.resume .btn.primary { min-height: 52px; font-size: 17px; padding: 0 28px; }
