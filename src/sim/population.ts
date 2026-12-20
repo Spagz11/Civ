@@ -7,7 +7,7 @@ import { AnimalState, type Animals, SPECIES } from './animals';
 import { type Building, type Colony, CROPS, RECIPES, SHOP_INPUT_CAP, type Site, TROUGH_CAP, type Zone, ZONE_INFO, isStudyKind } from './colony';
 import { CARRY, FEEDS, ITEM_NAMES, Item, isFood } from './items';
 import { PathFinder, buildCostGrid, tileCost } from './pathfinding';
-import { DAY_SECONDS, SUNRISE, SUNSET } from './time';
+import { DAY_SECONDS, SUNRISE, SUNSET, Season } from './time';
 
 /** What a person is doing right now. */
 export enum Activity {
@@ -22,6 +22,8 @@ export enum Activity {
   Fighting = 7,
   /** Held by the law and order system: in a jail cell, in the stocks, being arrested, smashing goods. */
   Held = 8,
+  /** Drinking at a well or the water's edge. */
+  Drinking = 9,
 }
 
 /** Why a person is walking somewhere. */
@@ -33,6 +35,8 @@ export enum Goal {
   Work = 4,
   /** Walking for law and order: a guard on patrol or a chase, a prisoner to a cell, a rioter, someone leaving. */
   Order = 5,
+  /** Going to a well or the water's edge for a drink. */
+  Drink = 6,
 }
 
 /** The step of a job a person is on. */
@@ -95,6 +99,11 @@ const EAT_AT = 0.55;
 const MEAL = 0.62;
 const EAT_TIME = 25;
 const STARVE_RATE = 1 / (3 * DAY_SECONDS);
+/** Thirst: two drinks a day, more in summer heat. */
+const THIRST_RATE = 1.1 / DAY_SECONDS;
+const DRINK_AT = 0.5;
+const DRINK_TIME = 8;
+const PARCH_RATE = 1 / (2 * DAY_SECONDS);
 const ENERGY_DRAIN = 1 / (0.62 * DAY_SECONDS);
 const ENERGY_GAIN = 1 / (0.34 * DAY_SECONDS);
 const WALK_SPEED = 1.5; // tiles per game second on open ground
@@ -141,6 +150,10 @@ export class Population {
   readonly activity: Uint8Array;
   readonly goal: Uint8Array;
   readonly hunger: Float32Array;
+  /** 0 slaked to 1 parched. */
+  readonly thirst: Float32Array;
+  /** 1 if their last drink was clean well water. */
+  readonly wellWater: Uint8Array;
   readonly energy: Float32Array;
   readonly health: Float32Array;
   /** 1 warm, 0 freezing; only drops in cold winters. */
@@ -222,6 +235,8 @@ export class Population {
     this.y = f32();
     this.anim = f32();
     this.hunger = f32();
+    this.thirst = f32();
+    this.wellWater = new Uint8Array(capacity);
     this.energy = f32();
     this.health = f32();
     this.warmth = f32();
@@ -299,6 +314,8 @@ export class Population {
     this.dir[id] = r.int(0, 8);
     this.activity[id] = Activity.Idle;
     this.hunger[id] = r.range(0.1, 0.45);
+    this.thirst[id] = r.range(0.05, 0.4);
+    this.wellWater[id] = 0;
     this.energy[id] = r.range(0.7, 1);
     this.health[id] = 1;
     this.warmth[id] = 1;
@@ -332,6 +349,8 @@ export class Population {
     if (a === Activity.Eating) return 'Eating';
     const g = this.goal[id];
     if (g === Goal.Food) return 'Going to eat';
+    if (g === Goal.Drink) return this.wellWater[id] ? 'Going to the well' : 'Going for a drink';
+    if (a === Activity.Drinking) return 'Drinking';
     if (g === Goal.Bed) return 'Going to bed';
     if (this.task[id] !== Task.None) {
       const z = this.job[id] >= 0 ? this.colony.zoneById(this.job[id]) : undefined;
@@ -481,6 +500,7 @@ export class Population {
     const c = this.colony;
     const heated = new Set<number>();
     if (c.cold) for (const b of c.buildings) if (b.heated) heated.add(b.id);
+    const heat = c.season === Season.Summer ? 1.25 : c.season === Season.Winter ? 0.8 : 1;
     const chill = COLD_LOSS * (0.4 + this.map.biome.winter) * (c.clothed ? 0.55 : 1);
     this.assignTimer -= dt;
     if (this.assignTimer <= 0) {
@@ -493,6 +513,14 @@ export class Population {
       const child = this.age[i] < ADULT_AGE;
       this.age[i] += (AGE_PER_DAY * dt) / DAY_SECONDS;
       this.hunger[i] = Math.min(1, this.hunger[i] + HUNGER_RATE * dt * APPETITE[this.race[i]] * (child ? 0.6 : 1) * (1 - this.colony.research.bonus('food')));
+      this.thirst[i] = Math.min(1, this.thirst[i] + THIRST_RATE * dt * heat * (act === Activity.Sleeping ? 0.4 : 1) * (child ? 0.7 : 1));
+      if (this.thirst[i] >= 1) {
+        this.health[i] -= PARCH_RATE * dt;
+        if (this.health[i] <= 0) {
+          this.kill(i, 'died of thirst');
+          continue;
+        }
+      }
       if (act === Activity.Sleeping) this.energy[i] = Math.min(1, this.energy[i] + ENERGY_GAIN * dt);
       else this.energy[i] = Math.max(0, this.energy[i] - ENERGY_DRAIN * dt);
       if (c.cold) {
@@ -520,7 +548,7 @@ export class Population {
         case Activity.Idle:
         case Activity.Resting:
           this.timer[i] -= dt;
-          if (this.timer[i] > 0 && !(night && this.goal[i] !== Goal.Bed) && this.hunger[i] < 0.8) break;
+          if (this.timer[i] > 0 && !(night && this.goal[i] !== Goal.Bed) && this.hunger[i] < 0.8 && this.thirst[i] < 0.8) break;
           this.decide(i, night);
           break;
         case Activity.WaitingForPath:
@@ -533,6 +561,13 @@ export class Population {
           if (this.timer[i] <= 0) {
             this.finishMeal(i);
             this.rest(i, this.rng.range(2, 6));
+          }
+          break;
+        case Activity.Drinking:
+          this.timer[i] -= dt;
+          if (this.timer[i] <= 0) {
+            this.thirst[i] = Math.max(0, this.thirst[i] - 0.85);
+            this.rest(i, this.rng.range(1, 3));
           }
           break;
         case Activity.Working:
@@ -661,6 +696,17 @@ export class Population {
         this.reserved[i] = 1;
         this.task[i] = Task.None;
         this.request(i, food, Goal.Food);
+        return;
+      }
+    }
+    // 1b. Drink, at the nearest well or the water's edge.
+    if (this.thirst[i] >= DRINK_AT && !this.alarm) {
+      const w = this.colony.findWater(this.x[i], this.y[i]);
+      if (w) {
+        this.taskTile[i] = w.tile;
+        this.wellWater[i] = w.well ? 1 : 0;
+        this.task[i] = Task.None;
+        this.request(i, this.approach(w.tile), Goal.Drink);
         return;
       }
     }
@@ -1385,7 +1431,7 @@ export class Population {
     this.rest(i, 1);
   }
 
-  private completeSite(s: Site): void {
+  completeSite(s: Site): void {
     const b = this.colony.complete(s);
     const W = this.map.width;
     if (b.plan) {
@@ -1401,6 +1447,8 @@ export class Population {
       this.finder.door[b.pen.gate.y * W + b.pen.gate.x] = 1;
       this.finder.cost[b.pen.trough.y * W + b.pen.trough.x] = 0;
     }
+    // A well's shaft is in the way: people draw water from beside it.
+    if (b.kind === 'well') this.finder.cost[b.y * W + b.x] = 0;
     // Give the new beds to people who have none.
     this.assignBeds();
     this.events.onBuilt?.(s);
@@ -1550,6 +1598,13 @@ export class Population {
     }
     if (goal === Goal.Food) {
       this.startMeal(i, this.taskTile[i]);
+      return;
+    }
+    if (goal === Goal.Drink) {
+      this.activity[i] = Activity.Drinking;
+      this.timer[i] = DRINK_TIME * this.rng.range(0.8, 1.3);
+      this.faceTile(i, this.taskTile[i]);
+      this.taskTile[i] = -1;
       return;
     }
     if (goal === Goal.Order) {

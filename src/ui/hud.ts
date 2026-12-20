@@ -2,7 +2,7 @@ import { SEASON_NAMES, SPEEDS, Season, formatTimeOfDay, type CalendarDate } from
 import { h, toast } from './dom';
 import { Minimap } from './minimap';
 
-export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'torch' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
+export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'torch' | 'well' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
 
 export interface Stocks {
   population: number;
@@ -146,6 +146,7 @@ const ICONS: Record<string, (cls?: string) => SVGSVGElement> = {
   research: (c) => icon(['..........', '.aaa..aaa.', 'abbbaabbba', 'abccabccba', 'abbbabbbba', 'abccabccba', 'abbbabbbba', 'aaaaaaaaaa', '....dd....', '..........'], { a: '#5a3a22', b: '#e8dcc0', c: '#8a7a64', d: '#8a3a2e' }, c),
   library: (c) => icon(['aaaaaaaaaa', 'abcdbecdba', 'abcdbecdba', 'aaaaaaaaaa', 'aebcdbdcea', 'aebcdbdcea', 'aaaaaaaaaa', 'acdbebcdba', 'acdbebcdba', 'aaaaaaaaaa'], { a: '#4a3020', b: '#8a3a2e', c: '#3e5a7a', d: '#6a7a3a', e: '#a8884a' }, c),
   lab: (c) => icon(['...aaa....', '....b.....', '....b.....', '...abba...', '..abccba..', '.abccccba.', '.acccdcca.', '.accccdca.', '..aaaaaa..', '..........'], { a: '#3a4a4a', b: '#c8d8d8', c: '#5aa87a', d: '#c8f0d0' }, c),
+  well: (c) => icon(['.aaaaaaaa.', '.a......a.', '.a..bb..a.', '.a..c...a.', '.a..d...a.', 'eeeeeeeeee', 'effgggffe.', 'efggggggfe', 'effgggffe.', 'eeeeeeeeee'], { a: '#5a3e26', b: '#8a6440', c: '#c8c0a8', d: '#6a5a48', e: '#5a5650', f: '#9a958a', g: '#3a6a8a' }, c),
   remove: (c) => icon(['aa......aa', 'aaa....aaa', '.aaa..aaa.', '..aaaaaa..', '...aaaa...', '...aaaa...', '..aaaaaa..', '.aaa..aaa.', 'aaa....aaa', 'aa......aa'], { a: '#d8604a' }, c),
 };
 
@@ -175,6 +176,7 @@ const SUBMENUS: Record<'build' | 'zones', Array<{ tool: Tool; label: string }>> 
     { tool: 'store', label: 'Store' },
     { tool: 'library', label: 'Library' },
     { tool: 'lab', label: 'Lab' },
+    { tool: 'well', label: 'Well' },
     { tool: 'torch', label: 'Torch' },
   ],
   zones: [

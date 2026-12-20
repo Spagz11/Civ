@@ -6,9 +6,11 @@ import { type Door, MACHINE_NAMES, MAX_DOORS, type RoomPlan, defaultDoor, doorPr
 import { DAY_SECONDS, Season } from './time';
 
 export type ZoneKind = 'logging' | 'gathering' | 'quarry' | 'farm' | 'fishing';
-export type SiteKind = 'house' | 'torch' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab';
+export type SiteKind = 'house' | 'torch' | 'well' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab';
 /** Buildings with workers inside: workshops and the trading post. */
 export const SHOP_KINDS: readonly SiteKind[] = ['trade', 'brewery', 'weaver', 'watch', 'jail', 'library', 'lab'];
+/** One-tile structures with no walls or door: torches and wells. */
+export const isPropKind = (k: string): boolean => k === 'torch' || k === 'well';
 /** Where scholars make knowledge. */
 export const isStudyKind = (k: string): boolean => k === 'library' || k === 'lab';
 export const isShopKind = (k: string): boolean => (SHOP_KINDS as readonly string[]).includes(k);
@@ -211,6 +213,7 @@ export interface BuildingSpec {
 
 export const BUILDINGS: Record<SiteKind, BuildingSpec> = {
   house: { name: 'House', minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 2, [Item.Stone]: 0.5 }, workPerTile: 30 },
+  well: { name: 'Well', minW: 1, minH: 1, maxW: 1, maxH: 1, costPerTile: { [Item.Stone]: 8, [Item.Wood]: 3 }, workPerTile: 90 },
   torch: { name: 'Torch', minW: 1, minH: 1, maxW: 1, maxH: 1, costPerTile: { [Item.Wood]: 1 }, workPerTile: 8 },
   pen: { name: 'Animal pen', minW: 3, minH: 3, maxW: 12, maxH: 12, costPerTile: { [Item.Wood]: 0.5 }, workPerTile: 5 },
   trade: { name: 'Trading post', minW: 3, minH: 3, maxW: 6, maxH: 6, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 0.5 }, workPerTile: 20 },
@@ -247,7 +250,7 @@ export function sitePlan(s: Site): RoomPlan {
 
 /** The tiles just outside every door of a room or gate of a pen. */
 export function doorFronts(q: { kind: string; x: number; y: number; w: number; h: number; rot: Rotation; doors?: Door[] }): Array<{ x: number; y: number }> {
-  if (q.kind === 'torch') return [];
+  if (isPropKind(q.kind)) return [];
   if (q.doors?.length) return q.doors.map(outside);
   return [doorFront(q, q.rot)];
 }
@@ -431,7 +434,7 @@ export class Colony {
       // Keep the ground in front of every door and gate clear, and this one's too.
       const inside = (p: { x: number; y: number }, q: Rect): boolean => p.x >= q.x && p.y >= q.y && p.x < q.x + q.w && p.y < q.y + q.h;
       for (const q of [...this.buildings, ...this.sites]) {
-        if (q.kind === 'torch') continue;
+        if (isPropKind(q.kind)) continue;
         if (doorFronts(q).some((f) => inside(f, r))) return 'Blocks a door';
         if (rot !== undefined && r.w > 1 && inside(doorFront(r, rot), q)) return 'Its door would open into a wall';
       }
@@ -509,7 +512,7 @@ export class Colony {
     }
     // Whatever stands in front of the door goes too, boulders included.
     const site = s as Site;
-    if (site.kind && site.kind !== 'torch' && site.rot !== undefined && s.w > 1) {
+    if (site.kind && !isPropKind(site.kind) && site.rot !== undefined && s.w > 1) {
       for (const f of doorFronts(site)) {
         const i = f.y * this.W + f.x;
         if (f.x >= 0 && f.y >= 0 && f.x < this.W && f.y < this.H && this.map.feature[i] && !out.includes(i)) out.push(i);
@@ -524,7 +527,7 @@ export class Colony {
     const spec = BUILDINGS[s.kind];
     if (r.w < spec.minW || r.h < spec.minH || r.w > spec.maxW || r.h > spec.maxH) return `${spec.minW}×${spec.minH} to ${spec.maxW}×${spec.maxH}`;
     this.paint(this.siteAt, s, -1);
-    const why = this.without(s, () => this.checkArea(r, 'building', s.kind === 'torch' ? undefined : s.rot));
+    const why = this.without(s, () => this.checkArea(r, 'building', isPropKind(s.kind) ? undefined : s.rot));
     if (why) {
       this.paint(this.siteAt, s, s.id);
       return why;
@@ -606,7 +609,7 @@ export class Colony {
     const g = this.map.ground[fi];
     if (g === Ground.DeepWater || g === Ground.ShallowWater || g === Ground.Mountain) return 'It would open onto water or rock';
     if (this.blocked[fi]) return 'It would open into the camp';
-    if ((this.buildingAt[fi] >= 0 && this.buildingById(this.buildingAt[fi])?.kind !== 'torch') || (this.siteAt[fi] >= 0 && this.siteAt[fi] !== s.id)) return 'It would open into a wall';
+    if ((this.buildingAt[fi] >= 0 && !isPropKind(this.buildingById(this.buildingAt[fi])?.kind ?? '')) || (this.siteAt[fi] >= 0 && this.siteAt[fi] !== s.id)) return 'It would open into a wall';
     s.doors.push(d);
     // Machines and shelves in the way give way to the door.
     s.machines = s.machines?.filter((m) => Math.abs(m.x - x) + Math.abs(m.y - y) > 1) ?? null;
@@ -1187,6 +1190,74 @@ export class Colony {
     const y = Math.floor(i / this.W);
     const water = (j: number): boolean => this.map.ground[j] === Ground.ShallowWater || this.map.ground[j] === Ground.DeepWater;
     return (x > 0 && water(i - 1)) || (x < this.W - 1 && water(i + 1)) || (y > 0 && water(i - this.W)) || (y < this.H - 1 && water(i + this.W));
+  }
+
+  // ---------- water ----------
+
+  /** Shore tiles beside fresh water, bucketed by 16 x 16 tile cells for a quick nearest search. */
+  private shoreCells: Map<number, number[]> | null = null;
+
+  /** Rivers and lakes freeze over in hard winters: then only wells give water. */
+  waterFrozen(): boolean {
+    return this.season === Season.Winter && this.map.biome.winter >= 0.55;
+  }
+
+  wells(): Building[] {
+    return this.buildings.filter((b) => b.kind === 'well');
+  }
+
+  /** The nearest place to drink, from wells and (unless frozen) shores: its tile and whether it is a well. */
+  findWater(fromX: number, fromY: number): { tile: number; well: boolean } | null {
+    let best = -1;
+    let bestD = Infinity;
+    let well = false;
+    for (const b of this.buildings) {
+      if (b.kind !== 'well') continue;
+      // A well is worth a longer walk than muddy river water.
+      const d = Math.hypot(b.x + 0.5 - fromX, b.y + 0.5 - fromY) * 0.7;
+      if (d < bestD) {
+        bestD = d;
+        best = b.y * this.W + b.x;
+        well = true;
+      }
+    }
+    if (this.waterFrozen()) return best >= 0 ? { tile: best, well } : null;
+    if (!this.shoreCells) {
+      this.shoreCells = new Map();
+      for (let y = 0; y < this.H; y++) {
+        for (let x = 0; x < this.W; x++) {
+          const i = y * this.W + x;
+          if (!this.isShore(i) || this.map.ground[i] === Ground.Mountain) continue;
+          const k = (y >> 4) * 1024 + (x >> 4);
+          let list = this.shoreCells.get(k);
+          if (!list) this.shoreCells.set(k, (list = []));
+          list.push(i);
+        }
+      }
+    }
+    const cx = Math.floor(fromX) >> 4;
+    const cy = Math.floor(fromY) >> 4;
+    for (let r = 0; r < 6; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          const list = this.shoreCells.get((cy + dy) * 1024 + cx + dx);
+          if (!list) continue;
+          for (const i of list) {
+            if (this.buildingAt[i] >= 0 || this.siteAt[i] >= 0) continue;
+            const d = Math.hypot((i % this.W) + 0.5 - fromX, Math.floor(i / this.W) + 0.5 - fromY);
+            if (d < bestD) {
+              bestD = d;
+              best = i;
+              well = false;
+            }
+          }
+        }
+      }
+      // Anything found in this ring beats what the next rings can offer.
+      if (best >= 0 && bestD < r * 16) break;
+    }
+    return best >= 0 ? { tile: best, well } : null;
   }
 
   /** Fish are scarce under ice. */

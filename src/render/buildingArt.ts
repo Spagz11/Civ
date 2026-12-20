@@ -1127,6 +1127,34 @@ export function torchTexture(): Texture {
   return p.toTexture();
 }
 
+/** A stone well seen from above: a round wall, dark water, a beam with a rope and bucket. */
+export function wellTexture(): Texture {
+  const p = new Pix(T, T);
+  // Shadow, then the ring of fitted stones.
+  for (let y = 0; y < T; y++) for (let x = 0; x < T; x++) if (Math.hypot(x - 18, y - 18) < 13) p.shade(x, y, 0.6);
+  p.oval(16, 16, 13, 13, OUTLINE);
+  p.oval(16, 16, 12, 12, (dx, dy) => {
+    const a = Math.atan2(dy, dx);
+    const seam = Math.abs(Math.sin(a * 7)) < 0.12 || Math.abs(Math.hypot(dx, dy) - 0.75) < 0.06;
+    return seam ? 0x4a4642 : mul(dx + dy < -0.3 ? 0xa8a39a : 0x86817a, 0.9 + hash2(Math.round(a * 7), 1, 7) * 0.2);
+  });
+  p.oval(16, 16, 7, 7, OUTLINE);
+  p.oval(16, 16, 6, 6, (dx, dy) => (dx + dy < -0.9 ? 0x5a8aa8 : Math.hypot(dx + 0.3, dy + 0.3) < 0.35 ? 0x3a6a8a : 0x1e3a4e));
+  // The beam on two posts, a rope down to the bucket.
+  for (let x = 3; x <= 28; x++) {
+    p.set(x, 13, OUTLINE);
+    p.set(x, 14, 0x8a6440);
+    p.set(x, 15, 0x6a4a2c);
+    p.set(x, 16, OUTLINE);
+  }
+  for (const px of [3, 27]) p.rect(px, 11, 3, 8, OUTLINE), p.rect(px + 1, 12, 1, 6, 0x5a3e26);
+  p.set(17, 17, 0xc8c0a8);
+  p.set(17, 18, 0xc8c0a8);
+  p.rect(15, 19, 5, 4, OUTLINE);
+  p.rect(16, 20, 3, 2, 0x8a6440);
+  return p.toTexture();
+}
+
 /** Flame frames, 8 x 10 world pixels (16 x 20 texture). Not color graded: fire stays bright. */
 export function flameTextures(): Texture[] {
   const out: Texture[] = [];

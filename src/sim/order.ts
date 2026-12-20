@@ -207,6 +207,9 @@ export class Order {
       add(q < 0.3 ? 'Lives in a bare, cramped house' : q < 0.5 ? 'Sleeps in a house' : q < 0.7 ? 'Lives in a comfortable house' : 'Lives in a fine house', (0.02 + 0.14 * q) * t.comfort * (1 + c.research.bonus('homes')));
     }
     else add('Sleeps rough on a bedroll', -0.08);
+    if (p.thirst[i] >= 1) add('Parched', -0.25);
+    else if (p.thirst[i] > 0.8) add('Thirsty', -0.1);
+    else if (p.wellWater[i]) add('Clean water from a well', 0.03);
     if (p.warmth[i] < 0.5) add('Cold', -0.12);
     if (c.cold && c.clothed) add('Warm clothes', 0.04);
     if (p.sick[i] > 0) add('Sick', -0.1);

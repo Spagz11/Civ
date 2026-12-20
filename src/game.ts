@@ -204,6 +204,7 @@ export class Game {
     this.app.stage.addChild(this.world, this.weather.container, this.lighting.sprite, this.lighting.glow);
     this.rollWeather(this.clock.date.totalDays, this.clock.date.season);
     this.makeStarterStockpile();
+    this.ensureWater();
     this.spawnFirstPeople();
     if (stress) this.spawnStressCrowd(stress);
 
@@ -396,6 +397,27 @@ export class Game {
     }
   }
 
+  /** Settlers never start far from water: with no river or lake near, they dig a well by the camp. */
+  private ensureWater(): void {
+    const L = this.map.landing;
+    const w = this.colony.findWater(L.x + 0.5, L.y + 0.5);
+    if (w && Math.hypot((w.tile % this.map.width) - L.x, Math.floor(w.tile / this.map.width) - L.y) < 40) return;
+    for (let r = 4; r < 12; r++) {
+      for (let k = 0; k < 16; k++) {
+        const a = (k / 16) * Math.PI * 2;
+        const rect = { x: Math.round(L.x + Math.cos(a) * r), y: Math.round(L.y + Math.sin(a) * r), w: 1, h: 1 };
+        if (this.colony.checkArea(rect, 'building')) continue;
+        const i = rect.y * this.map.width + rect.x;
+        if (this.map.feature[i] || !this.pop.finder.walkable(i)) continue;
+        const s = this.colony.addSite('well', rect);
+        s.delivered = { ...s.need };
+        s.work = s.workNeeded;
+        this.pop.completeSite(s);
+        return;
+      }
+    }
+  }
+
   /** Sleeping spots spiral out from the fire, on open ground. */
   private bedSpots(count: number): Array<{ x: number; y: number }> {
     const { x: cx, y: cy } = this.campCenter;
@@ -493,8 +515,8 @@ export class Game {
       return;
     }
     if (!this.dragFrom) return;
-    if (this.tool === 'torch') {
-      // Torches are a single tile: follow the finger.
+    if (this.tool === 'torch' || this.tool === 'well') {
+      // Torches and wells are a single tile: follow the finger.
       this.pending = { x: tx, y: ty, w: 1, h: 1 };
     } else {
       let w = Math.abs(tx - this.dragFrom.x) + 1;
@@ -513,7 +535,7 @@ export class Game {
   private showPending(): void {
     const r = this.pending;
     const t = this.tool;
-    const kind = t === 'pen' ? 'pen' : t && (isRoomKind(t) || t === 'torch') ? 'house' : t === 'stockpile' ? 'stockpile' : t === 'remove' ? 'remove' : 'zone';
+    const kind = t === 'pen' ? 'pen' : t && (isRoomKind(t) || t === 'torch' || t === 'well') ? 'house' : t === 'stockpile' ? 'stockpile' : t === 'remove' ? 'remove' : 'zone';
     const color = t && t in ZONE_INFO ? ZONE_INFO[t as ZoneKind].color : 0xffffff;
     this.colonyArt.showPreview(r, !this.placementProblem(), kind, color, this.placeRot);
     this.updatePlaceBar();
@@ -529,7 +551,7 @@ export class Game {
       if (r.w < spec.minW || r.h < spec.minH) return `At least ${spec.minW}×${spec.minH}`;
       return this.colony.checkArea(r, 'building', this.placeRot);
     }
-    if (this.tool === 'torch') return this.colony.checkArea(r, 'building');
+    if (this.tool === 'torch' || this.tool === 'well') return this.colony.checkArea(r, 'building');
     if (this.tool === 'stockpile') return this.colony.checkArea(r, 'stockpile');
     if (r.w * r.h < 4) return 'Too small';
     const why = this.colony.checkArea(r, 'zone');
@@ -556,6 +578,7 @@ export class Game {
       library: 'Library',
       lab: 'Laboratory',
       torch: 'Torch',
+      well: 'Well',
       stockpile: 'Stockpile',
       farm: 'Farm',
       logging: 'Logging camp',
@@ -576,6 +599,7 @@ export class Game {
       library: 'Drag out a library, 3×3 to 8×8. Scholars at its desks make knowledge for research.',
       lab: 'Drag out a laboratory, 3×3 to 7×7. Its natural philosophers research twice as fast as scholars.',
       torch: 'Tap where the torch should stand. It lights the night.',
+      well: 'Tap where the well should go. People drink from it instead of walking to the river.',
       stockpile: 'Drag out an area for storing goods.',
       farm: 'Drag over open, fertile land. Sow in spring, harvest by autumn.',
       logging: 'Drag over forest. Workers fell the trees inside.',
@@ -610,6 +634,7 @@ export class Game {
         const benches = layoutShop(t, r, this.placeRot).stations?.length ?? 0;
         detail = `${size} · ${t === 'trade' ? 'a counter' : `${benches} ${t === 'brewery' ? 'vat' : 'loom'}${benches === 1 ? '' : 's'}`} · ${cost.join(', ')}`;
       } else if (t === 'torch') detail = 'Needs 1 wood';
+      else if (t === 'well') detail = 'Needs 8 stone, 3 wood · clean water all year, even when rivers freeze';
       else if (t === 'stockpile') detail = `${size} · holds ${r.w * r.h * 40} goods`;
       else if (t === 'remove') detail = `${this.thingsIn(r).length} to remove`;
       else {
@@ -712,6 +737,9 @@ export class Game {
       toast(this.uiRoot, `${BUILDINGS[t].name} planned. Tap it to stretch its corners or turn it before building starts.`);
     } else if (t === 'torch') {
       this.colony.addSite('torch', r);
+    } else if (t === 'well') {
+      this.colony.addSite('well', r);
+      toast(this.uiRoot, 'Well planned. People drink from the nearest well or river; wells keep flowing when rivers freeze.');
     } else if (t === 'stockpile') {
       this.colony.addStockpile(r);
     } else {
@@ -871,6 +899,7 @@ export class Game {
         bars: [
           ['Happiness', p.mood[id], Order.moodColor(p.mood[id])],
           ['Fed', 1 - p.hunger[id], p.hunger[id] > 0.8 ? '#c8553d' : '#8fb35a'],
+          ['Water', 1 - p.thirst[id], p.thirst[id] > 0.8 ? '#c8553d' : '#5aa8d8'],
           ['Rested', p.energy[id], '#6a9ac8'],
           ['Health', p.health[id], p.health[id] < 0.5 ? '#c8553d' : '#c8a050'],
           ...(c.cold || p.warmth[id] < 1 ? [['Warmth', p.warmth[id], p.warmth[id] < 0.3 ? '#c8553d' : '#e0a060'] as [string, number, string]] : []),
@@ -1056,6 +1085,20 @@ export class Game {
       const b = c.buildingById(id);
       if (!b) return null;
       if (b.kind === 'torch') return { key: `building${id}`, title: 'Torch', rows: [['Light', 'Burns from dusk until dawn']] };
+      if (b.kind === 'well') {
+        let near = 0;
+        for (let i = 0; i < p.count; i++) if (p.alive[i] && Math.hypot(p.x[i] - b.x, p.y[i] - b.y) < 20) near++;
+        return {
+          key: `building${id}`,
+          title: 'Well',
+          titleColor: '#8ac4e8',
+          rows: [
+            ['Water', 'Clean and cold, all year round'],
+            ['Nearby', `${near} people within 20 tiles`],
+            ['Winter', c.waterFrozen() ? 'Rivers are frozen: everyone drinks from the wells' : 'Keeps flowing when rivers freeze'],
+          ],
+        };
+      }
       if (b.pen) return this.penCard(b.id);
       if (b.shop) return this.shopCard(b.id);
       if (b.kind === 'store') return this.storeCard(b.id);
@@ -1857,6 +1900,11 @@ export class Game {
     if (date.season !== this.season) {
       this.season = date.season;
       this.hud.announceSeason(this.season, this.map.biome.winter >= 0.1);
+      if (this.season === Season.Winter && this.colony.waterFrozen() && !this.colony.wells().length) {
+        this.alert('The rivers have frozen over and there is no well! People will go thirsty: build wells (Build ▸ Well).', true, this.map.landing.x, this.map.landing.y);
+      } else if (this.season === Season.Autumn && this.map.biome.winter >= 0.55 && !this.colony.wells().length) {
+        toast(this.uiRoot, 'Rivers here freeze in winter. Dig wells before the frost, or people will go thirsty.', true, 5000);
+      }
     }
     if (date.totalDays !== this.leafDay) {
       // A new day: trees turn, snow builds or melts, and the weather changes.
