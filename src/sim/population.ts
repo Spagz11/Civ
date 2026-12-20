@@ -4,12 +4,13 @@ import { RACE_IDS } from '../render/peopleArt';
 import type { TileMap } from '../world/mapgen';
 import { type Skill, TRAITS, skillOf } from '../world/races';
 import { AnimalState, type Animals, SPECIES } from './animals';
-import { BATH_FUEL, BATH_FUEL_CAP, BATH_RECIPE, CELLAR_CAP, COOK_IN, COOK_OUT, EATERY_RECIPE, KITCHEN_CAP, MEALS_PER_TABLE, TAVERN_RECIPE, isHallKind, type Building, type Colony, CRAFTS, MARKET_RECIPE, roomQuality, CRAFT_JOBS, CROPS, RECIPES, SHOP_INPUT_CAP, type Site, TROUGH_CAP, type Zone, ZONE_INFO, isStudyKind } from './colony';
+import { BATH_FUEL, BATH_FUEL_CAP, BATH_RECIPE, CELLAR_CAP, COOK_IN, HOSPITAL_RECIPE, COOK_OUT, EATERY_RECIPE, KITCHEN_CAP, MEALS_PER_TABLE, TAVERN_RECIPE, isHallKind, type Building, type Colony, CRAFTS, MARKET_RECIPE, roomQuality, CRAFT_JOBS, CROPS, RECIPES, SHOP_INPUT_CAP, type Site, TROUGH_CAP, type Zone, ZONE_INFO, isStudyKind } from './colony';
 import { CARRY, CART, DECAY, FEEDS, FOODS, ITEM_NAMES, Item, isFood } from './items';
 import { DRILL_GAIN, DRILL_SECONDS, type Military, STRENGTH } from './military';
 import { PathFinder, buildCostGrid, tileCost } from './pathfinding';
 import { DAY_SECONDS, SUNRISE, SUNSET, Season } from './time';
 import { Ground } from '../world/terrain';
+import { personName } from './names';
 
 /** What a person is doing right now. */
 export enum Activity {
@@ -51,6 +52,8 @@ export enum Goal {
   Shop = 8,
   /** Going to a seat at an eatery or a tavern. */
   Dine = 9,
+  /** Going to a sickbed in the hospital. */
+  Ward = 10,
 }
 
 /** The step of a job a person is on. */
@@ -78,6 +81,8 @@ export enum Task {
   Pave = 20, // lay a road tile
   HerdCut = 21, // scythe wild grass near the pen for the trough
   Restock = 22, // a hauler moves perishables from an open yard onto a warehouse's shelves
+  FetchBody = 23, // walk to one of the unburied dead
+  Bury = 24, // carry them to a graveyard plot and bury them
 }
 
 /** People grow up at this age (years). */
@@ -97,6 +102,8 @@ const TASK_TEXT: Record<number, string> = {
   [Task.Pave]: 'Laying a road',
   [Task.HerdCut]: 'Cutting grass for the trough',
   [Task.Restock]: 'Moving goods into the warehouse',
+  [Task.FetchBody]: 'Going to fetch the dead',
+  [Task.Bury]: 'Burying the dead',
   [Task.Pickup]: 'Picking up goods',
   [Task.Farm]: 'Farming',
   [Task.HerdCollect]: 'Collecting',
@@ -200,6 +207,10 @@ export class Population {
   readonly marketMeal: Uint8Array;
   /** The market and stall they are walking to. */
   readonly shopAt: Int32Array;
+  /** The hospital they are going to or lying in, or -1. */
+  readonly wardAt: Int32Array;
+  /** The body (Body id) they are carrying to the graveyard, or 0. */
+  readonly bodyHeld: Int32Array;
   /** The eatery or tavern they are going to or sitting in, or -1. */
   readonly hallAt: Int32Array;
   /** The day they last had a hot meal at an eatery, and an evening at the tavern. */
@@ -317,6 +328,8 @@ export class Population {
     this.marketMeal = new Uint8Array(capacity);
     this.shopAt = new Int32Array(capacity).fill(-1);
     this.hallAt = new Int32Array(capacity).fill(-1);
+    this.wardAt = new Int32Array(capacity).fill(-1);
+    this.bodyHeld = new Int32Array(capacity);
     this.hotMealDay = new Float32Array(capacity).fill(-9);
     this.tavernDay = new Float32Array(capacity).fill(-9);
     this.diet = new Uint8Array(capacity * 4);
@@ -418,6 +431,8 @@ export class Population {
     this.shopAt[id] = -1;
     this.shopStall[id] = -1;
     this.hallAt[id] = -1;
+    this.wardAt[id] = -1;
+    this.bodyHeld[id] = 0;
     this.hotMealDay[id] = -9;
     this.tavernDay[id] = -9;
     this.diet.fill(0, id * 4, id * 4 + 4);
@@ -460,6 +475,12 @@ export class Population {
     if (this.alarm && this.goal[id] === Goal.Bed && this.mustShelter(id)) return 'Running for shelter';
     if (a === Activity.Eating) return this.taskTile[id] === -3 ? 'Eating a hot meal' : 'Eating';
     if (a === Activity.Socializing) return 'Drinking at the tavern';
+    if (a === Activity.Sleeping && this.wardAt[id] >= 0) return this.sick[id] > 0 ? 'Sick in the hospital' : 'Healing in the hospital';
+    if (this.goal[id] === Goal.Ward) return 'Going to the hospital';
+    if (this.task[id] === Task.FetchBody || this.task[id] === Task.Bury) {
+      const body = this.colony.bodies.find((q) => q.carrier === id);
+      if (body) return this.task[id] === Task.Bury ? `Burying ${body.name}` : `Fetching the body of ${body.name}`;
+    }
     const g = this.goal[id];
     if (g === Goal.Dine) return this.colony.buildingById(this.hallAt[id])?.kind === 'tavern' ? 'Going to the tavern' : 'Going to the eatery';
     if (g === Goal.Food) return 'Going to eat';
@@ -491,6 +512,7 @@ export class Population {
         if (b?.kind === 'training') return this.weapon[id] === Item.Bow ? 'Shooting at the butts' : 'Drilling';
         if (b?.kind === 'bath') return 'Stoking the boiler';
         if (b?.kind === 'eatery') return 'Cooking';
+        if (b?.kind === 'hospital') return 'Tending the sick';
         if (b?.kind === 'tavern') return 'Serving ale';
         if (b?.kind === 'market') {
           const k = this.colony.stallOf(b, id);
@@ -548,6 +570,7 @@ export class Population {
     if (b?.kind === 'bath') return 'Bath attendant';
     if (b?.kind === 'market') return 'Stallholder';
     if (b?.kind === 'eatery') return 'Cook';
+    if (b?.kind === 'hospital') return 'Physician';
     if (b?.kind === 'tavern') return 'Tavern keeper';
     if (b?.haul) return 'Hauler';
     if (b?.shop) return b.shop.recipe >= 0 ? RECIPES[b.shop.recipe].job : (CRAFT_JOBS[b.kind] ?? 'Trader');
@@ -707,7 +730,7 @@ export class Population {
           continue;
         }
       } else if (this.health[i] < 1 && this.warmth[i] > 0 && !this.sick[i]) {
-        this.health[i] = Math.min(1, this.health[i] + STARVE_RATE * 0.5 * dt);
+        this.health[i] = Math.min(1, this.health[i] + STARVE_RATE * 0.5 * dt * (this.wardAt[i] >= 0 && act === Activity.Sleeping ? 5 : 1));
       }
 
       switch (act) {
@@ -760,6 +783,11 @@ export class Population {
           this.energy[i] = Math.min(1, this.energy[i] + ENERGY_GAIN * dt * 2);
           break;
         case Activity.Sleeping:
+          if (this.wardAt[i] >= 0) {
+            // In a hospital bed until well, or until hunger gets them up.
+            if ((!this.bedridden(i) && this.health[i] >= 0.85) || (this.hunger[i] > 0.9 && this.hasFood())) this.leaveWard(i, true);
+            break;
+          }
           if (!night && this.energy[i] > 0.75 && !this.bedridden(i) && !(this.alarm && this.mustShelter(i) && (this.dangerNear?.(i) ?? true))) this.rest(i, this.rng.range(1, 6));
           else if (this.hunger[i] > 0.9 && this.hasFood()) this.rest(i, 0);
           break;
@@ -921,7 +949,8 @@ export class Population {
         return;
       }
     }
-    // 3. Sleep (or lie sick in bed).
+    // 3. Sleep (or lie sick in bed): in the hospital if the sick or badly hurt can get a bed there.
+    if ((this.bedridden(i) || (this.health[i] < 0.5 && !this.alarm)) && this.planWard(i)) return;
     if (night || this.energy[i] < 0.12 || this.bedridden(i)) {
       const bed = Math.floor(this.bedY[i]) * W + Math.floor(this.bedX[i]);
       if (this.near(i, bed, 0.8)) {
@@ -1006,6 +1035,31 @@ export class Population {
 
   private planLabor(i: number): boolean {
     const c = this.colony;
+    // The dead first, if there is a graveyard to bury them in.
+    if (c.bodies.length) {
+      let body: (typeof c.bodies)[number] | null = null;
+      let bestD = Infinity;
+      for (const q of c.bodies) {
+        if (q.carrier >= 0) continue;
+        const d = (q.x - this.x[i]) ** 2 + (q.y - this.y[i]) ** 2;
+        if (d < bestD) {
+          bestD = d;
+          body = q;
+        }
+      }
+      const plot = body ? c.freePlot(body.x, body.y) : null;
+      if (body && plot) {
+        body.carrier = i;
+        body.grave = plot.b.id;
+        body.plot = plot.k;
+        this.bodyHeld[i] = 0;
+        this.task[i] = Task.FetchBody;
+        this.taskSite[i] = plot.b.id;
+        this.taskTile[i] = -1;
+        this.request(i, this.approach(Math.floor(body.y) * this.map.width + Math.floor(body.x)), Goal.Work);
+        return true;
+      }
+    }
     // Construction, oldest site first.
     for (const s of c.sites) {
       const stage = c.siteStage(s);
@@ -1228,6 +1282,11 @@ export class Population {
     if (shop.recipe === -2) return this.planQueue(i, b);
     if (shop.recipe === BATH_RECIPE) return this.planBath(i, b);
     if (shop.recipe === EATERY_RECIPE || shop.recipe === TAVERN_RECIPE) return this.planHall(i, b);
+    if (shop.recipe === HOSPITAL_RECIPE) {
+      this.task[i] = Task.CraftWork;
+      this.request(i, this.hallStand(b), Goal.Work);
+      return true;
+    }
     if (shop.recipe === MARKET_RECIPE) return this.planStall(i, b);
     const rec = RECIPES[shop.recipe];
     // 1. Carry finished goods to storage when there is a load, or when work has stopped.
@@ -1462,6 +1521,79 @@ export class Population {
     const shop = this.colony.buildingById(this.hallAt[i])?.shop;
     if (shop) shop.users = Math.max(0, shop.users - 1);
     this.hallAt[i] = -1;
+  }
+
+  /** Puts down the body they were going for or carrying, where they stand, for someone else to bury. */
+  private releaseBody(i: number): void {
+    const body = this.colony.bodies.find((q) => q.carrier === i);
+    if (body) {
+      if (this.bodyHeld[i] === body.id) {
+        body.x = this.x[i];
+        body.y = this.y[i];
+      }
+      body.carrier = -1;
+      body.grave = -1;
+      body.plot = -1;
+    }
+    this.bodyHeld[i] = 0;
+  }
+
+  /** Heads for a free sickbed at the nearest hospital with a physician. */
+  private planWard(i: number): boolean {
+    if (this.wardAt[i] >= 0) return false;
+    const b = this.colony.findWard(this.x[i], this.y[i]);
+    if (!b?.shop) return false;
+    const W = this.map.width;
+    const taken = new Set<number>();
+    for (let j = 0; j < this.count; j++) if (j !== i && this.alive[j] && this.wardAt[j] === b.id) taken.add(this.shopStall[j]);
+    const k = b.shop.stations.findIndex((_, n) => !taken.has(n));
+    if (k < 0) return false;
+    const st = b.shop.stations[k];
+    this.releaseReservation(i);
+    b.shop.users++;
+    this.wardAt[i] = b.id;
+    this.shopStall[i] = k;
+    this.task[i] = Task.None;
+    this.taskTile[i] = st.standY * W + st.standX;
+    this.request(i, this.taskTile[i], Goal.Ward);
+    return true;
+  }
+
+  /** Lies down in the sickbed. */
+  private arriveWard(i: number): void {
+    const b = this.colony.buildingById(this.wardAt[i]);
+    const st = b?.shop?.stations[this.shopStall[i]];
+    if (!st) {
+      this.leaveWard(i, false);
+      this.rest(i, 0.5);
+      return;
+    }
+    const W = this.map.width;
+    this.faceTile(i, st.y * W + st.x);
+    this.taskTile[i] = this.tileOf(i);
+    this.x[i] = st.x + 0.5;
+    this.y[i] = st.y + 0.5;
+    this.dir[i] = [6, 0, 2, 4][st.facing];
+    this.activity[i] = Activity.Sleeping;
+    this.goal[i] = Goal.None;
+  }
+
+  /** Gets up from the sickbed (stepping back out beside it) and frees it. */
+  private leaveWard(i: number, getUp: boolean): void {
+    const shop = this.colony.buildingById(this.wardAt[i])?.shop;
+    if (shop) shop.users = Math.max(0, shop.users - 1);
+    this.wardAt[i] = -1;
+    this.shopStall[i] = -1;
+    if (getUp) {
+      const W = this.map.width;
+      const t = this.taskTile[i];
+      if (t >= 0) {
+        this.x[i] = (t % W) + 0.5;
+        this.y[i] = Math.floor(t / W) + 0.5;
+      }
+      this.taskTile[i] = -1;
+      this.rest(i, this.rng.range(1, 3));
+    }
   }
 
   private finishTavern(i: number): void {
@@ -1880,7 +2012,7 @@ export class Population {
           this.timer[i] = 20 * this.rng.range(0.9, 1.2);
           return;
         }
-        if (isHallKind(b.kind)) {
+        if (isHallKind(b.kind) || b.kind === 'hospital') {
           if (b.hearth) this.faceTile(i, b.hearth.y * this.map.width + b.hearth.x);
           this.activity[i] = Activity.Working;
           this.timer[i] = (b.kind === 'eatery' ? 12 : 20) * this.rng.range(0.9, 1.2);
@@ -1946,6 +2078,37 @@ export class Population {
         this.timer[i] = (rec.seconds * this.rng.range(0.9, 1.1)) / (this.skill(i, 'crafting') * (0.9 + 0.25 * roomQuality(b)));
         return;
       }
+      case Task.FetchBody: {
+        const body = c.bodies.find((q) => q.carrier === i);
+        const b = body ? c.buildingById(body.grave) : undefined;
+        const st = b?.shop?.stations[body!.plot];
+        if (!body || !st) {
+          this.releaseBody(i);
+          this.task[i] = Task.None;
+          this.rest(i, 0.5);
+          return;
+        }
+        // Lift them, and carry them to their plot.
+        this.bodyHeld[i] = body.id;
+        this.task[i] = Task.Bury;
+        this.request(i, st.standY * this.map.width + st.standX, Goal.Work);
+        return;
+      }
+      case Task.Bury: {
+        const body = c.bodies.find((q) => q.carrier === i);
+        const b = body ? c.buildingById(body.grave) : undefined;
+        const st = b?.shop?.stations[body!.plot];
+        if (!body || !st) {
+          this.releaseBody(i);
+          this.task[i] = Task.None;
+          this.rest(i, 0.5);
+          return;
+        }
+        this.faceTile(i, st.y * this.map.width + st.x);
+        this.activity[i] = Activity.Working;
+        this.timer[i] = 18 * this.rng.range(0.85, 1.2) / this.skill(i, 'building');
+        return;
+      }
       case Task.CraftFetch: {
         const want = this.reserved[i];
         c.releasePickup(t, want);
@@ -1980,6 +2143,19 @@ export class Population {
   private finishWork(i: number): void {
     const c = this.colony;
     const t = this.taskTile[i];
+    if (this.task[i] === Task.Bury) {
+      const body = c.bodies.find((q) => q.carrier === i);
+      const b = body ? c.buildingById(body.grave) : undefined;
+      if (body && b?.graves && b.graves[body.plot] === null) {
+        b.graves[body.plot] = body.name;
+        c.bodies.splice(c.bodies.indexOf(body), 1);
+        c.buried++;
+      } else if (body) this.releaseBody(i);
+      this.bodyHeld[i] = 0;
+      this.task[i] = Task.None;
+      this.rest(i, 1);
+      return;
+    }
     if (this.task[i] === Task.HerdCut) {
       c.claimedBy[t] = -1;
       const b = c.buildingById(this.taskSite[i]);
@@ -2195,6 +2371,7 @@ export class Population {
   private abandon(i: number): void {
     const c = this.colony;
     const t = this.taskTile[i];
+    this.releaseBody(i);
     if (t >= 0 && c.claimedBy[t] === i) c.claimedBy[t] = -1;
     this.releaseReservation(i);
     this.releaseAnimal(i);
@@ -2376,6 +2553,10 @@ export class Population {
     }
     if (goal === Goal.Dine) {
       this.arriveDine(i);
+      return;
+    }
+    if (goal === Goal.Ward) {
+      this.arriveWard(i);
       return;
     }
     if (goal === Goal.Shop) {
@@ -2569,6 +2750,26 @@ export class Population {
       else this.hallAt[i] = -1;
     }
     for (const b of halls) b.shop!.users = n.get(b.id) ?? 0;
+    // Hospital beds, and the dead whose bearers have gone off to do something else.
+    const wards = this.colony.buildings.filter((b) => b.kind === 'hospital' && b.shop);
+    const w = new Map<number, number>();
+    for (let i = 0; i < this.count; i++) {
+      if (!this.alive[i] || this.wardAt[i] < 0) continue;
+      if (this.goal[i] === Goal.Ward || this.activity[i] === Activity.WaitingForPath || this.activity[i] === Activity.Sleeping) w.set(this.wardAt[i], (w.get(this.wardAt[i]) ?? 0) + 1);
+      else {
+        this.wardAt[i] = -1;
+        this.shopStall[i] = -1;
+      }
+    }
+    for (const b of wards) b.shop!.users = w.get(b.id) ?? 0;
+    for (const q of this.colony.bodies) {
+      const k = q.carrier;
+      if (k >= 0 && (!this.alive[k] || (this.task[k] !== Task.FetchBody && this.task[k] !== Task.Bury))) {
+        q.carrier = -1;
+        q.grave = -1;
+        q.plot = -1;
+      }
+    }
   }
 
   rest(i: number, seconds: number): void {
@@ -2667,6 +2868,11 @@ export class Population {
   kill(i: number, cause: string, left = false): void {
     if (!this.alive[i]) return;
     const c = this.colony;
+    this.releaseBody(i);
+    if (this.wardAt[i] >= 0) this.leaveWard(i, false);
+    if (this.hallAt[i] >= 0) this.leaveHall(i);
+    // The dead lie where they fell until someone buries them; those who leave just go.
+    if (!left) c.addBody(this.x[i], this.y[i], personName(RACE_IDS[this.race[i]], this.seed[i]));
     this.refundCraft(i);
     this.releaseReservation(i);
     this.releaseAnimal(i);

@@ -157,7 +157,8 @@ export class Game {
       onDeath: (id, cause, left) => {
         const name = personName(this.pop.raceId(id), this.pop.seed[id]);
         this.order?.noteDeath(left);
-        toast(this.uiRoot, `${name} the ${RACES[this.pop.raceId(id)].name} has ${cause}.`, true, 4000);
+        const noYard = !left && !this.colony.buildings.some((q) => q.kind === 'grave') && !this.colony.sites.some((q) => q.kind === 'grave');
+        toast(this.uiRoot, `${name} the ${RACES[this.pop.raceId(id)].name} has ${cause}.${noYard ? ' Build a graveyard (City ▸ Graveyard) to bury the dead.' : ''}`, true, noYard ? 5500 : 4000);
         if (this.selection?.kind === 'person' && this.selection.id === id) this.select(null);
       },
       onLandChanged: (t) => this.terrain.invalidateTile(t % map.width, Math.floor(t / map.width)),
@@ -183,6 +184,8 @@ export class Game {
         else if (s.kind === 'barracks') toast(this.uiRoot, `The barracks is finished, with room for ${(b?.shop?.stations.length ?? 1) * SOLDIERS_PER_RACK} soldiers. Set how many under Army.`, true, 5000);
         else if (s.kind === 'training') toast(this.uiRoot, 'The training grounds are ready. Soldiers drill here, and reservists come in turns.', true, 4500);
         else if (s.kind === 'market') toast(this.uiRoot, `The market is open with ${b?.stalls.length ?? 0} stalls. Tap it and choose what each stall sells or buys.`, true, 5000);
+        else if (s.kind === 'grave') toast(this.uiRoot, `The graveyard is ready, with ${b?.graves?.length ?? 0} plots. Laborers will lay the dead to rest.`, true, 4500);
+        else if (s.kind === 'hospital') toast(this.uiRoot, `The hospital is open, with ${b?.shop?.stations.length ?? 0} beds. Its physician tends the sick and wounded.`, true, 4500);
         else if (s.kind === 'eatery') toast(this.uiRoot, `The eatery is open, with ${b?.shop?.stations.length ?? 0} tables. Its cook fetches food and cooks hot meals.`, true, 4500);
         else if (s.kind === 'tavern') toast(this.uiRoot, `The tavern is open, with ${b?.shop?.stations.length ?? 0} tables. Its keeper fetches ale; people drop in in the evening.`, true, 4500);
         else if (s.kind === 'bath') toast(this.uiRoot, `The bathhouse is open, with ${b?.shop?.stations.length ?? 0} tubs. Its attendant fetches firewood to heat the water.`, true, 4500);
@@ -224,6 +227,7 @@ export class Game {
     this.foeArt = new HostileRenderer(this.hostiles, this.people.container, this.animalArt.atlas, this.people.atlas);
     this.lighting = new LightEngine(app.renderer);
     this.colonyArt = new ColonyRenderer(this.colony, this.lighting);
+    this.colonyArt.carried = (k) => k >= 0 && this.pop.bodyHeld[k] !== 0;
     this.shadows = new ShadowLayer(map, this.terrain, app.renderer);
 
     // Ground, then moving shadows, then walls and people above them; darkness over everything.
@@ -658,6 +662,8 @@ export class Game {
       market: 'Market',
       eatery: 'Eatery',
       tavern: 'Tavern',
+      hospital: 'Hospital',
+      grave: 'Graveyard',
       carpenter: "Carpenter's workshop",
       tannery: 'Tannery',
       smithy: 'Smithy',
@@ -690,6 +696,8 @@ export class Game {
       market: 'Drag out a market square, 4×4 to 14×14. Each stall sells one good to townsfolk and caravans, or buys one from caravans.',
       bath: 'Drag out a bathhouse, 3×3 to 8×8. People bathe in its tubs; its attendants keep the water hot with firewood.',
       eatery: 'Drag out an eatery, 3×3 to 10×10. Its cooks turn a mix of foods into hot meals: 2 raw make 3 meals, and people like the variety.',
+      hospital: 'Drag out a hospital, 3×3 to 10×10. Its physicians tend the sick and wounded in its beds: they mend faster and fewer die.',
+      grave: 'Drag out a graveyard, 3×3 to 12×12. Laborers carry the dead to its plots; the unburied dead weigh on everyone.',
       tavern: 'Drag out a tavern, 3×3 to 10×10. Its keepers serve ale at the tables, and people come for an evening drink after work.',
       carpenter: "Drag out a carpenter's workshop, 3×3 to 7×7. Carpenters make wooden weapons and beds you queue up.",
       tannery: 'Drag out a tannery, 3×3 to 7×7. Tanners make leather from hides, and leather armour.',
@@ -724,7 +732,7 @@ export class Game {
         const cost = Object.entries(BUILDINGS[t].costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
         const cells = layoutShop(t, r, this.placeRot).stations?.length ?? 0;
         detail = `${size} · ${t === 'jail' ? `${cells} cell${cells === 1 ? '' : 's'}` : `up to ${watchCap(r)} guards`} · ${cost.join(', ')}`;
-      } else if (t === 'library' || t === 'lab' || t === 'bath' || t === 'market' || t === 'eatery' || t === 'tavern') {
+      } else if (t === 'library' || t === 'lab' || t === 'bath' || t === 'market' || t === 'eatery' || t === 'tavern' || t === 'hospital' || t === 'grave') {
         const cost = Object.entries(BUILDINGS[t].costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
         const desks = layoutShop(t, r, this.placeRot).stations.length;
         detail = `${size} · ${desks} ${desks === 1 ? MACHINE_NAMES[t][0] : MACHINE_NAMES[t][1]} · ${cost.join(', ')}`;
@@ -874,7 +882,7 @@ export class Game {
       const s = this.colony.addSite('pen', r, this.placeRot);
       s.species = this.nearestSpecies(r);
       toast(this.uiRoot, `Pen planned for ${SPECIES[s.species].plural.toLowerCase()}. Tap it to pick another animal.`);
-    } else if (t === 'trade' || t === 'brewery' || t === 'weaver' || t === 'watch' || t === 'jail' || t === 'store' || t === 'library' || t === 'lab' || isQueueKind(t) || t === 'barracks' || t === 'training' || t === 'bath' || t === 'market' || t === 'eatery' || t === 'tavern') {
+    } else if (t === 'trade' || t === 'brewery' || t === 'weaver' || t === 'watch' || t === 'jail' || t === 'store' || t === 'library' || t === 'lab' || isQueueKind(t) || t === 'barracks' || t === 'training' || t === 'bath' || t === 'market' || t === 'eatery' || t === 'tavern' || t === 'hospital' || t === 'grave') {
       if (t === 'trade' && (this.colony.tradingPost() || this.colony.sites.some((q) => q.kind === 'trade'))) {
         toast(this.uiRoot, 'One trading post is enough: caravans only stop at one.');
         return;
@@ -1370,7 +1378,7 @@ export class Game {
     const b = this.colony.buildingById(id);
     if (!b?.shop) return 0;
     if (b.kind === 'watch') return watchCap(b);
-    if (b.kind === 'jail') return 0;
+    if (b.kind === 'jail' || b.kind === 'grave') return 0;
     if (isStudyKind(b.kind)) return Math.max(1, b.shop.stations.length);
     return b.shop.recipe === -1 ? 2 : Math.max(1, b.shop.stations.length);
   }
@@ -1469,6 +1477,49 @@ export class Game {
           this.stallEdit === id
             ? { label: 'Done', onclick: () => { this.stallEdit = -1; this.refreshCard(); }, kind: 'primary' as const }
             : { label: 'Add / remove stalls', onclick: () => { this.stallEdit = id; this.refreshCard(); }, kind: 'primary' as const },
+        ],
+      };
+    }
+    if (b.kind === 'grave') {
+      const graves = b.graves ?? [];
+      const names = graves.filter((g): g is string => g !== null);
+      const waiting = this.colony.bodies.length;
+      return {
+        key: `shop${id}`,
+        title: 'Graveyard',
+        titleColor: '#a8a39a',
+        rows: [
+          ['Plots', `${names.length} of ${graves.length} filled`],
+          ['Here lie', names.length ? names.slice(-6).reverse().join(', ') + (names.length > 6 ? '…' : '') : 'Nobody yet'],
+          ['Unburied', waiting ? `${waiting}: laborers will bring them${this.colony.openPlots() ? '' : ', but there is no open plot! Build a bigger graveyard.'}` : 'None'],
+        ],
+        bars: [['Filled', graves.length ? names.length / graves.length : 0, '#8a857c']],
+      };
+    }
+    if (b.kind === 'hospital') {
+      const beds = shop.stations.length;
+      let sick = 0;
+      let hurt = 0;
+      for (let i = 0; i < this.pop.count; i++) {
+        if (!this.pop.alive[i]) continue;
+        if (this.pop.sick[i] > 0) sick++;
+        else if (this.pop.health[i] < 0.5) hurt++;
+      }
+      return {
+        key: `shop${id}-${b.plan?.furnish ?? 0}`,
+        title: 'Hospital',
+        titleColor: '#e8e0d0',
+        rows: [
+          ['Physicians', `${workers.length} of ${shop.wanted} (max ${this.shopCap(id)})${doing.length ? ` · ${doing[0]}` : ''}`],
+          ['Beds', `${beds} · ${shop.users} taken`],
+          ['Town', `${sick} sick, ${hurt} badly hurt`],
+          ...this.roomRows(id),
+        ],
+        bars: [['Beds taken', beds ? shop.users / beds : 0, '#c8553d']],
+        buttons: [
+          { label: '− physician', onclick: () => this.changeWorkers(id, -1) },
+          { label: '+ physician', onclick: () => this.changeWorkers(id, 1), kind: 'primary' },
+          ...this.furnishButtons(id),
         ],
       };
     }
@@ -2203,7 +2254,11 @@ export class Game {
     }
     for (const b of this.colony.shops()) {
       const sh = b.shop!;
-      if (b.kind === 'jail' || b.kind === 'barracks' || b.kind === 'training') continue;
+      if (b.kind === 'jail' || b.kind === 'barracks' || b.kind === 'training' || b.kind === 'grave') continue;
+      if (b.kind === 'hospital') {
+        rows.push({ id: b.id, name: 'Hospital', color: 0xe8e0d0, workers: sh.workers.length, wanted: sh.wanted, capacity: this.shopCap(b.id), note: `Physicians · ${sh.users} of ${sh.stations.length} beds taken` });
+        continue;
+      }
       if (b.kind === 'eatery' || b.kind === 'tavern') {
         const meals = b.kind === 'eatery' ? Math.floor(sh.made.reduce((a, v) => a + v, 0)) : Math.floor(sh.stock[Item.Ale]);
         rows.push({ id: b.id, name: BUILDINGS[b.kind].name, color: b.kind === 'eatery' ? 0xd8a868 : 0xc8884a, workers: sh.workers.length, wanted: sh.wanted, capacity: this.shopCap(b.id), note: b.kind === 'eatery' ? `Cooks · ${meals} hot meals ready` : `Keepers · ${meals} ale behind the bar` });

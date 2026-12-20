@@ -115,7 +115,9 @@ export class Disease {
       if (!p.alive[i] || !p.sick[i]) continue;
       sick++;
       const race = RACE_IDS[p.race[i]];
-      p.sick[i] += day / COURSE_DAYS;
+      // A physician's care in the hospital: the illness runs its course sooner and does less harm.
+      const ward = p.wardAt[i] >= 0 && p.activity[i] === Activity.Sleeping;
+      p.sick[i] += (day / COURSE_DAYS) * (ward ? 1.4 : 1);
       if (p.sick[i] >= 1) {
         p.sick[i] = 0;
         p.immune[i] = IMMUNE_DAYS;
@@ -124,7 +126,8 @@ export class Disease {
       // Bed rest helps; hunger, cold, old age and youth make it worse.
       // Some people are frailer than others.
       let k = HARM_PER_DAY * this.virulence * HARM[race] * (0.7 + 0.8 * hash2(p.seed[i], 7, 31));
-      if (p.activity[i] === Activity.Sleeping) k *= p.house[i] >= 0 ? 0.4 : 0.6;
+      if (ward) k *= 0.25;
+      else if (p.activity[i] === Activity.Sleeping) k *= p.house[i] >= 0 ? 0.4 : 0.6;
       if (p.hunger[i] >= 1) k *= 1.6;
       if (p.warmth[i] < 0.3) k *= 1.25;
       if (p.isChild(i)) k *= 1.2;

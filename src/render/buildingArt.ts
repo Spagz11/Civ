@@ -923,6 +923,33 @@ function sandFloor(p: Pix, w: number, h: number, seed: number): void {
   }
 }
 
+/** Close-cropped turf for a graveyard, with a few daisies. */
+function turfFloor(p: Pix, w: number, h: number, seed: number): void {
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let c = mul(0x5a7a3a, 0.88 + hash2(x >> 2, y >> 2, seed) * 0.14 + hash2(x, y, seed + 1) * 0.08);
+      if (hash2(x, y, seed + 2) < 0.006) c = 0xe8e4d0;
+      p.set(x, y, c);
+    }
+  }
+}
+
+/** A grave plot: a long low bed of turned earth, edged in turf. */
+function gravePlot(p: Pix, tileX: number, tileY: number, seed: number): void {
+  const x0 = tileX * T + 3;
+  const y0 = tileY * T + 4;
+  const w = T - 6;
+  const h = T - 5;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const edge = x === 0 || y === 0 || x === w - 1 || y === h - 1;
+      let c = edge ? 0x3e5a2a : mul(0x5a4632, 0.9 + hash2(x >> 1, y >> 1, seed) * 0.2);
+      if (!edge && y < 2) c = mul(c, 1.15);
+      p.set(x0 + x, y0 + y, c);
+    }
+  }
+}
+
 /** A straw man on a post for sword drill. */
 function trainingDummy(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
   const put = placer(p, tileX, tileY, facing, 20);
@@ -1068,7 +1095,7 @@ function drawWalls(p: Pix, r: Rect, lay: HouseLayout, rot: Rotation, seed: numbe
   // Jails are walled in stone, rebuilt rooms in stone or brick; everything else in logs.
   const brick = material >= 2;
   const stone = !brick && (kind === 'jail' || material === 1);
-  if (kind === 'training' || kind === 'market') {
+  if (kind === 'training' || kind === 'market' || kind === 'grave') {
     drawFence(p, r, segs);
     return;
   }
@@ -1315,13 +1342,15 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
   const H = r.h * T;
   const floor = new Pix(W, H);
   if (kind === 'training') sandFloor(floor, W, H, seed);
+  else if (kind === 'grave') turfFloor(floor, W, H, seed);
+  else if (kind === 'hospital') tileFloor(floor, W, H, seed + 3);
   else if (kind === 'bath') tileFloor(floor, W, H, seed);
   else if (kind === 'market') cobbleFloor(floor, W, H, seed);
   else if (kind === 'eatery') tileFloor(floor, W, H, seed);
   else if (kind === 'brewery' || kind === 'jail' || kind === 'store' || kind === 'lab' || kind === 'smithy' || kind === 'kiln' || kind === 'tannery') flagstoneFloor(floor, W, H, seed);
   else plankFloor(floor, W, H, rot === 1 || rot === 3, seed);
   // The walls throw a soft shadow onto the floor along their inner side (a fence hardly does).
-  if (kind !== 'training' && kind !== 'market') for (let y = 0; y < H; y++) {
+  if (kind !== 'training' && kind !== 'market' && kind !== 'grave') for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       const e = Math.min(x, y, W - 1 - x, H - 1 - y) - WT;
       if (e < 6) floor.shade(x, y, 0.58 + Math.max(0, e) * 0.07);
@@ -1358,6 +1387,8 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
     else if (kind === 'smithy') anvil(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'kiln') brickMould(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'bath') tub(floor, sx, sy, st.facing, seed + sx * 3 + sy);
+    else if (kind === 'grave') gravePlot(floor, sx, sy, seed + sx * 3 + sy);
+    else if (kind === 'hospital') bed(floor, sx, sy, st.facing, 0xe8e4d8, seed + sx * 3 + sy, 2);
     else if (kind === 'eatery' || kind === 'tavern') diningTable(floor, sx, sy, st.facing, seed + sx * 3 + sy, kind === 'tavern');
     else if (kind === 'market') stall(floor, sx, sy, st.facing, seed + sx * 7 + sy * 3);
     else counter(floor, sx, sy, st.facing, seed);

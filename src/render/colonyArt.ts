@@ -189,6 +189,44 @@ function carryTexture(it: Item): Texture {
 export interface GoodsArt {
   pile(it: Item, amount: number): Texture;
   carry(it: Item): Texture;
+  /** A headstone over a filled grave; v (0-1) picks the style. */
+  headstone(v: number): Texture;
+  /** One of the dead, under a shroud. */
+  body: Texture;
+}
+
+function headstoneTexture(style: number): Texture {
+  return canvasTexture(16, 16, (px) => {
+    // The mound in front.
+    for (let y = 10; y < 15; y++) for (let x = 4; x < 12; x++) px(x, y, y === 10 || x === 4 || x === 11 ? '#4a3a28' : (x + y) % 3 ? '#6a5438' : '#5e4a32');
+    if (style === 0) {
+      // A rounded stone.
+      const rows = ['..aaaa..', '.abbbba.', 'abbcbbba', 'abcccbba', 'abbcbbba', 'abbbbbba', 'abbbbbca', 'aaaaaaaa'];
+      rows.forEach((r, dy) => [...r].forEach((ch, dx) => ch !== '.' && px(4 + dx, 2 + dy, ch === 'a' ? '#3a3632' : ch === 'b' ? '#9a958a' : '#6a665e')));
+    } else if (style === 1) {
+      // A wooden cross.
+      for (let y = 1; y < 11; y++) { px(7, y, '#7a5634'); px(8, y, '#5a3e26'); }
+      for (let x = 4; x < 12; x++) { px(x, 4, '#7a5634'); px(x, 5, '#5a3e26'); }
+    } else {
+      // A slab with a carved line.
+      for (let y = 3; y < 11; y++) for (let x = 5; x < 11; x++) px(x, y, x === 5 || x === 10 || y === 3 || y === 10 ? '#3a3632' : y === 6 ? '#6a665e' : '#8a857c');
+    }
+  });
+}
+
+function bodyTexture(): Texture {
+  return canvasTexture(16, 16, (px) => {
+    // Lying along the ground, wrapped head to foot in pale cloth.
+    for (let y = 6; y < 11; y++) {
+      for (let x = 2; x < 14; x++) {
+        const edge = y === 6 || y === 10 || x === 2 || x === 13;
+        if ((x === 2 || x === 13) && (y === 6 || y === 10)) continue;
+        px(x, y, edge ? '#3a3228' : x < 5 ? '#d8d0bc' : (x + y) % 4 === 0 ? '#a89c84' : '#c8bca4');
+      }
+    }
+    // A shadow under it.
+    for (let x = 3; x < 14; x++) px(x, 11, '#2a2418');
+  });
 }
 
 let cached: GoodsArt | null = null;
@@ -196,6 +234,7 @@ export function goodsArt(): GoodsArt {
   if (cached) return cached;
   const piles: Texture[][] = [];
   const carries: Texture[] = [];
+  const stones = [0, 1, 2].map(headstoneTexture);
   for (let it = Item.Wood; it < ITEM_COUNT; it++) {
     piles[it] = [0, 1, 2, 3].map((l) => pileTexture(it, l));
     carries[it] = carryTexture(it);
@@ -203,6 +242,8 @@ export function goodsArt(): GoodsArt {
   cached = {
     pile: (it, amount) => piles[it][amount < 6 ? 0 : amount < 16 ? 1 : amount < 30 ? 2 : 3],
     carry: (it) => carries[it],
+    headstone: (v) => stones[Math.floor(v * 3) % 3],
+    body: bodyTexture(),
   };
   return cached;
 }

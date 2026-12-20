@@ -255,6 +255,8 @@ export class Order {
     add(this.law >= 0.4 ? 'Feels safe' : 'Lawlessness', (this.law - 0.4) * 0.22);
     const deaths = Math.min(0.15, (this.recentDeaths / Math.max(1, p.aliveCount)) * 1.5);
     if (deaths > 0.005) add('Mourning the dead', -deaths);
+    if (c.bodies.length) add(c.bodies.length === 1 ? 'A body lies unburied' : `${c.bodies.length} bodies lie unburied`, -Math.min(0.14, 0.04 + 0.025 * c.bodies.length));
+    if (p.wardAt[i] >= 0) add('Cared for in the hospital', 0.04);
     if (p.alarm) add('Enemies about', -0.08);
     if (this.riot) add('Unrest in the streets', -0.05);
     if (this.hangGloom > 0.005) add('Hangings', -Math.min(0.1, this.hangGloom));

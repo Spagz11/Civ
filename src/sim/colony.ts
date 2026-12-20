@@ -6,9 +6,9 @@ import { type Door, MACHINE_NAMES, MAX_DOORS, type RoomPlan, defaultDoor, doorPr
 import { DAY_SECONDS, Season } from './time';
 
 export type ZoneKind = 'logging' | 'gathering' | 'quarry' | 'farm' | 'fishing';
-export type SiteKind = 'house' | 'torch' | 'well' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'barracks' | 'training' | 'bath' | 'market' | 'eatery' | 'tavern';
+export type SiteKind = 'house' | 'torch' | 'well' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'barracks' | 'training' | 'bath' | 'market' | 'eatery' | 'tavern' | 'grave' | 'hospital';
 /** Buildings with workers inside: workshops and the trading post. */
-export const SHOP_KINDS: readonly SiteKind[] = ['trade', 'brewery', 'weaver', 'watch', 'jail', 'library', 'lab', 'carpenter', 'tannery', 'smithy', 'kiln', 'barracks', 'training', 'bath', 'market', 'eatery', 'tavern'];
+export const SHOP_KINDS: readonly SiteKind[] = ['trade', 'brewery', 'weaver', 'watch', 'jail', 'library', 'lab', 'carpenter', 'tannery', 'smithy', 'kiln', 'barracks', 'training', 'bath', 'market', 'eatery', 'tavern', 'grave', 'hospital'];
 /** Workshops that make what the player queues up, from a list. */
 export type QueueKind = 'carpenter' | 'tannery' | 'smithy' | 'kiln';
 export const QUEUE_KINDS: readonly QueueKind[] = ['carpenter', 'tannery', 'smithy', 'kiln'];
@@ -230,6 +230,8 @@ export interface Building extends Rect {
   pen: Pen | null;
   /** Workshops and the trading post. */
   shop: Shop | null;
+  /** Graveyards: who lies in each plot (by station), or null for an open plot. */
+  graves?: Array<string | null>;
   /** Warehouses: the haulers who keep it stocked. */
   haul?: { wanted: number; workers: number[] };
   /** Walled rooms: the full plan, doors, furniture and all. */
@@ -297,6 +299,8 @@ export const BUILDINGS: Record<SiteKind, BuildingSpec> = {
   market: { name: 'Market', minW: 4, minH: 4, maxW: 14, maxH: 14, costPerTile: { [Item.Wood]: 0.4, [Item.Stone]: 0.5 }, workPerTile: 7 },
   bath: { name: 'Bathhouse', minW: 3, minH: 3, maxW: 8, maxH: 8, costPerTile: { [Item.Wood]: 1, [Item.Stone]: 1.5 }, workPerTile: 24 },
   eatery: { name: 'Eatery', minW: 3, minH: 3, maxW: 10, maxH: 10, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 0.5 }, workPerTile: 16 },
+  grave: { name: 'Graveyard', minW: 3, minH: 3, maxW: 12, maxH: 12, costPerTile: { [Item.Wood]: 0.3 }, workPerTile: 4 },
+  hospital: { name: 'Hospital', minW: 3, minH: 3, maxW: 10, maxH: 10, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 1 }, workPerTile: 20 },
   tavern: { name: 'Tavern', minW: 3, minH: 3, maxW: 10, maxH: 10, costPerTile: { [Item.Wood]: 1.75, [Item.Stone]: 0.25 }, workPerTile: 16 },
 };
 
@@ -343,6 +347,28 @@ export const COOK_OUT = 3;
 export const MEALS_PER_TABLE = 2;
 /** How far people will walk for a hot meal or an evening at the tavern. */
 export const HALL_RANGE = 80;
+/** A hospital's shop recipe: its physicians tend the sick in its beds. */
+export const HOSPITAL_RECIPE = -7;
+/** A graveyard's: it has no staff; laborers carry the dead to its plots. */
+export const GRAVE_RECIPE = -8;
+/** Days a body lies unburied before scavengers and the weather take it. */
+export const BODY_DAYS = 5;
+
+/** Someone who died and has not been buried yet. */
+export interface Body {
+  id: number;
+  x: number;
+  y: number;
+  name: string;
+  /** The day they died. */
+  day: number;
+  /** Who is carrying them to the graveyard, or -1. */
+  carrier: number;
+  /** The graveyard and plot they are going to, while carried. */
+  grave: number;
+  plot: number;
+}
+
 /** Eateries and taverns: rooms where people come to sit at the tables. */
 export const isHallKind = (k: string): boolean => k === 'eatery' || k === 'tavern';
 
@@ -1082,6 +1108,57 @@ export class Colony {
     return this.buildings.find((b) => b.kind === 'trade');
   }
 
+  /** The dead awaiting burial. */
+  bodies: Body[] = [];
+  private nextBody = 1;
+  /** How many have been laid to rest in the graveyards. */
+  buried = 0;
+
+  addBody(x: number, y: number, name: string): void {
+    this.bodies.push({ id: this.nextBody++, x, y, name, day: this.today, carrier: -1, grave: -1, plot: -1 });
+  }
+
+  /** The nearest open plot in a graveyard that nobody is already carrying someone to. */
+  freePlot(fromX: number, fromY: number): { b: Building; k: number } | null {
+    let best: { b: Building; k: number } | null = null;
+    let bestD = Infinity;
+    for (const b of this.buildings) {
+      if (!b.graves || !b.shop) continue;
+      const d = Math.hypot(b.x + b.w / 2 - fromX, b.y + b.h / 2 - fromY);
+      if (d >= bestD) continue;
+      for (let k = 0; k < b.graves.length; k++) {
+        if (b.graves[k] !== null || this.bodies.some((q) => q.grave === b.id && q.plot === k)) continue;
+        best = { b, k };
+        bestD = d;
+        break;
+      }
+    }
+    return best;
+  }
+
+  /** Open plots left in all graveyards. */
+  openPlots(): number {
+    let n = 0;
+    for (const b of this.buildings) for (const g of b.graves ?? []) if (g === null) n++;
+    return n;
+  }
+
+  /** The nearest hospital with a physician and a free bed, or null. */
+  findWard(fromX: number, fromY: number): Building | null {
+    let best: Building | null = null;
+    let bestD = Infinity;
+    for (const b of this.buildings) {
+      const sh = b.shop;
+      if (b.kind !== 'hospital' || !sh || !sh.workers.length || sh.users >= sh.stations.length) continue;
+      const d = Math.hypot(b.x + b.w / 2 - fromX, b.y + b.h / 2 - fromY);
+      if (d < bestD) {
+        bestD = d;
+        best = b;
+      }
+    }
+    return best;
+  }
+
   /**
    * The nearest eatery or tavern with staff, a free seat and something to serve (a hot meal, or
    * ale), within a walk, or null.
@@ -1491,10 +1568,10 @@ export class Colony {
     const lay: HouseLayout = plan ?? { door: { x: s.x, y: s.y }, beds: [], hearth: null, table: null };
     let shop: Shop | null = null;
     if (isShopKind(s.kind)) {
-      const recipe = isQueueKind(s.kind) ? -2 : s.kind === 'bath' ? BATH_RECIPE : s.kind === 'market' ? MARKET_RECIPE : s.kind === 'eatery' ? EATERY_RECIPE : s.kind === 'tavern' ? TAVERN_RECIPE : RECIPES.findIndex((rc) => rc.kind === s.kind);
+      const recipe = isQueueKind(s.kind) ? -2 : s.kind === 'bath' ? BATH_RECIPE : s.kind === 'market' ? MARKET_RECIPE : s.kind === 'eatery' ? EATERY_RECIPE : s.kind === 'tavern' ? TAVERN_RECIPE : s.kind === 'hospital' ? HOSPITAL_RECIPE : s.kind === 'grave' ? GRAVE_RECIPE : RECIPES.findIndex((rc) => rc.kind === s.kind);
       shop = {
         recipe,
-        wanted: s.kind === 'jail' || s.kind === 'barracks' || s.kind === 'training' || s.kind === 'market' ? 0 : s.kind === 'watch' ? 2 : 1,
+        wanted: s.kind === 'jail' || s.kind === 'barracks' || s.kind === 'training' || s.kind === 'market' || s.kind === 'grave' ? 0 : s.kind === 'watch' ? 2 : 1,
         workers: [],
         input: 0,
         output: 0,
@@ -1513,6 +1590,7 @@ export class Colony {
     }
     const b: Building = { id: s.id, kind: s.kind, x: s.x, y: s.y, w: s.w, h: s.h, rot: s.rot, beds: lay.beds, door: lay.door, hearth: lay.hearth, table: lay.table, heated: false, pen, shop, plan, doors: plan?.doors ?? [], material: 0, stalls: [] };
     if (s.kind === 'market') b.stalls = (plan?.stations ?? []).map(() => newStall());
+    if (s.kind === 'grave') b.graves = (plan?.stations ?? []).map(() => null);
     this.buildings.push(b);
     this.paint(this.buildingAt, s, b.id);
     if (plan && s.kind === 'store') {
@@ -1795,6 +1873,12 @@ export class Colony {
   /** Daily upkeep: firewood for houses and the camp fire in cold winters, crops killed by frost. */
   newDay(day: number, people = 0): { burned: number; short: number } | null {
     if (day === this.lastDay) return null;
+    // The unburied dead don't lie forever: after some days the wild takes them.
+    const gone = this.bodies.filter((q) => q.carrier < 0 && day - q.day >= BODY_DAYS);
+    if (gone.length) {
+      this.bodies = this.bodies.filter((q) => !gone.includes(q));
+      this.news.push({ text: `${gone.length === 1 ? `The body of ${gone[0].name} was` : `${gone.length} bodies were`} never buried, and the wild has taken ${gone.length === 1 ? 'it' : 'them'}. Build a graveyard (City ▸ Graveyard).`, bad: true, x: gone[0].x, y: gone[0].y });
+    }
     this.spoiledYesterday = this.spoiled;
     this.spoiled = new Array(ITEM_COUNT).fill(0);
     const first = this.lastDay < 0;

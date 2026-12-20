@@ -172,7 +172,7 @@ export class ColonyRenderer {
     this.floors.addChild(floor);
     this.wallLayer.addChild(walls);
     // A training yard's or market's fence is low: it casts no wall shadow.
-    const v: HouseView = { key: '', floor, walls, lights: [], segs: r.kind === 'training' || r.kind === 'market' ? [] : wallSegments(r, lay.doors, r.rot) };
+    const v: HouseView = { key: '', floor, walls, lights: [], segs: r.kind === 'training' || r.kind === 'market' || r.kind === 'grave' ? [] : wallSegments(r, lay.doors, r.rot) };
     if (site) {
       // Under construction: the floor appears as work goes on; walls rise faintly.
       const mask = new Graphics();
@@ -408,8 +408,33 @@ export class ColonyRenderer {
       }
     }
     for (const i of c.loose) show(i);
+    // Headstones on the filled plots, and the unburied dead under their shrouds.
+    const sprite = (tex: Texture, x: number, y: number): void => {
+      if (x < tx0 - 1 || x > tx1 + 1 || y < ty0 - 1 || y > ty1 + 1) return;
+      let s = this.pileSprites[n];
+      if (!s) {
+        s = new Sprite();
+        this.pileSprites.push(s);
+        this.piles.addChild(s);
+      }
+      s.texture = tex;
+      s.position.set(x * TILE, y * TILE);
+      s.visible = true;
+      n++;
+    };
+    for (const b of c.buildings) {
+      if (!b.graves || !b.shop) continue;
+      b.graves.forEach((g, k) => {
+        const st = b.shop!.stations[k];
+        if (g !== null && st) sprite(art.headstone(hash2(st.x, st.y, 5)), st.x, st.y);
+      });
+    }
+    for (const q of c.bodies) if (!this.carried(q.carrier)) sprite(art.body, q.x - 0.5, q.y - 0.5);
     for (let k = n; k < this.pileSprites.length; k++) this.pileSprites[k].visible = false;
   }
+
+  /** Is this body on someone's shoulders (drawn with them) rather than lying on the ground? */
+  carried: (person: number) => boolean = () => false;
 
   private drawFarms(view: { x: number; y: number; w: number; h: number }): void {
     const c = this.colony;
