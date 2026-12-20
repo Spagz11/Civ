@@ -2,7 +2,7 @@ import { SEASON_NAMES, SPEEDS, Season, formatTimeOfDay, type CalendarDate } from
 import { h, toast } from './dom';
 import { Minimap } from './minimap';
 
-export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'torch' | 'well' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'barracks' | 'training' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
+export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'torch' | 'well' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'barracks' | 'training' | 'bath' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
 
 export interface Stocks {
   population: number;
@@ -180,6 +180,7 @@ const ICONS: Record<string, (cls?: string) => SVGSVGElement> = {
   'wool beds': (c) => icon(['......', 'abbbbb', 'abbbbb', 'cccccc', 'c....c', '......'], { a: '#f0ece0', b: '#7a4034', c: '#4a2e1a' }, c),
   army: (c) => icon(['.......a..', '......ab..', '.....ab...', '.cc.ab....', '.cddb.....', '.cdddc....', '.cdddc....', '..cdc.....', '...c......', '..........'], { a: '#e8e8f0', b: '#9a9aa4', c: '#5a3a20', d: '#a03a2a' }, c),
   barracks: (c) => icon(['aaaaaaaaaa', 'abbbbbbbba', 'ab.c.c.cba', 'ab.d.d.dba', 'ab.d.d.dba', 'ab.e.e.eba', 'abbbbbbbba', 'abbbffbbba', 'abbbffbbba', 'aaaaaaaaaa'], { a: '#3a2a1a', b: '#6a4a2c', c: '#c8c8d0', d: '#8a8a92', e: '#5a3a20', f: '#2a1c12' }, c),
+  bath: (c) => icon(['....e.e...', '...e.e....', '....e.e...', '.aaaaaaaa.', 'abcccccdba', 'abcfccccba', 'abccccccba', '.abbbbbba.', '..a....a..', '..........'], { a: '#3a2a1a', b: '#8a6440', c: '#5a8a9c', d: '#d8e4e8', e: '#c8d0d4', f: '#7aa8b8' }, c),
   training: (c) => icon(['a.a.a.a.a.', 'bbbbbbbbbb', 'a..ccc...a', 'a.cdddc..a', 'a..cdc.e.a', 'a...f.eee.', 'a...f..e.a', 'a...f....a', 'bbbbbbbbbb', 'a.a.a.a.a.'], { a: '#5a3e26', b: '#7a5634', c: '#a88a3a', d: '#d8c070', e: '#c83a2a', f: '#5a3e26' }, c),
   carpenter: (c) => icon(['..........', '.aaaa.....', '.abba.....', '..cc......', '..cc......', 'dddddddddd', 'deeeeeeeed', 'd.d....d.d', 'd.d....d.d', '..........'], { a: '#5a5a62', b: '#b8b8c0', c: '#8a6038', d: '#4a2e1a', e: '#a47c4e' }, c),
   tannery: (c) => icon(['..........', '.aaaaaaaa.', '.abbbbbba.', '.abccccba.', '.abccccba.', '.abbbbbba.', 'ddaaaaaadd', 'deeeeeeeed', 'deeeeeeeed', 'dddddddddd'], { a: '#5a3e26', b: '#c8986a', c: '#b08458', d: '#5a5650', e: '#4a2e14' }, c),
@@ -226,6 +227,7 @@ const SUBMENUS: Record<SubKind, Array<{ tool: Tool; label: string }>> = {
     { tool: 'store', label: 'Store' },
     { tool: 'library', label: 'Library' },
     { tool: 'lab', label: 'Lab' },
+    { tool: 'bath', label: 'Bathhouse' },
     { tool: 'well', label: 'Well' },
     { tool: 'torch', label: 'Torch' },
   ],

@@ -56,7 +56,7 @@ export class PeopleRenderer {
       s.position.set(px, py);
       let frame = 0;
       const act = pop.activity[i];
-      if (act === Activity.Sleeping) frame = FRAME_LYING;
+      if (act === Activity.Sleeping || (act === Activity.Bathing && pop.washSite[i] >= 0)) frame = FRAME_LYING;
       else if (act === Activity.Walking) frame = 1 + (Math.floor(pop.anim[i] * 3.2) % 4 === 3 ? 1 : Math.floor(pop.anim[i] * 3.2) % 4);
       else if (act === Activity.Fighting) frame = 1 + (Math.floor(pop.anim[i] * 3.2) % 3);
       else if (act === Activity.Held && pop.crime[i] === 5) frame = 1 + (Math.floor(pop.anim[i] * 2) % 3);
@@ -72,7 +72,7 @@ export class PeopleRenderer {
       const crime = pop.crime[i];
       // Armour shows as a steely or leathery cast.
       const armour = pop.armour[i] === Item.IronArmor ? 0xc8d0dc : pop.armour[i] === Item.LeatherArmor ? 0xf0dcc0 : 0xffffff;
-      s.tint = i === this.selected ? 0xfff0a0 : crime === 5 ? 0xffa088 : crime === 3 || (crime === 4 && act === Activity.Held) ? 0xb0aca4 : pop.sick[i] > 0 ? 0xb8d0a0 : armour;
+      s.tint = i === this.selected ? 0xfff0a0 : act === Activity.Bathing && pop.washSite[i] >= 0 ? 0xa8c8d8 : crime === 5 ? 0xffa088 : crime === 3 || (crime === 4 && act === Activity.Held) ? 0xb0aca4 : pop.sick[i] > 0 ? 0xb8d0a0 : armour;
       // Guards on patrol or a chase, and soldiers at drill, carry their weapon.
       const guard = crime === 0 && pop.goal[i] === Goal.Order && act === Activity.Walking;
       const drilling = act === Activity.Working && pop.drilling[i] === 1 && pop.task[i] === Task.CraftWork;

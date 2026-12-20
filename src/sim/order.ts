@@ -99,6 +99,9 @@ export interface OrderStats {
  * Happy people work harder and draw newcomers; miserable ones steal, brawl, riot or leave.
  * Guards from a watch house catch criminals, who are jailed, put in the stocks, exiled or hanged.
  */
+/** How much each people cares about being clean. */
+const BATH_CARE: Record<RaceId, number> = { human: 1, elf: 1.4, dwarf: 0.9, orc: 0.6, goblin: 0.35, ratkin: 0.5, felari: 1.3 };
+
 export class Order {
   punishment = Punish.Jail;
   /** How well the law holds, 0 to 1. */
@@ -215,6 +218,15 @@ export class Order {
     if (p.thirst[i] >= 1) add('Parched', -0.25);
     else if (p.thirst[i] > 0.8) add('Thirsty', -0.1);
     else if (p.wellWater[i]) add('Clean water from a well', 0.03);
+    // Washing: elves and felari care most for a hot bath, and felari hate cold water; goblins hardly mind dirt.
+    const fussy = BATH_CARE[rid];
+    const clean = p.hygiene[i];
+    if (clean < 0.15) add('Filthy', -0.12 * fussy);
+    else if (clean < 0.35) add('Unwashed', -0.05 * fussy);
+    const wk = p.washKind[i];
+    if (wk === 3) add('Hot baths at the bathhouse', 0.06 * fussy);
+    else if (wk === 4) add('Cold baths: no firewood at the bathhouse', 0.015);
+    else if (wk === 1) add(c.cold ? 'Washes in icy water' : 'Washes in the river', (c.cold ? -0.07 : -0.03) * (rid === 'felari' ? 2 : 1));
     if (p.warmth[i] < 0.5) add('Cold', -0.12);
     if (c.cold && c.clothed) add('Warm clothes', 0.04);
     if (p.sick[i] > 0) add('Sick', -0.1);

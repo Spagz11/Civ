@@ -71,13 +71,15 @@ export class Disease {
     // Crowding (people without a bed of their own), hunger and cold make it likelier.
     let homeless = 0;
     let hungry = 0;
+    let filthy = 0;
     for (let i = 0; i < p.count; i++) {
       if (!p.alive[i]) continue;
       if (p.house[i] < 0) homeless++;
       if (p.hunger[i] >= 0.95) hungry++;
+      if (p.hygiene[i] < 0.2) filthy++;
     }
     const n = p.aliveCount;
-    const risk = 1 + (homeless / n) * 1.5 + (hungry / n) * 3 + (this.colony.cold ? 0.6 : 0) + Math.min(1, n / 300);
+    const risk = 1 + (homeless / n) * 1.5 + (hungry / n) * 3 + (filthy / n) * 2 + (this.colony.cold ? 0.6 : 0) + Math.min(1, n / 300);
     if (!this.rng.chance(0.012 * risk * this.colony.threat)) return;
     this.outbreak();
   }

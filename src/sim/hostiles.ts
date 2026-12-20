@@ -357,7 +357,7 @@ export class Hostiles {
     for (let i = 0; i < p.count; i++) {
       if (!p.alive[i] || p.activity[i] === Activity.Fighting) continue;
       if (p.isDrafted(i) && p.canFight(i)) {
-        if (p.activity[i] === Activity.Eating) continue;
+        if (p.activity[i] === Activity.Eating || (p.activity[i] === Activity.Bathing && p.washSite[i] >= 0)) continue;
         const foe = this.nearestFoe(i, 90);
         if (foe >= 0) p.startFight(i, foe);
         continue;

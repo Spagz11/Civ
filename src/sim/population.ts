@@ -4,7 +4,7 @@ import { RACE_IDS } from '../render/peopleArt';
 import type { TileMap } from '../world/mapgen';
 import { type Skill, TRAITS, skillOf } from '../world/races';
 import { AnimalState, type Animals, SPECIES } from './animals';
-import { type Building, type Colony, CRAFTS, roomQuality, CRAFT_JOBS, CROPS, RECIPES, SHOP_INPUT_CAP, type Site, TROUGH_CAP, type Zone, ZONE_INFO, isStudyKind } from './colony';
+import { BATH_FUEL, BATH_FUEL_CAP, BATH_RECIPE, type Building, type Colony, CRAFTS, roomQuality, CRAFT_JOBS, CROPS, RECIPES, SHOP_INPUT_CAP, type Site, TROUGH_CAP, type Zone, ZONE_INFO, isStudyKind } from './colony';
 import { CARRY, FEEDS, ITEM_NAMES, Item, isFood } from './items';
 import { DRILL_GAIN, DRILL_SECONDS, type Military, STRENGTH } from './military';
 import { PathFinder, buildCostGrid, tileCost } from './pathfinding';
@@ -25,6 +25,8 @@ export enum Activity {
   Held = 8,
   /** Drinking at a well or the water's edge. */
   Drinking = 9,
+  /** In a tub at the bathhouse, or washing at a well or the water's edge. */
+  Bathing = 10,
 }
 
 /** Why a person is walking somewhere. */
@@ -38,6 +40,8 @@ export enum Goal {
   Order = 5,
   /** Going to a well or the water's edge for a drink. */
   Drink = 6,
+  /** Going to the bathhouse, a well or the water to wash. */
+  Wash = 7,
 }
 
 /** The step of a job a person is on. */
@@ -105,6 +109,13 @@ const THIRST_RATE = 1.1 / DAY_SECONDS;
 const DRINK_AT = 0.5;
 const DRINK_TIME = 8;
 const PARCH_RATE = 1 / (2 * DAY_SECONDS);
+/** Getting dirty: a wash every day or two, sooner for those in the fields, the forges and the quarries. */
+const GRIME_RATE = 0.4 / DAY_SECONDS;
+const WASH_AT = 0.45;
+const BATH_TIME = 30;
+const WASH_TIME = 12;
+/** How clean each way of washing leaves you: the river, the well, a bath. */
+const WASHED = [0, 0.85, 0.75, 1, 1];
 const ENERGY_DRAIN = 1 / (0.62 * DAY_SECONDS);
 const ENERGY_GAIN = 1 / (0.34 * DAY_SECONDS);
 /** How fast sleep restores, by bed: the floor, straw, wool. */
@@ -158,6 +169,12 @@ export class Population {
   readonly thirst: Float32Array;
   /** 1 if their last drink was clean well water. */
   readonly wellWater: Uint8Array;
+  /** 1 clean to 0 filthy. */
+  readonly hygiene: Float32Array;
+  /** How they last washed: 0 not yet, 1 the river or lake, 2 a well, 3 a hot bath, 4 a cold bath. */
+  readonly washKind: Uint8Array;
+  /** The bathhouse they are going to or bathing in, or -1 for a well or the water's edge. */
+  readonly washSite: Int32Array;
   /** Queue workshops: the craft (index into CRAFTS) a worker is making, or -1. */
   readonly craftJob: Int16Array;
   /** What each person sleeps on: 0 a bedroll or the floor, 1 straw, 2 wool. Refreshed every few seconds. */
@@ -258,6 +275,9 @@ export class Population {
     this.hunger = f32();
     this.thirst = f32();
     this.wellWater = new Uint8Array(capacity);
+    this.hygiene = f32();
+    this.washKind = new Uint8Array(capacity);
+    this.washSite = new Int32Array(capacity).fill(-1);
     this.craftJob = new Int16Array(capacity).fill(-1);
     this.bedTier = new Uint8Array(capacity);
     this.mil = new Uint8Array(capacity);
@@ -345,6 +365,9 @@ export class Population {
     this.hunger[id] = r.range(0.1, 0.45);
     this.thirst[id] = r.range(0.05, 0.4);
     this.wellWater[id] = 0;
+    this.hygiene[id] = r.range(0.6, 1);
+    this.washKind[id] = 0;
+    this.washSite[id] = -1;
     this.craftJob[id] = -1;
     this.mil[id] = 0;
     this.drill[id] = 0;
@@ -386,6 +409,8 @@ export class Population {
     if (g === Goal.Food) return 'Going to eat';
     if (g === Goal.Drink) return this.wellWater[id] ? 'Going to the well' : 'Going for a drink';
     if (a === Activity.Drinking) return 'Drinking';
+    if (g === Goal.Wash) return this.washSite[id] >= 0 ? 'Going to the bathhouse' : this.wellWater[id] ? 'Going to wash at the well' : 'Going to wash in the river';
+    if (a === Activity.Bathing) return this.washSite[id] >= 0 ? 'Bathing' : this.wellWater[id] ? 'Washing at the well' : 'Washing in the cold water';
     if (g === Goal.Bed) return 'Going to bed';
     if (this.task[id] !== Task.None) {
       const z = this.job[id] >= 0 ? this.colony.zoneById(this.job[id]) : undefined;
@@ -402,6 +427,7 @@ export class Population {
         if (b?.shop && b.shop.recipe === -2 && this.craftJob[id] >= 0) return CRAFTS[this.craftJob[id]].verb;
         if (b && isStudyKind(b.kind)) return b.kind === 'lab' ? 'Experimenting' : 'Studying';
         if (b?.kind === 'training') return this.weapon[id] === Item.Bow ? 'Shooting at the butts' : 'Drilling';
+        if (b?.kind === 'bath') return 'Stoking the boiler';
       }
       if (this.task[id] >= Task.HerdCollect && this.task[id] <= Task.HerdSlaughter) {
         const b = this.colony.buildingById(this.taskSite[id]);
@@ -421,6 +447,7 @@ export class Population {
             return `Feeding the ${sp ? sp.plural.toLowerCase() : 'animals'}`;
         }
       }
+      if (this.task[id] === Task.CraftFetch && this.colony.buildingById(this.taskSite[id])?.kind === 'bath') return 'Fetching firewood';
       const carry = this.carryAmt[id] ? ` (${this.carryAmt[id]} ${ITEM_NAMES[this.carryItem[id]].toLowerCase()})` : '';
       return TASK_TEXT[this.task[id]] + carry;
     }
@@ -447,6 +474,7 @@ export class Population {
     if (b?.kind === 'training') return 'Reservist (training)';
     if (b?.kind === 'library') return 'Scholar';
     if (b?.kind === 'lab') return 'Natural philosopher';
+    if (b?.kind === 'bath') return 'Bath attendant';
     if (b?.shop) return b.shop.recipe >= 0 ? RECIPES[b.shop.recipe].job : (CRAFT_JOBS[b.kind] ?? 'Trader');
     return 'Laborer';
   }
@@ -556,6 +584,7 @@ export class Population {
       this.assignTimer = 2;
       this.military?.update(c.today);
       this.assignJobs();
+      this.countBathers();
       this.bedTier.fill(0);
       for (const b of c.buildings) for (const bed of b.beds) if (bed.owner >= 0 && this.house[bed.owner] === b.id) this.bedTier[bed.owner] = bed.tier;
       c.planRefits();
@@ -574,6 +603,9 @@ export class Population {
           continue;
         }
       }
+      // Dirty work and hot days make for grime; sleep hardly does.
+      const grimy = act === Activity.Working && this.dirtyWork(i) ? 2 : act === Activity.Sleeping ? 0.3 : 1;
+      this.hygiene[i] = Math.max(0, this.hygiene[i] - GRIME_RATE * dt * grimy * (0.85 + heat * 0.15) * (child ? 1.2 : 1));
       // A good bed rests you faster than straw, and straw faster than the floor.
       if (act === Activity.Sleeping) this.energy[i] = Math.min(1, this.energy[i] + ENERGY_GAIN * dt * BED_REST[this.house[i] >= 0 ? this.bedTier[i] : 0]);
       else this.energy[i] = Math.max(0, this.energy[i] - ENERGY_DRAIN * dt);
@@ -616,6 +648,10 @@ export class Population {
             this.finishMeal(i);
             this.rest(i, this.rng.range(2, 6));
           }
+          break;
+        case Activity.Bathing:
+          this.timer[i] -= dt;
+          if (this.timer[i] <= 0) this.finishWash(i);
           break;
         case Activity.Drinking:
           this.timer[i] -= dt;
@@ -767,6 +803,8 @@ export class Population {
         return;
       }
     }
+    // 1c. Wash: at the bathhouse if there is one with a free tub, else at a well or the water's edge.
+    if (this.hygiene[i] < WASH_AT && !this.alarm && !night && this.planWash(i)) return;
     // 2. Fight, if called to arms; hide, if not.
     if (this.alarm && (!this.mustShelter(i) || (this.dangerNear?.(i) ?? true))) {
       if (!this.mustShelter(i) && this.findFoe) {
@@ -1041,6 +1079,7 @@ export class Population {
       return true;
     }
     if (shop.recipe === -2) return this.planQueue(i, b);
+    if (shop.recipe === BATH_RECIPE) return this.planBath(i, b);
     const rec = RECIPES[shop.recipe];
     // 1. Carry finished goods to storage when there is a load, or when work has stopped.
     if ((shop.output >= CARRY || (shop.output >= 1 && shop.input < rec.inAmt)) && !this.penBusy(b, Task.CraftCollect, i)) {
@@ -1075,6 +1114,32 @@ export class Population {
     this.task[i] = Task.None;
     this.taskSite[i] = -1;
     return false;
+  }
+
+  /** A bath attendant: keeps firewood by the boiler and the water hot. */
+  private planBath(i: number, b: Building): boolean {
+    const c = this.colony;
+    const shop = b.shop!;
+    if (shop.input < BATH_FUEL_CAP - 4 && !this.penBusy(b, Task.CraftFetch, i) && !this.penBusy(b, Task.CraftStock, i)) {
+      const src = c.findItem(this.x[i], this.y[i], (t) => t === Item.Wood, true);
+      const from = src >= 0 ? src : c.findItem(this.x[i], this.y[i], (t) => t === Item.Wood, false);
+      if (from >= 0) {
+        const n = Math.min(CARRY, Math.ceil(BATH_FUEL_CAP - shop.input), c.itemAmt[from] - c.outgoing[from]);
+        if (n >= 1) {
+          c.reservePickup(from, n);
+          this.reserved[i] = n;
+          this.taskTile[i] = from;
+          this.carryItem[i] = Item.Wood;
+          this.task[i] = Task.CraftFetch;
+          this.request(i, from, Goal.Work);
+          return true;
+        }
+      }
+    }
+    // Stoke the fire and scrub the tubs.
+    this.task[i] = Task.CraftWork;
+    this.request(i, this.shopStand(i, b), Goal.Work);
+    return true;
   }
 
   /** Drill at a training dummy, at the given grounds or the nearest with room (soldiers share the dummies). */
@@ -1386,6 +1451,11 @@ export class Population {
           if (st) this.faceTile(i, st.y * this.map.width + st.x);
           this.activity[i] = Activity.Working;
           this.timer[i] = DRILL_SECONDS * this.rng.range(0.9, 1.1);
+          return;
+        }
+        if (b.kind === 'bath') {
+          this.activity[i] = Activity.Working;
+          this.timer[i] = 20 * this.rng.range(0.9, 1.2);
           return;
         }
         if (isStudyKind(b.kind)) {
@@ -1799,6 +1869,10 @@ export class Population {
       this.taskTile[i] = -1;
       return;
     }
+    if (goal === Goal.Wash) {
+      this.startWash(i);
+      return;
+    }
     if (goal === Goal.Order) {
       this.orderHook?.arrive(i);
       return;
@@ -1810,6 +1884,105 @@ export class Population {
       return;
     }
     this.rest(i, this.rng.range(3, 15));
+  }
+
+  /** Is this person's current work the dirty kind: fields, quarries, forges, building, herding? */
+  private dirtyWork(i: number): boolean {
+    const t = this.task[i];
+    if (t === Task.Farm || t === Task.Harvest || t === Task.Build || t === Task.Clear || (t >= Task.HerdCollect && t <= Task.HerdSlaughter)) return true;
+    if (t === Task.CraftWork) {
+      const b = this.colony.buildingById(this.taskSite[i]);
+      return b?.kind === 'smithy' || b?.kind === 'tannery' || b?.kind === 'kiln' || b?.kind === 'training';
+    }
+    return false;
+  }
+
+  /** Sets off to wash. Returns false if there is nowhere to. */
+  private planWash(i: number): boolean {
+    const c = this.colony;
+    const bath = c.findBath(this.x[i], this.y[i]);
+    if (bath?.shop) {
+      // A tub of its own: the stations are the tubs; bathers lie in them.
+      const st = bath.shop.stations[bath.shop.users % bath.shop.stations.length];
+      bath.shop.users++;
+      this.washSite[i] = bath.id;
+      this.task[i] = Task.None;
+      this.taskTile[i] = st.y * this.map.width + st.x;
+      this.request(i, st.standY * this.map.width + st.standX, Goal.Wash);
+      return true;
+    }
+    // A quick wash at the well or the water's edge, when grubby enough to bother.
+    if (this.hygiene[i] > WASH_AT - 0.1) return false;
+    const w = c.findWater(this.x[i], this.y[i]);
+    if (!w) return false;
+    this.washSite[i] = -1;
+    this.wellWater[i] = w.well ? 1 : 0;
+    this.taskTile[i] = w.tile;
+    this.task[i] = Task.None;
+    this.request(i, this.approach(w.tile), Goal.Wash);
+    return true;
+  }
+
+  private startWash(i: number): void {
+    this.activity[i] = Activity.Bathing;
+    const b = this.washSite[i] >= 0 ? this.colony.buildingById(this.washSite[i]) : undefined;
+    if (b?.shop) {
+      // Lean back into the tub.
+      const t = this.taskTile[i];
+      const W = this.map.width;
+      const tx = (t % W) + 0.5;
+      const ty = Math.floor(t / W) + 0.5;
+      // Remember where they stepped in from: they climb back out there.
+      const from = this.tileOf(i);
+      this.faceTile(i, t);
+      // Head back against the rim away from the wall.
+      this.dir[i] = (this.dir[i] + 4) % 8;
+      this.x[i] = tx;
+      this.y[i] = ty;
+      this.taskTile[i] = from;
+      this.timer[i] = BATH_TIME * this.rng.range(0.85, 1.2);
+      return;
+    }
+    this.washSite[i] = -1;
+    this.faceTile(i, this.taskTile[i]);
+    this.timer[i] = WASH_TIME * this.rng.range(0.8, 1.3);
+    this.taskTile[i] = -1;
+  }
+
+  private finishWash(i: number): void {
+    const b = this.washSite[i] >= 0 ? this.colony.buildingById(this.washSite[i]) : undefined;
+    let kind: number;
+    if (b?.shop) {
+      // A hot bath if the attendants have kept the fire going.
+      if (b.shop.input >= BATH_FUEL) {
+        b.shop.input -= BATH_FUEL;
+        kind = 3;
+      } else kind = 4;
+      b.shop.users = Math.max(0, b.shop.users - 1);
+      const W = this.map.width;
+      if (this.taskTile[i] >= 0) {
+        this.x[i] = (this.taskTile[i] % W) + 0.5;
+        this.y[i] = Math.floor(this.taskTile[i] / W) + 0.5;
+      }
+      this.taskTile[i] = -1;
+    } else kind = this.wellWater[i] ? 2 : 1;
+    this.washKind[i] = kind;
+    this.hygiene[i] = Math.max(this.hygiene[i], WASHED[kind]);
+    this.washSite[i] = -1;
+    this.rest(i, this.rng.range(1, 3));
+  }
+
+  /** Recounts who is using each bathhouse (anyone who changed plans on the way no longer counts). */
+  private countBathers(): void {
+    const baths = this.colony.buildings.filter((b) => b.kind === 'bath' && b.shop);
+    if (!baths.length) return;
+    const n = new Map<number, number>();
+    for (let i = 0; i < this.count; i++) {
+      if (!this.alive[i] || this.washSite[i] < 0) continue;
+      if (this.goal[i] === Goal.Wash || this.activity[i] === Activity.Bathing || this.activity[i] === Activity.WaitingForPath) n.set(this.washSite[i], (n.get(this.washSite[i]) ?? 0) + 1);
+      else this.washSite[i] = -1;
+    }
+    for (const b of baths) b.shop!.users = n.get(b.id) ?? 0;
   }
 
   rest(i: number, seconds: number): void {

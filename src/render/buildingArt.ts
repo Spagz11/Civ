@@ -434,6 +434,45 @@ function vat(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number)
   for (let k = 0; k < 14; k++) put(6 + k, 5 + Math.floor(k / 3), k > 10 ? 0x8a6a44 : 0x6e5030);
 }
 
+/** A bathtub: a long oval of staves and hoops, full of steaming water, a stool and a towel beside it. */
+function tub(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
+  const put = placer(p, tileX, tileY, facing, 26);
+  putOval(put, 13, 10.5, 12, 10, (dx, dy, r) => {
+    if (r > 0.93) return OUTLINE;
+    if (r > 0.8) {
+      const a = Math.atan2(dy, dx);
+      const stave = Math.floor(((a + Math.PI) / (Math.PI * 2)) * 22);
+      const lit = dx + dy < 0 ? 1.15 : 0.85;
+      return mul(stave % 2 ? 0x8a6440 : 0x7a5634, lit);
+    }
+    if (r > 0.74) return 0x5a5650; // hoop
+    if (r > 0.68) return 0x2e2a28;
+    // Clear water over the pale wood, with the sheen of steam.
+    const h = hash2(Math.floor(dx * 10), Math.floor(dy * 10), seed);
+    if (h < 0.08 && r < 0.6) return 0xd8e4e8;
+    return dx + dy < -0.6 ? 0x7aa8b8 : r < 0.45 ? 0x5a8a9c : 0x4a7a8c;
+  });
+  // A folded towel hung over the rim.
+  for (let v = 15; v < 21; v++) for (let u = 18; u < 23; u++) put(u, v, v === 20 || u === 22 ? 0xa89c84 : (u + v) % 3 === 0 ? 0xd8ccb0 : 0xe8dcc0);
+}
+
+/** Pale tiles for a bathhouse, laid square, with dark grout. */
+function tileFloor(p: Pix, w: number, h: number, seed: number): void {
+  const S = 8;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tx = Math.floor(x / S);
+      const ty = Math.floor(y / S);
+      const tone = 0.9 + hash2(tx, ty, seed) * 0.18;
+      const base = (tx + ty) % 2 ? 0x9a948a : 0x8a9a9a;
+      let c = mul(base, tone);
+      if (x % S === 0 || y % S === 0) c = 0x4a4642;
+      else if (x % S === 1 || y % S === 1) c = mul(c, 1.08);
+      p.set(x, y, c);
+    }
+  }
+}
+
 /** A loom against the wall: beams, warp threads, the cloth growing on it, and a stool. */
 function loom(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
   const W = 28;
@@ -1164,6 +1203,7 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
   const H = r.h * T;
   const floor = new Pix(W, H);
   if (kind === 'training') sandFloor(floor, W, H, seed);
+  else if (kind === 'bath') tileFloor(floor, W, H, seed);
   else if (kind === 'brewery' || kind === 'jail' || kind === 'store' || kind === 'lab' || kind === 'smithy' || kind === 'kiln' || kind === 'tannery') flagstoneFloor(floor, W, H, seed);
   else plankFloor(floor, W, H, rot === 1 || rot === 3, seed);
   // The walls throw a soft shadow onto the floor along their inner side (a fence hardly does).
@@ -1186,6 +1226,7 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
     if (kind === 'brewery') kettle(floor, hx, hy, lay.hearth.facing);
     else if (kind === 'smithy') forge(floor, hx, hy, lay.hearth.facing);
     else if (kind === 'kiln') kilnDome(floor, hx, hy, lay.hearth.facing, seed);
+    else if (kind === 'bath') kettle(floor, hx, hy, lay.hearth.facing);
   }
   for (const st of lay.stations ?? []) {
     const [sx, sy] = local(st.x, st.y);
@@ -1201,6 +1242,7 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
     else if (kind === 'tannery') tanningVat(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'smithy') anvil(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'kiln') brickMould(floor, sx, sy, st.facing, seed + sx * 3 + sy);
+    else if (kind === 'bath') tub(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else counter(floor, sx, sy, st.facing, seed);
   }
   for (const q of plan.shelves ?? []) {

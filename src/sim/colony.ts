@@ -6,9 +6,9 @@ import { type Door, MACHINE_NAMES, MAX_DOORS, type RoomPlan, defaultDoor, doorPr
 import { DAY_SECONDS, Season } from './time';
 
 export type ZoneKind = 'logging' | 'gathering' | 'quarry' | 'farm' | 'fishing';
-export type SiteKind = 'house' | 'torch' | 'well' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'barracks' | 'training';
+export type SiteKind = 'house' | 'torch' | 'well' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'barracks' | 'training' | 'bath';
 /** Buildings with workers inside: workshops and the trading post. */
-export const SHOP_KINDS: readonly SiteKind[] = ['trade', 'brewery', 'weaver', 'watch', 'jail', 'library', 'lab', 'carpenter', 'tannery', 'smithy', 'kiln', 'barracks', 'training'];
+export const SHOP_KINDS: readonly SiteKind[] = ['trade', 'brewery', 'weaver', 'watch', 'jail', 'library', 'lab', 'carpenter', 'tannery', 'smithy', 'kiln', 'barracks', 'training', 'bath'];
 /** Workshops that make what the player queues up, from a list. */
 export type QueueKind = 'carpenter' | 'tannery' | 'smithy' | 'kiln';
 export const QUEUE_KINDS: readonly QueueKind[] = ['carpenter', 'tannery', 'smithy', 'kiln'];
@@ -204,6 +204,8 @@ export interface Shop {
   /** Finished goods waiting to be carried to storage. */
   output: number;
   stations: Station[];
+  /** Bathhouses: people bathing or on their way. */
+  users: number;
 }
 
 /** Standing orders for trade with caravans, per good: -1 means off. */
@@ -288,7 +290,14 @@ export const BUILDINGS: Record<SiteKind, BuildingSpec> = {
   barracks: { name: 'Barracks', minW: 3, minH: 3, maxW: 8, maxH: 8, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 1 }, workPerTile: 22 },
   training: { name: 'Training grounds', minW: 4, minH: 4, maxW: 10, maxH: 10, costPerTile: { [Item.Wood]: 0.6 }, workPerTile: 8 },
   kiln: { name: 'Brick kiln', minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 0.75, [Item.Stone]: 2 }, workPerTile: 26 },
+  bath: { name: 'Bathhouse', minW: 3, minH: 3, maxW: 8, maxH: 8, costPerTile: { [Item.Wood]: 1, [Item.Stone]: 1.5 }, workPerTile: 24 },
 };
+
+/** A bathhouse's shop recipe. Attendants keep its fire fed; each bath burns a little wood. */
+export const BATH_RECIPE = -3;
+/** Firewood the bathhouse's fire holds, and what one hot bath burns. */
+export const BATH_FUEL_CAP = 16;
+export const BATH_FUEL = 0.25;
 
 /** Extra materials per tile for furnishing a room better. */
 export const FURNISH_COST: Array<Partial<Record<Item, number>>> = [{}, { [Item.Wood]: 0.6 }, { [Item.Wood]: 1, [Item.Stone]: 0.4, [Item.Cloth]: 0.12 }];
@@ -1173,7 +1182,7 @@ export class Colony {
     const lay: HouseLayout = plan ?? { door: { x: s.x, y: s.y }, beds: [], hearth: null, table: null };
     let shop: Shop | null = null;
     if (isShopKind(s.kind)) {
-      const recipe = isQueueKind(s.kind) ? -2 : RECIPES.findIndex((rc) => rc.kind === s.kind);
+      const recipe = isQueueKind(s.kind) ? -2 : s.kind === 'bath' ? BATH_RECIPE : RECIPES.findIndex((rc) => rc.kind === s.kind);
       shop = {
         recipe,
         wanted: s.kind === 'jail' || s.kind === 'barracks' || s.kind === 'training' ? 0 : s.kind === 'watch' ? 2 : 1,
@@ -1184,6 +1193,7 @@ export class Colony {
         queue: CRAFTS.map(() => 0),
         stock: new Array<number>(ITEM_COUNT).fill(0),
         made: new Array<number>(ITEM_COUNT).fill(0),
+        users: 0,
       };
     }
     let pen: Pen | null = null;
@@ -1392,6 +1402,22 @@ export class Colony {
 
   wells(): Building[] {
     return this.buildings.filter((b) => b.kind === 'well');
+  }
+
+  /** The nearest bathhouse with an attendant and a free tub, within a walk, or null. */
+  findBath(fromX: number, fromY: number): Building | null {
+    let best: Building | null = null;
+    let bestD = 90;
+    for (const b of this.buildings) {
+      const sh = b.shop;
+      if (b.kind !== 'bath' || !sh || !sh.workers.length || sh.users >= sh.stations.length) continue;
+      const d = Math.hypot(b.x + b.w / 2 - fromX, b.y + b.h / 2 - fromY);
+      if (d < bestD) {
+        bestD = d;
+        best = b;
+      }
+    }
+    return best;
   }
 
   /** The nearest place to drink, from wells and (unless frozen) shores: its tile and whether it is a well. */

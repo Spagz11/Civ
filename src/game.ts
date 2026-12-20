@@ -18,7 +18,7 @@ import { fireTextures } from './render/sprites';
 import { ART_SCALE, cartTexture, fireRingTexture, tentTexture } from './render/buildingArt';
 import { TILE } from './render/tileArt';
 import { TerrainRenderer } from './render/terrainRenderer';
-import { BED_NAMES, BUILDINGS, CRAFTS, CROPS, Colony, MATERIAL_NAMES, RECIPES, roomQuality, SHOP_UNLOCKS, isQueueKind, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isStudyKind, isWalledKind, layoutShop, SHELF_CAPACITY, sitePlan, watchCap, zoneCapacity } from './sim/colony';
+import { BATH_FUEL, BATH_FUEL_CAP, BED_NAMES, BUILDINGS, CRAFTS, CROPS, Colony, MATERIAL_NAMES, RECIPES, roomQuality, SHOP_UNLOCKS, isQueueKind, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isStudyKind, isWalledKind, layoutShop, SHELF_CAPACITY, sitePlan, watchCap, zoneCapacity } from './sim/colony';
 import { BRANCHES, TECHS, type Tech, techById } from './sim/research';
 import { Military, SOLDIERS_PER_RACK, STINT_DAYS, TRAINEES_PER_DUMMY } from './sim/military';
 import { FURNISH_NAMES, MACHINE_NAMES, bedsFor, furnishable, qualityWord } from './sim/rooms';
@@ -169,6 +169,7 @@ export class Game {
         else if (s.kind === 'store') toast(this.uiRoot, `The storehouse is finished, with ${b?.plan?.shelves.length ?? 0} shelves. Haulers will fill them first.`, true, 4000);
         else if (s.kind === 'barracks') toast(this.uiRoot, `The barracks is finished, with room for ${(b?.shop?.stations.length ?? 1) * SOLDIERS_PER_RACK} soldiers. Set how many under Army.`, true, 5000);
         else if (s.kind === 'training') toast(this.uiRoot, 'The training grounds are ready. Soldiers drill here, and reservists come in turns.', true, 4500);
+        else if (s.kind === 'bath') toast(this.uiRoot, `The bathhouse is open, with ${b?.shop?.stations.length ?? 0} tubs. Its attendant fetches firewood to heat the water.`, true, 4500);
         else if (s.kind === 'jail') toast(this.uiRoot, `The jail is finished, with ${b?.shop?.stations.length ?? 0} cells.`, true, 4000);
         else if (b?.shop && b.shop.recipe === -2) toast(this.uiRoot, `The ${BUILDINGS[s.kind].name.toLowerCase()} is finished. Tap it and use + to queue up what to make.`, true, 5000);
         else if (b?.shop) toast(this.uiRoot, `The ${BUILDINGS[s.kind].name.toLowerCase()} is finished. Its worker will start ${RECIPES[b.shop.recipe].verb.toLowerCase()}.`, true, 4500);
@@ -595,6 +596,7 @@ export class Game {
       lab: 'Laboratory',
       barracks: 'Barracks',
       training: 'Training grounds',
+      bath: 'Bathhouse',
       carpenter: "Carpenter's workshop",
       tannery: 'Tannery',
       smithy: 'Smithy',
@@ -622,6 +624,7 @@ export class Game {
       lab: 'Drag out a laboratory, 3×3 to 7×7. Its natural philosophers research twice as fast as scholars.',
       barracks: 'Drag out a barracks, 3×3 to 8×8. Each weapon rack houses three full-time soldiers.',
       training: 'Drag out training grounds, 4×4 to 10×10. Soldiers and reservists drill at its dummies.',
+      bath: 'Drag out a bathhouse, 3×3 to 8×8. People bathe in its tubs; its attendants keep the water hot with firewood.',
       carpenter: "Drag out a carpenter's workshop, 3×3 to 7×7. Carpenters make wooden weapons and beds you queue up.",
       tannery: 'Drag out a tannery, 3×3 to 7×7. Tanners make leather from hides, and leather armour.',
       smithy: 'Drag out a smithy, 3×3 to 7×7. Smiths smelt iron ore and forge iron weapons and armour.',
@@ -653,7 +656,7 @@ export class Game {
         const cost = Object.entries(BUILDINGS[t].costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
         const cells = layoutShop(t, r, this.placeRot).stations?.length ?? 0;
         detail = `${size} · ${t === 'jail' ? `${cells} cell${cells === 1 ? '' : 's'}` : `up to ${watchCap(r)} guards`} · ${cost.join(', ')}`;
-      } else if (t === 'library' || t === 'lab') {
+      } else if (t === 'library' || t === 'lab' || t === 'bath') {
         const cost = Object.entries(BUILDINGS[t].costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
         const desks = layoutShop(t, r, this.placeRot).stations.length;
         detail = `${size} · ${desks} ${desks === 1 ? MACHINE_NAMES[t][0] : MACHINE_NAMES[t][1]} · ${cost.join(', ')}`;
@@ -760,7 +763,7 @@ export class Game {
       const s = this.colony.addSite('pen', r, this.placeRot);
       s.species = this.nearestSpecies(r);
       toast(this.uiRoot, `Pen planned for ${SPECIES[s.species].plural.toLowerCase()}. Tap it to pick another animal.`);
-    } else if (t === 'trade' || t === 'brewery' || t === 'weaver' || t === 'watch' || t === 'jail' || t === 'store' || t === 'library' || t === 'lab' || isQueueKind(t) || t === 'barracks' || t === 'training') {
+    } else if (t === 'trade' || t === 'brewery' || t === 'weaver' || t === 'watch' || t === 'jail' || t === 'store' || t === 'library' || t === 'lab' || isQueueKind(t) || t === 'barracks' || t === 'training' || t === 'bath') {
       if (t === 'trade' && (this.colony.tradingPost() || this.colony.sites.some((q) => q.kind === 'trade'))) {
         toast(this.uiRoot, 'One trading post is enough: caravans only stop at one.');
         return;
@@ -934,6 +937,7 @@ export class Game {
           ['Happiness', p.mood[id], Order.moodColor(p.mood[id])],
           ['Fed', 1 - p.hunger[id], p.hunger[id] > 0.8 ? '#c8553d' : '#8fb35a'],
           ['Water', 1 - p.thirst[id], p.thirst[id] > 0.8 ? '#c8553d' : '#5aa8d8'],
+          ['Clean', p.hygiene[id], p.hygiene[id] < 0.35 ? '#a8845a' : '#8ab8c8'],
           ['Rested', p.energy[id], '#6a9ac8'],
           ['Health', p.health[id], p.health[id] < 0.5 ? '#c8553d' : '#c8a050'],
           ...(c.cold || p.warmth[id] < 1 ? [['Warmth', p.warmth[id], p.warmth[id] < 0.3 ? '#c8553d' : '#e0a060'] as [string, number, string]] : []),
@@ -1207,6 +1211,21 @@ export class Game {
     };
   }
 
+  /** How clean the town is, in a few words. */
+  private hygieneLine(): string {
+    const p = this.pop;
+    let n = 0;
+    let filthy = 0;
+    let bathed = 0;
+    for (let i = 0; i < p.count; i++) {
+      if (!p.alive[i]) continue;
+      n++;
+      if (p.hygiene[i] < 0.35) filthy++;
+      if (p.washKind[i] === 3) bathed++;
+    }
+    return `${Math.round((bathed / Math.max(1, n)) * 100)}% take hot baths · ${filthy} unwashed`;
+  }
+
   /** Most workers a workshop or the trading post can take. */
   private shopCap(id: number): number {
     const b = this.colony.buildingById(id);
@@ -1267,6 +1286,27 @@ export class Game {
           { label: '− guard', onclick: () => this.changeWorkers(id, -1) },
           { label: '+ guard', onclick: () => this.changeWorkers(id, 1), kind: 'primary' },
           { label: 'Order', onclick: () => { this.select(null); this.orderOpen = true; this.refreshOrder(); } },
+          ...this.furnishButtons(id),
+        ],
+      };
+    }
+    if (b.kind === 'bath') {
+      const tubs = shop.stations.length;
+      return {
+        key: `shop${id}-${b.plan?.furnish ?? 0}`,
+        title: 'Bathhouse',
+        titleColor: '#8ab8c8',
+        rows: [
+          ['Attendants', `${workers.length} of ${shop.wanted} (max ${this.shopCap(id)})${doing.length ? ` · ${doing[0]}` : ''}`],
+          ['Tubs', `${tubs} · ${shop.users} in use`],
+          ['Firewood', `${Math.floor(shop.input)} of ${BATH_FUEL_CAP}${shop.input < BATH_FUEL ? ': the baths are cold!' : ` · ${Math.floor(shop.input / BATH_FUEL)} hot baths`}`],
+          ['Town', this.hygieneLine()],
+          ...this.roomRows(id),
+        ],
+        bars: [['Firewood', shop.input / BATH_FUEL_CAP, '#c8884a']],
+        buttons: [
+          { label: '− attendant', onclick: () => this.changeWorkers(id, -1) },
+          { label: '+ attendant', onclick: () => this.changeWorkers(id, 1), kind: 'primary' },
           ...this.furnishButtons(id),
         ],
       };
