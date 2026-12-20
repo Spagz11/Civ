@@ -37,7 +37,7 @@ export const CROPS: CropSpec[] = [
 ];
 const FARMABLE = new Set<number>([Ground.Grass, Ground.Meadow, Ground.Dirt, Ground.Clay, Ground.ForestFloor, Ground.Tundra]);
 export const isFarmable = (g: number): boolean => FARMABLE.has(g);
-export type FarmWork = 'clear' | 'till' | 'plant' | 'tend' | 'harvest';
+export type FarmWork = 'clear' | 'till' | 'plant' | 'tend' | 'harvest' | 'cull';
 const hashTile = (i: number): number => (((i * 2654435761) >>> 0) % 1000) / 1000;
 
 export interface Rect {
@@ -359,6 +359,13 @@ export class Colony {
   readonly soil: Float32Array;
   /** Weeds among a growing crop, 0 to 1; past half they slow it until someone tends it. */
   readonly weeds: Float32Array;
+  /** 1 where blight has struck a growing crop: it stops growing and spreads until culled. */
+  readonly blight: Uint8Array;
+  /** How hard threats hit: 0.6 easy, 1 normal, 1.5 hard. */
+  threat = 1;
+  /** Things worth telling the player; the game drains this. */
+  readonly news: Array<{ text: string; bad: boolean; x?: number; y?: number }> = [];
+  private blightRng = 0x51ed;
   /** True while winter cold is biting (cold lands only). */
   cold = false;
   /** The camp fire got its firewood today. */
@@ -409,6 +416,8 @@ export class Colony {
     this.cropType = new Uint8Array(N);
     this.soil = new Float32Array(N).fill(1);
     this.weeds = new Float32Array(N);
+    this.blight = new Uint8Array(N);
+    this.blightRng = (map.seed ^ 0xb11e) >>> 0 || 1;
     // Goods made for export are offered to caravans from the start.
     this.trade[Item.Ale].sell = 20;
     this.trade[Item.Cloth].sell = 10;
@@ -903,6 +912,7 @@ export class Colony {
     const c = this.crop[i];
     if (c === 0) return frozen ? null : { kind: 'till', seconds: 10 };
     if (c === 1) return this.canSow(this.zoneCropAt(i)) ? { kind: 'plant', seconds: 6 } : null;
+    if (this.blight[i]) return { kind: 'cull', seconds: 7 };
     if (this.growth[i] >= 1) return { kind: 'harvest', seconds: 9 };
     if (this.weeds[i] >= 0.5 && this.growth[i] < 0.92) return { kind: 'tend', seconds: 5 };
     return null;
@@ -943,6 +953,13 @@ export class Colony {
       this.weeds[i] = 0;
       this.cropType[i] = this.zoneCropAt(i);
     } else if (kind === 'tend') this.weeds[i] = 0;
+    else if (kind === 'cull') {
+      // Pull the sick plants and burn them; the soil is left tilled.
+      this.blight[i] = 0;
+      this.crop[i] = 1;
+      this.growth[i] = 0;
+      this.weeds[i] = 0;
+    }
     else if (kind === 'harvest' && this.crop[i] === 2 && this.growth[i] >= 1) {
       const amount = this.cropYield(i);
       const spec = CROPS[this.cropType[i]];
@@ -972,7 +989,7 @@ export class Colony {
       for (let y = z.y; y < z.y + z.h; y++) {
         for (let x = z.x; x < z.x + z.w; x++) {
           const i = y * this.W + x;
-          if (this.crop[i] !== 2 || this.growth[i] >= 1) continue;
+          if (this.crop[i] !== 2 || this.growth[i] >= 1 || this.blight[i]) continue;
           const before = Math.floor(this.growth[i] * 4);
           const spec = CROPS[this.cropType[i]];
           const weedy = this.weeds[i] >= 0.5 ? 0.5 : 1;
@@ -996,7 +1013,7 @@ export class Colony {
         const t = this.farmTask(i);
         if (!t) continue;
         // Harvest first, then weeding, sowing, tilling, so food comes in before the land is worked.
-        const pri = t.kind === 'harvest' ? -200 : t.kind === 'tend' ? -100 : t.kind === 'plant' ? -60 : 0;
+        const pri = t.kind === 'cull' ? -400 : t.kind === 'harvest' ? -200 : t.kind === 'tend' ? -100 : t.kind === 'plant' ? -60 : 0;
         const d = (x - fromX) ** 2 + (y - fromY) ** 2 + pri;
         if (d < bestD) {
           bestD = d;
@@ -1008,7 +1025,8 @@ export class Colony {
   }
 
   /** A farm's state, for its card. */
-  farmStats(z: Zone): { wild: number; tilled: number; growing: number; ripe: number; weedy: number; soil: number; growth: number } {
+  farmStats(z: Zone): { wild: number; tilled: number; growing: number; ripe: number; weedy: number; blighted: number; soil: number; growth: number } {
+    let blighted = 0;
     let wild = 0;
     let tilled = 0;
     let growing = 0;
@@ -1024,6 +1042,7 @@ export class Colony {
         n++;
         soil += this.soil[i];
         const c = this.crop[i];
+        if (c === 2 && this.blight[i]) blighted++;
         if (c === 0) wild++;
         else if (c === 1) tilled++;
         else if (this.growth[i] >= 1) ripe++;
@@ -1034,7 +1053,7 @@ export class Colony {
         }
       }
     }
-    return { wild, tilled, growing, ripe, weedy, soil: n ? soil / n : 1, growth: growing ? growth / growing : 0 };
+    return { wild, tilled, growing, ripe, weedy, blighted, soil: n ? soil / n : 1, growth: growing ? growth / growing : 0 };
   }
 
   // ---------- fishing ----------
@@ -1066,8 +1085,10 @@ export class Colony {
     if (this.cold && !wasCold && !first && biome.winter >= 0.4) {
       // The first frost kills what is still in the fields.
       for (let i = 0; i < this.crop.length; i++) if (this.crop[i] === 2) this.crop[i] = 1;
+      this.blight.fill(0);
       this.cropVersion++;
     }
+    if (!first) this.blightDay();
     // Fields left fallow slowly recover.
     for (const z of this.zones) {
       if (z.kind !== 'farm') continue;
@@ -1104,6 +1125,94 @@ export class Colony {
     burned += fire;
     this.campHeated = fire >= 1;
     return { burned, short };
+  }
+
+  private rand(): number {
+    let x = this.blightRng;
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    this.blightRng = x >>> 0;
+    return this.blightRng / 4294967296;
+  }
+
+  /** Blighted tiles on all farms. */
+  blightCount(): number {
+    let n = 0;
+    for (const z of this.zones) {
+      if (z.kind !== 'farm') continue;
+      for (let y = z.y; y < z.y + z.h; y++) for (let x = z.x; x < z.x + z.w; x++) if (this.blight[y * this.W + x]) n++;
+    }
+    return n;
+  }
+
+  /**
+   * Crop blight, once a day: it creeps to neighbouring plants of the same crop, and now and
+   * then breaks out on its own (more often on big fields of one crop). Farmers pull blighted
+   * plants before anything else, which stops it.
+   */
+  blightDay(): void {
+    const W = this.W;
+    const sick: number[] = [];
+    const sown: number[] = [];
+    for (const z of this.zones) {
+      if (z.kind !== 'farm') continue;
+      for (let y = z.y; y < z.y + z.h; y++) {
+        for (let x = z.x; x < z.x + z.w; x++) {
+          const i = y * W + x;
+          if (this.crop[i] !== 2) {
+            this.blight[i] = 0;
+            continue;
+          }
+          if (this.blight[i]) sick.push(i);
+          else sown.push(i);
+        }
+      }
+    }
+    let spread = 0;
+    for (const i of sick) {
+      const x = i % W;
+      const y = Math.floor(i / W);
+      for (const [dx, dy] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ]) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= W || ny >= this.H) continue;
+        const j = ny * W + nx;
+        if (this.crop[j] === 2 && !this.blight[j] && this.cropType[j] === this.cropType[i] && this.rand() < 0.3 * this.threat) {
+          this.blight[j] = 1;
+          spread++;
+        }
+      }
+    }
+    if (spread) this.cropVersion++;
+    // A new outbreak: never in winter, and rarely on small plots.
+    if (sick.length || this.season === Season.Winter || sown.length < 24) return;
+    const chance = Math.min(0.05, sown.length / 4000) * this.threat;
+    if (this.rand() >= chance) return;
+    const seed = sown[Math.floor(this.rand() * sown.length)];
+    const kind = this.cropType[seed];
+    const sx = seed % W;
+    const sy = Math.floor(seed / W);
+    let hit = 0;
+    for (let dy = -3; dy <= 3; dy++) {
+      for (let dx = -3; dx <= 3; dx++) {
+        const nx = sx + dx;
+        const ny = sy + dy;
+        if (nx < 0 || ny < 0 || nx >= W || ny >= this.H) continue;
+        const j = ny * W + nx;
+        if (this.crop[j] === 2 && this.cropType[j] === kind && (j === seed || this.rand() < 0.5 - Math.hypot(dx, dy) * 0.08)) {
+          this.blight[j] = 1;
+          hit++;
+        }
+      }
+    }
+    this.cropVersion++;
+    this.news.push({ text: `Blight! ${CROPS[kind].name} is rotting in the fields (${hit} plants). Farmers will pull the sick plants.`, bad: true, x: sx, y: sy });
   }
 
   /** Takes goods straight out of storage (used for firewood). Returns how many were found. */

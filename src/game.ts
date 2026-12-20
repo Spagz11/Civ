@@ -9,6 +9,9 @@ import { PeopleRenderer } from './render/peopleRenderer';
 import { AnimalRenderer } from './render/animalRenderer';
 import { AnimalState, Animals, SPECIES, SPECIES_COUNT } from './sim/animals';
 import { Society } from './sim/society';
+import { Disease } from './sim/disease';
+import { type Band, FOES, FoeKind, FoeMode, Hostiles } from './sim/hostiles';
+import { HostileRenderer } from './render/hostileRenderer';
 import { fireTextures } from './render/sprites';
 import { ART_SCALE, cartTexture, fireRingTexture, tentTexture } from './render/buildingArt';
 import { TILE } from './render/tileArt';
@@ -45,7 +48,8 @@ const START_GOODS: Array<[Item, number]> = [
   [Item.Stone, 40],
 ];
 
-type Selection = { kind: 'person' | 'animal' | 'zone' | 'site' | 'building' | 'stockpile'; id: number } | null;
+type Selection = { kind: 'person' | 'animal' | 'zone' | 'site' | 'building' | 'stockpile' | 'foe' | 'band'; id: number } | null;
+const THREAT: Record<GameSettings['difficulty'], number> = { easy: 0.6, normal: 1, hard: 1.5 };
 
 /** One running settlement: the map, its people, its clock, the camera, and the interface. */
 export class Game {
@@ -59,6 +63,11 @@ export class Game {
   readonly region: Region;
   readonly caravans: Caravans;
   private readonly caravanArt: CaravanRenderer;
+  readonly disease: Disease;
+  readonly hostiles: Hostiles;
+  private readonly foeArt: HostileRenderer;
+  /** Where the last alarming thing happened, for the threat line and toasts. */
+  private lastAlert: { x: number; y: number } | null = null;
   private worldPanel: WorldPanel | null = null;
   private worldTimer = 0;
   private wasMerry = false;
@@ -112,6 +121,7 @@ export class Game {
     this.terrain.setSeason(this.season);
 
     this.colony = new Colony(map);
+    this.colony.threat = THREAT[settings.difficulty] ?? 1;
     this.syncColonyDate();
     this.pop = new Population(map, this.colony, 8 + stress + 6000, {
       onDeath: (id, cause) => {
@@ -153,6 +163,13 @@ export class Game {
       onNews: (text, bad) => toast(this.uiRoot, text, true, bad ? 5000 : 4500),
     });
     this.caravanArt = new CaravanRenderer(this.caravans, this.people.container, this.people.atlas);
+    this.disease = new Disease(map, this.pop, this.colony, { onNews: (t, bad, x, y) => this.alert(t, bad, x, y) });
+    this.hostiles = new Hostiles(map, this.colony, this.pop, this.animals, this.pop.finder, {
+      onNews: (t, bad, x, y) => this.alert(t, bad, x, y),
+      onDemand: (b) => this.select({ kind: 'band', id: b.id }),
+    });
+    this.hostiles.raids = settings.raids;
+    this.foeArt = new HostileRenderer(this.hostiles, this.people.container, this.animalArt.atlas, this.people.atlas);
     this.lighting = new LightEngine(app.renderer);
     this.colonyArt = new ColonyRenderer(this.colony, this.lighting);
     this.shadows = new ShadowLayer(map, this.terrain, app.renderer);
@@ -187,6 +204,8 @@ export class Game {
       },
       onJump: (tx, ty) => this.camera.centerOn(tx * TILE, ty * TILE),
       onWorld: () => this.toggleWorld(),
+      onArms: () => this.toggleArms(),
+      onThreat: () => this.showThreat(),
     });
     this.hud.setSpeed(this.clock.speed);
     if (stress) {
@@ -668,6 +687,11 @@ export class Game {
     const ty = wy / TILE;
     // People first: a tap near someone opens their card.
     const radius = Math.max(0.6, 10 / (this.camera.zoom * TILE));
+    const foe = this.pickFoe(tx, ty, radius);
+    if (foe) {
+      this.select({ kind: 'foe', id: foe.id });
+      return;
+    }
     const who = this.pop.pick(tx, ty, radius);
     if (who >= 0) {
       this.select({ kind: 'person', id: who });
@@ -751,12 +775,51 @@ export class Game {
           ['Doing', p.describe(id)],
           ['Sleeps', p.house[id] >= 0 ? 'In a house' : 'On a bedroll'],
           ...(c.merry ? [['Mood', 'Merry: ale last night (+10% work)'] as [string, string]] : []),
+          ...(p.sick[id] > 0 ? [['Sick', `Has the ${this.disease.name || 'sickness'}${p.sick[id] > 0.75 ? ', getting better' : ''}`] as [string, string]] : []),
+          ...(p.immune[id] > 0 && !p.sick[id] ? [['Immune', `Got over a sickness (${Math.ceil(p.immune[id])} days)`] as [string, string]] : []),
         ],
         bars: [
           ['Fed', 1 - p.hunger[id], p.hunger[id] > 0.8 ? '#c8553d' : '#8fb35a'],
           ['Rested', p.energy[id], '#6a9ac8'],
           ['Health', p.health[id], p.health[id] < 0.5 ? '#c8553d' : '#c8a050'],
           ...(c.cold || p.warmth[id] < 1 ? [['Warmth', p.warmth[id], p.warmth[id] < 0.3 ? '#c8553d' : '#e0a060'] as [string, number, string]] : []),
+        ],
+      };
+    }
+    if (kind === 'foe') {
+      const f = this.hostiles.byId(id);
+      if (!f || f.hp <= 0) return null;
+      const spec = FOES[f.kind];
+      const band = f.band.members.length;
+      return {
+        key: `foe${id}`,
+        title: spec.name[0].toUpperCase() + spec.name.slice(1),
+        titleColor: '#e07a5a',
+        rows: [
+          ['Doing', this.hostiles.describe(f)],
+          ['Band', f.kind === FoeKind.Bear ? 'Alone' : `${band} ${band === 1 ? spec.name : spec.plural} left`],
+          ['Danger', f.kind === FoeKind.Bear ? 'Very strong: send several fighters' : f.kind === FoeKind.Wolf ? 'Hunts animals and lone people' : 'Robs the stores; fights back'],
+        ],
+        bars: [['Health', f.hp / f.maxHp, '#c8553d']],
+        buttons: [{ label: this.pop.drafted ? 'Stand down' : 'Call to arms', kind: this.pop.drafted ? undefined : 'danger', onclick: () => this.toggleArms() }],
+      };
+    }
+    if (kind === 'band') {
+      const b = this.hostiles.bands.find((x) => x.id === id);
+      if (!b || b.answered) return null;
+      return {
+        key: `band${id}`,
+        title: 'Bandits demand tribute',
+        titleColor: '#e07a5a',
+        rows: [
+          ['Band', `${b.members.length} armed ${b.members.length === 1 ? 'bandit' : 'bandits'}`],
+          ['Demand', `${b.demand} coin (you have ${Math.floor(c.coin)})`],
+          ['If refused', 'They come to rob the stores and fight anyone in the way'],
+          ['Time', `${Math.max(0, Math.ceil(b.timer))} s to answer`],
+        ],
+        buttons: [
+          ...(c.coin >= b.demand ? [{ label: `Pay ${b.demand}`, onclick: () => this.payBand(b) }] : []),
+          { label: 'Fight', kind: 'danger' as const, onclick: () => this.fightBand(b) },
         ],
       };
     }
@@ -796,6 +859,7 @@ export class Game {
             ['Workers', `${z.workers.length} of ${z.wanted} wanted (max ${zoneCapacity(z)})`],
             ['Fields', `${f.ripe} ripe · ${f.growing} growing · ${f.tilled} tilled · ${f.wild} wild`],
             ...(f.weedy ? [['Weeds', `${f.weedy} plots need weeding`] as [string, string]] : []),
+            ...(f.blighted ? [['Blight', `${f.blighted} plants rotting`] as [string, string]] : []),
             ['Sowing', c.canSow(z.crop) ? 'Now' : 'Not this season'],
           ],
           bars: [
@@ -1182,6 +1246,97 @@ export class Game {
 
   // ---------- the frame ----------
 
+  /** A warning or piece of news, with a way to jump to where it happened. */
+  private alert(text: string, bad: boolean, x?: number, y?: number): void {
+    if (x !== undefined && y !== undefined) {
+      this.lastAlert = { x, y };
+      toast(this.uiRoot, text, true, bad ? 6000 : 4500, () => this.camera.centerOn(x * TILE, y * TILE));
+    } else toast(this.uiRoot, text, true, bad ? 5500 : 4500);
+  }
+
+  private pickFoe(tx: number, ty: number, radius: number): ReturnType<Hostiles['byId']> {
+    let best: ReturnType<Hostiles['byId']>;
+    let bestD = radius * radius * 1.4;
+    for (const f of this.hostiles.foes) {
+      const d = (f.x - tx) ** 2 + (f.y - ty) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        best = f;
+      }
+    }
+    return best;
+  }
+
+  private toggleArms(): void {
+    const p = this.pop;
+    p.drafted = !p.drafted;
+    if (p.drafted) {
+      toast(this.uiRoot, p.alarm ? 'To arms! Every able adult goes out to fight.' : 'Called to arms: every able adult will fight as soon as enemies come near.', true, 4000);
+      if (p.alarm) this.hostiles.rouse();
+    } else {
+      toast(this.uiRoot, 'Stand down: people go back to work. They will still defend themselves.', true, 3500);
+      for (let i = 0; i < p.count; i++) if (p.alive[i] && p.fightTarget[i] >= 0 && this.hostiles.nearestFoe(i, 10) < 0) p.stopFight(i);
+    }
+    this.hud.setThreat(p.drafted, p.alarm, this.threatText());
+    this.refreshCard();
+  }
+
+  private payBand(b: Band): void {
+    if (!this.hostiles.pay(b)) toast(this.uiRoot, 'Not enough coin.');
+    this.select(null);
+  }
+
+  private fightBand(b: Band): void {
+    this.hostiles.refuse(b);
+    this.select(null);
+  }
+
+  /** One line naming every danger about now. */
+  private threatText(): string {
+    const parts: string[] = [];
+    for (const b of this.hostiles.bands) {
+      const n = b.members.length;
+      if (!n) continue;
+      const spec = FOES[b.kind];
+      const leaving = b.members.every((f) => f.mode === FoeMode.Leave);
+      const what = b.kind === FoeKind.Bear ? 'Bear' : `${n} ${n === 1 ? spec.name : spec.plural}`;
+      parts.push(`${what[0].toUpperCase()}${what.slice(1)}${!b.answered ? ' (demanding coin)' : leaving ? ' (leaving)' : ''}`);
+    }
+    if (this.disease.active) parts.push(`${this.disease.name[0].toUpperCase()}${this.disease.name.slice(1)}: ${this.disease.sickNow} sick`);
+    const blight = this.colony.blightCount();
+    if (blight) parts.push(`Blight: ${blight} plants`);
+    return parts.length ? `⚠ ${parts.join(' · ')}` : '';
+  }
+
+  /** Tapping the threat line: answer the bandits, or look at the nearest danger. */
+  private showThreat(): void {
+    const waiting = this.hostiles.bands.find((b) => !b.answered && b.members.length);
+    if (waiting) {
+      this.select({ kind: 'band', id: waiting.id });
+      const f = waiting.members[0];
+      this.camera.centerOn(f.x * TILE, f.y * TILE);
+      return;
+    }
+    const L = this.map.landing;
+    let best: { x: number; y: number } | null = null;
+    let bestD = Infinity;
+    for (const f of this.hostiles.foes) {
+      const d = (f.x - L.x) ** 2 + (f.y - L.y) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        best = f;
+      }
+    }
+    if (!best && this.disease.active) {
+      for (let i = 0; i < this.pop.count; i++) if (this.pop.alive[i] && this.pop.sick[i] > 0) {
+        best = { x: this.pop.x[i], y: this.pop.y[i] };
+        break;
+      }
+    }
+    best ??= this.lastAlert;
+    if (best) this.camera.centerOn(best.x * TILE, best.y * TILE);
+  }
+
   private frame(): void {
     const dt = Math.min(0.25, this.app.ticker.deltaMS / 1000);
     this.time += dt;
@@ -1195,15 +1350,23 @@ export class Game {
       this.animals.update(step, this.pop.x, this.pop.y, this.pop.alive);
       this.colony.growCrops(step);
       this.caravans.update(step);
+      this.disease.update(step);
+      this.hostiles.update(step);
       gameDt -= step;
     }
     this.animals.newDay(date.totalDays);
     this.society.newDay(date.totalDays);
     this.caravans.newDay(date.totalDays);
+    this.disease.newDay(date.totalDays);
+    this.hostiles.newDay(date.totalDays);
     const upkeep = this.colony.newDay(date.totalDays, this.pop.aliveCount);
     if (this.colony.merry !== this.wasMerry) {
       this.wasMerry = this.colony.merry;
       if (this.colony.merry) toast(this.uiRoot, 'Ale was served last night. Spirits are high: everyone works a little faster.', true, 4000);
+    }
+    while (this.colony.news.length) {
+      const n = this.colony.news.shift()!;
+      this.alert(n.text, n.bad, n.x, n.y);
     }
     if (upkeep?.short) toast(this.uiRoot, `Out of firewood: ${upkeep.short} house${upkeep.short > 1 ? 's are' : ' is'} cold tonight.`, true, 4500);
 
@@ -1221,12 +1384,13 @@ export class Game {
     this.people.update(view);
     this.animalArt.update(view, night > 0.5);
     this.caravanArt.update(view);
+    this.foeArt.update(view);
 
     // Light and shadow: the sun by day, fires, hearths and torches by night.
     this.lighting.update(this.world, date.timeOfDay, this.time);
     this.fireGlow.alpha = 0.5 + Math.sin(this.time * 9) * 0.06 + Math.sin(this.time * 23) * 0.05;
     const lights = this.lighting.active.map((light) => ({ light, level: this.lighting.level(light, this.time) * night }));
-    this.shadows.update(view, sunAt(date.timeOfDay), night, lights, this.pop, this.animals, this.colonyArt.wallSegs, [...this.props, ...this.colonyArt.props, ...this.caravanArt.casters], this.world);
+    this.shadows.update(view, sunAt(date.timeOfDay), night, lights, this.pop, this.animals, this.colonyArt.wallSegs, [...this.props, ...this.colonyArt.props, ...this.caravanArt.casters, ...this.foeArt.casters], this.world);
 
     this.hudTimer -= dt;
     if (this.hudTimer <= 0) {
@@ -1242,6 +1406,7 @@ export class Game {
           always: it === Item.Wood || it === Item.Stone || it === Item.Rations,
         })),
       );
+      this.hud.setThreat(this.pop.drafted, this.pop.alarm, this.threatText());
       this.refreshCard();
       if (this.jobsOpen) this.refreshJobs();
     }
@@ -1253,7 +1418,7 @@ export class Game {
     this.mapTimer -= dt;
     if (this.mapTimer <= 0) {
       this.mapTimer = 0.3;
-      this.hud.minimap.draw(this.colony, { x: view.x / TILE, y: view.y / TILE, w: view.w / TILE, h: view.h / TILE });
+      this.hud.minimap.draw(this.colony, { x: view.x / TILE, y: view.y / TILE, w: view.w / TILE, h: view.h / TILE }, this.hostiles.foes);
     }
     if (this.terrainSampleTimer > 0) {
       this.terrainSampleTimer -= dt;

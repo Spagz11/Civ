@@ -52,7 +52,7 @@ export class Minimap {
   }
 
   /** Redraws buildings, zones and the view frame over the terrain. View is in tiles. */
-  draw(colony: Colony, view: { x: number; y: number; w: number; h: number }): void {
+  draw(colony: Colony, view: { x: number; y: number; w: number; h: number }, foes: ReadonlyArray<{ x: number; y: number }> = []): void {
     const g = this.ctx;
     g.drawImage(this.base, 0, 0);
     for (const z of colony.zones) {
@@ -65,6 +65,10 @@ export class Minimap {
     for (const s of colony.sites) g.fillRect(s.x, s.y, s.w, s.h);
     g.fillStyle = '#c89048';
     for (const b of colony.buildings) g.fillRect(b.x, b.y, b.w, b.h);
+    // Enemies: bright red marks, easy to spot on a phone.
+    g.fillStyle = '#ff3a24';
+    const d = Math.max(3, this.W / 64);
+    for (const f of foes) g.fillRect(f.x - d / 2, f.y - d / 2, d, d);
     g.strokeStyle = '#fff2c8';
     g.lineWidth = Math.max(1.5, this.W / 110);
     const x = Math.max(0, view.x);

@@ -17,6 +17,8 @@ export enum Activity {
   Sleeping = 4,
   Resting = 5,
   Working = 6,
+  /** Fighting off wolves, bears or bandits; the hostiles system moves them. */
+  Fighting = 7,
 }
 
 /** Why a person is walking somewhere. */
@@ -80,7 +82,7 @@ const TASK_TEXT: Record<number, string> = {
   [Task.CraftCollect]: 'Carrying goods to storage',
   [Task.Trade]: 'Minding the trading post',
 };
-const FARM_TEXT: Record<string, string> = { clear: 'Clearing a field', till: 'Tilling the soil', plant: 'Sowing', tend: 'Weeding', harvest: 'Harvesting' };
+const FARM_TEXT: Record<string, string> = { clear: 'Clearing a field', till: 'Tilling the soil', plant: 'Sowing', tend: 'Weeding', harvest: 'Harvesting', cull: 'Pulling blighted' };
 
 // Needs, per game second. One meal a day; about 9 hours of sleep restores a day's energy.
 const HUNGER_RATE = 0.62 / DAY_SECONDS;
@@ -152,6 +154,20 @@ export class Population {
   readonly reserved: Uint16Array; // amount promised at taskTile (pickup or drop)
   readonly taskAnimal: Int32Array; // the animal a herder is after
   readonly tries: Uint8Array;
+  /** Illness: 0 well, else how far along it is (0 to 1, then they recover). */
+  readonly sick: Float32Array;
+  /** Days left of immunity after getting over an illness. */
+  readonly immune: Float32Array;
+  /** The hostile a fighter is after, or -1. */
+  readonly fightTarget: Int16Array;
+  /** Call to arms: every able adult fights while enemies are near. */
+  drafted = false;
+  /** Enemies are about: children, the sick and (unless drafted) everyone else shelter at home. */
+  alarm = false;
+  /** Set by the hostiles system: the nearest enemy for a fighter to go after, or -1. */
+  findFoe: ((i: number) => number) | null = null;
+  /** Set by the hostiles system: is an enemy close enough to this person to hide from? */
+  dangerNear: ((i: number) => boolean) | null = null;
   private readonly paths: (Int32Array | null)[];
   private readonly pathPos: Int32Array;
   private readonly pathTarget: Int32Array;
@@ -209,6 +225,9 @@ export class Population {
     this.reserved = new Uint16Array(capacity);
     this.taskAnimal = new Int32Array(capacity).fill(-1);
     this.tries = new Uint8Array(capacity);
+    this.sick = new Float32Array(capacity);
+    this.immune = new Float32Array(capacity);
+    this.fightTarget = new Int16Array(capacity).fill(-1);
     this.paths = new Array(capacity).fill(null);
     this.pathPos = new Int32Array(capacity);
     this.pathTarget = new Int32Array(capacity);
@@ -230,6 +249,9 @@ export class Population {
     this.carryItem[id] = Item.None;
     this.reserved[id] = 0;
     this.goal[id] = Goal.None;
+    this.sick[id] = 0;
+    this.immune[id] = 0;
+    this.fightTarget[id] = -1;
     const r = this.rng;
     this.x[id] = x;
     this.y[id] = y;
@@ -263,7 +285,10 @@ export class Population {
 
   describe(id: number): string {
     const a = this.activity[id];
+    if (a === Activity.Fighting) return 'Fighting';
+    if (this.bedridden(id)) return a === Activity.Sleeping ? 'Sick in bed' : 'Sick, going to bed';
     if (a === Activity.Sleeping) return 'Sleeping';
+    if (this.alarm && this.goal[id] === Goal.Bed && this.mustShelter(id)) return 'Running for shelter';
     if (a === Activity.Eating) return 'Eating';
     const g = this.goal[id];
     if (g === Goal.Food) return 'Going to eat';
@@ -320,9 +345,66 @@ export class Population {
     return this.age[id] < ADULT_AGE;
   }
 
+  /** Too ill to work: they stay in bed until the worst has passed. */
+  bedridden(id: number): boolean {
+    return this.sick[id] > 0.08 && this.sick[id] < 0.9;
+  }
+
+  /** Can fight: a grown, healthy person. */
+  canFight(id: number): boolean {
+    return this.alive[id] === 1 && !this.isChild(id) && !this.bedridden(id) && this.health[id] > 0.3;
+  }
+
+  /** Should hide indoors while enemies are near. */
+  mustShelter(id: number): boolean {
+    return !this.canFight(id) || !this.drafted;
+  }
+
+  /** Drops whatever they were doing and goes after an enemy. */
+  startFight(i: number, foe: number): void {
+    if (this.activity[i] !== Activity.Fighting) {
+      const t = this.taskTile[i];
+      if (t >= 0 && this.colony.claimedBy[t] === i) this.colony.claimedBy[t] = -1;
+      this.releaseReservation(i);
+      this.releaseAnimal(i);
+      this.task[i] = Task.None;
+      this.taskTile[i] = -1;
+      this.paths[i] = null;
+    }
+    this.activity[i] = Activity.Fighting;
+    this.goal[i] = Goal.None;
+    this.fightTarget[i] = foe;
+  }
+
+  stopFight(i: number): void {
+    this.fightTarget[i] = -1;
+    if (this.activity[i] === Activity.Fighting) this.rest(i, this.rng.range(0.5, 2));
+  }
+
+  /** Runs home to hide (or to bed): used when enemies come close. */
+  flee(i: number): void {
+    if (this.activity[i] === Activity.Fighting) this.fightTarget[i] = -1;
+    if (this.goal[i] === Goal.Bed && (this.activity[i] === Activity.Walking || this.activity[i] === Activity.WaitingForPath)) return;
+    const t = this.taskTile[i];
+    if (t >= 0 && this.colony.claimedBy[t] === i) this.colony.claimedBy[t] = -1;
+    this.releaseReservation(i);
+    this.releaseAnimal(i);
+    this.task[i] = Task.None;
+    this.paths[i] = null;
+    this.request(i, Math.floor(this.bedY[i]) * this.map.width + Math.floor(this.bedX[i]), Goal.Bed);
+  }
+
+  /** Is this person inside a house (safe from wild beasts and raiders)? */
+  indoors(i: number): boolean {
+    const b = this.colony.buildingAt[this.tileOf(i)];
+    if (b < 0) return false;
+    const k = this.colony.buildingById(b)?.kind;
+    return k !== undefined && k !== 'pen';
+  }
+
   /** How fast this person does a kind of work. */
   skill(id: number, s: Skill): number {
-    return skillOf(RACE_IDS[this.race[id]], s) * (this.colony.merry ? 1.1 : 1);
+    return skillOf(RACE_IDS[this.race[id]], s) * (this.colony.merry ? 1.1 : 1) * (this.sick[id] > 0 ? 0.6 : 1);
   }
 
   pick(x: number, y: number, radius = 0.7): number {
@@ -380,7 +462,7 @@ export class Population {
           this.kill(i, 'starved');
           continue;
         }
-      } else if (this.health[i] < 1 && this.warmth[i] > 0) {
+      } else if (this.health[i] < 1 && this.warmth[i] > 0 && !this.sick[i]) {
         this.health[i] = Math.min(1, this.health[i] + STARVE_RATE * 0.5 * dt);
       }
 
@@ -408,12 +490,14 @@ export class Population {
           this.anim[i] += dt * 2;
           if (this.timer[i] <= 0) this.finishWork(i);
           break;
+        case Activity.Fighting:
+          break;
         case Activity.Sleeping:
-          if (!night && this.energy[i] > 0.75) this.rest(i, this.rng.range(1, 6));
+          if (!night && this.energy[i] > 0.75 && !this.bedridden(i) && !(this.alarm && this.mustShelter(i) && (this.dangerNear?.(i) ?? true))) this.rest(i, this.rng.range(1, 6));
           else if (this.hunger[i] > 0.9 && this.hasFood()) this.rest(i, 0);
           break;
       }
-      if (this.activity[i] !== Activity.Walking && this.activity[i] !== Activity.Working) this.anim[i] = 0;
+      if (this.activity[i] !== Activity.Walking && this.activity[i] !== Activity.Working && this.activity[i] !== Activity.Fighting) this.anim[i] = 0;
     }
     this.runPathQueue(pathBudgetMs);
   }
@@ -524,8 +608,29 @@ export class Population {
         return;
       }
     }
-    // 2. Sleep.
-    if (night || this.energy[i] < 0.12) {
+    // 2. Fight, if called to arms; hide, if not.
+    if (this.alarm && (!this.mustShelter(i) || (this.dangerNear?.(i) ?? true))) {
+      if (!this.mustShelter(i) && this.findFoe) {
+        const foe = this.findFoe(i);
+        if (foe >= 0) {
+          this.startFight(i, foe);
+          return;
+        }
+      } else if (this.mustShelter(i)) {
+        const bed = Math.floor(this.bedY[i]) * W + Math.floor(this.bedX[i]);
+        if (this.near(i, bed, 0.8)) {
+          this.activity[i] = Activity.Sleeping;
+          this.goal[i] = Goal.None;
+          this.x[i] = this.bedX[i];
+          this.y[i] = this.bedY[i];
+          return;
+        }
+        this.request(i, bed, Goal.Bed);
+        return;
+      }
+    }
+    // 3. Sleep (or lie sick in bed).
+    if (night || this.energy[i] < 0.12 || this.bedridden(i)) {
       const bed = Math.floor(this.bedY[i]) * W + Math.floor(this.bedX[i]);
       if (this.near(i, bed, 0.8)) {
         this.activity[i] = Activity.Sleeping;
@@ -1470,6 +1575,8 @@ export class Population {
     }
     this.alive[i] = 0;
     this.paths[i] = null;
+    this.fightTarget[i] = -1;
+    this.sick[i] = 0;
     this.house[i] = -1;
     this.aliveCount--;
     this.free.push(i);

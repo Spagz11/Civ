@@ -114,6 +114,16 @@ button { font: inherit; color: inherit; cursor: pointer; }
 }
 .spd.on { background: #5a4220; border-color: #c89a48; color: #ffe2a0; }
 .spd:active { background: #2a2219; }
+.spd-sep { width: 1px; margin: 4px 2px; background: var(--hud-edge); }
+.spd.arms { font-size: 15px; color: #d8c8a8; }
+.spd.arms.on { background: #6a1e14; border-color: #e0604a; color: #ffd8c8; }
+.spd.arms.alarm { animation: armsPulse 0.9s ease-in-out infinite alternate; color: #ffb09a; }
+@keyframes armsPulse { from { background: #3a1610; border-color: #8a3020; } to { background: #7a2416; border-color: #f07050; } }
+.threat {
+  position: fixed; top: calc(40px + var(--safe-t)); left: 50%; transform: translateX(-50%);
+  padding: 3px 9px; font-size: 11.5px; font-weight: 700; color: #ffc8b0; white-space: nowrap;
+  background: rgba(70, 18, 12, 0.88); border: 1px solid #a8402c; border-radius: 3px; box-shadow: 0 2px 6px rgba(0,0,0,0.4);
+}
 
 .side {
   position: fixed; top: calc(4px + var(--safe-t)); right: calc(4px + var(--safe-r));
@@ -195,6 +205,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
   padding: 6px 14px; max-width: 60vw; text-align: center; animation: rise 0.2s ease-out; pointer-events: none; font-size: 13px;
 }
 .banner { border-color: var(--accent); font-weight: 600; }
+.toast.tappable { pointer-events: auto; cursor: pointer; }
+.toast .go { color: var(--accent); white-space: nowrap; }
 
 .sheet-menu { position: fixed; bottom: calc(58px + var(--safe-b)); left: 50%; transform: translateX(-50%); padding: 8px; display: flex; flex-direction: column; gap: 6px; min-width: 200px; animation: rise 0.15s ease-out; }
 

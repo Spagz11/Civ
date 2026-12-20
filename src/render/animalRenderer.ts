@@ -5,7 +5,7 @@ import { TILE } from './tileArt';
 
 /** One sprite per animal, sorted in with the people so they overlap in the right order. */
 export class AnimalRenderer {
-  private readonly atlas: AnimalAtlas;
+  readonly atlas: AnimalAtlas;
   private readonly sprites: Sprite[] = [];
   private lastAnim = new Float32Array(0);
   selected = -1;

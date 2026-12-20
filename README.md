@@ -9,7 +9,7 @@ dwarves, orcs, goblins, ratkin and the cat-folk Felari.
 
 ## Status
 
-Milestones 1 to 6 are done:
+Milestones 1 to 7 are done:
 
 - Start menu: starting race, land type, bandit raids on or off, difficulty, world seed
 - A 256 × 256 tile map generated from the land type: hills and mountains, lakes, meandering rivers,
@@ -56,6 +56,22 @@ Milestones 1 to 6 are done:
   to sell above and what to buy below; each caravan trades at its own town's prices, which move as goods
   change hands. Bought goods are left at the post's door for haulers. Trade earns **coin** and goodwill:
   friendlier towns send caravans more often and pay a little more. Human traders bargain best
+- **Threats.** Everything here grows harder with the difficulty chosen at the start:
+  - **Crop blight** breaks out now and then in summer fields, worst on big fields of one crop.
+    It creeps from plant to plant until farmers pull the sick plants, which is the first job they do.
+  - **Sickness** (grey cough, marsh fever, red pox…) comes more often to crowded, hungry, cold
+    settlements. The sick pass it to whoever stands close or shares their house; they take to their
+    beds, where it harms them less, and get over it in a few days unless it kills them. Ratkin hardly
+    catch it, orcs and dwarves shrug it off better than elves and goblins.
+  - **Wolf packs** (mostly in autumn and winter) and lone **bears** come for the penned animals and
+    anyone caught outdoors. People who are attacked fight back and grown folk nearby join them, while
+    children and the rest run home to hide. Wounded beasts run; slain ones leave meat.
+  - **Bandit raids** (they can be switched off on the start screen): a band gathers at the edge and its
+    chief demands coin. Pay, or refuse and they come to rob the richest stockpiles, fighting anyone in
+    their way, and run once half of them are down. Dead bandits drop what they stole.
+  - **⚔ Call to arms**, beside the speed controls, sends every able adult after the nearest enemy.
+    It pulses red while enemies are near. A red line under the speed bar names every current danger;
+    tap it to look. Enemies show as red marks on the minimap. Orcs and dwarves hit hardest.
 - **Winter** in cold lands: each house burns firewood every day, the camp fire too; people who sleep
   cold lose warmth and then health
 - People eat from the stockpiles, sleep in a house bed if they have one (otherwise on a bedroll
@@ -63,6 +79,10 @@ Milestones 1 to 6 are done:
 - Dark, compact interface: stat chips, speed controls, a minimap you can tap to jump, a goods list,
   and an icon toolbar. While placing, one finger drags out the area and two fingers pan and zoom.
 
+![Townsfolk fighting off a wolf pack](docs/screenshots/m7-wolves.png)
+![Hooded bandits raiding the stores](docs/screenshots/m7-raid.png)
+![The bandit chief's demand](docs/screenshots/m7-demand.png)
+![Blight in a wheat field](docs/screenshots/m7-blight.png)
 ![The region map with the towns of the seven peoples](docs/screenshots/m6-region.png)
 ![A caravan with pack mules at the trading post](docs/screenshots/m6-caravan.png)
 ![A brewery: vats and the kettle fire](docs/screenshots/m6-brewery.png)
@@ -70,7 +90,7 @@ Milestones 1 to 6 are done:
 ![Houses, pens of sheep and cows, and the camp](docs/screenshots/m5-pens.png)
 ![Wheat, vegetables and clover](docs/screenshots/m5-crops.png)
 
-Next: milestone 7, threats (blight, disease, animal attacks, bandit raids).
+Next: milestone 8, the continent map, where you choose where to settle.
 
 ## Develop
 
@@ -90,6 +110,6 @@ Testing aids: add `?day=47.5` to the URL to start on a given day (47 is winter, 
 | `src/world/` | Map generation, biomes, terrain and feature types, races, the region map and its towns |
 | `src/core/` | Random numbers, noise, and the color grade every texture passes through |
 | `src/render/` | Pixel-art generators (terrain, plants, people, animals), chunked terrain renderer, building art, people renderer, colony renderer (zones, fields, goods, blueprints, houses), light map, moving shadows, camera |
-| `src/sim/` | Game clock, people and their work, the colony (zones, crops, stockpiles, goods, construction), animals and pens, workshops, caravans and trade, births and immigration, pathfinding, names |
+| `src/sim/` | Game clock, people and their work, the colony (zones, crops, stockpiles, goods, construction), animals and pens, workshops, caravans and trade, sickness, wolves, bears and bandits, births and immigration, pathfinding, names |
 | `src/ui/` | Start menu, in-game HUD, minimap, the World panel (region map and trade orders), styles |
 | `src/game.ts` | One running settlement: ties map, clock, camera and interface together |

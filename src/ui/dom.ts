@@ -21,9 +21,9 @@ export function h<K extends keyof HTMLElementTagNameMap>(
 
 let toastTimer = 0;
 /** A short message near the top of the screen. */
-export function toast(root: HTMLElement, text: string, banner = false, ms = 2200): void {
+export function toast(root: HTMLElement, text: string, banner = false, ms = 2200, onTap?: () => void): void {
   root.querySelector('.toast')?.remove();
-  const el = h('div', { class: `toast panel${banner ? ' banner' : ''}` }, text);
+  const el = h('div', { class: `toast panel${banner ? ' banner' : ''}${onTap ? ' tappable' : ''}`, onclick: onTap ? () => { el.remove(); onTap(); } : null }, text, onTap ? h('span', { class: 'go' }, ' ▸ show') : null);
   root.append(el);
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => el.remove(), ms);

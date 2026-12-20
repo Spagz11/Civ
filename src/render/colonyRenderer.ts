@@ -380,6 +380,8 @@ export class ColonyRenderer {
           // Worn-out soil looks pale and dry.
           const k = Math.max(0, Math.min(1, (1 - c.soil[i]) / 0.75));
           s.tint = (Math.round(255 - 40 * k) << 16) | (Math.round(255 - 52 * k) << 8) | Math.round(255 - 70 * k);
+          // Blighted plants wither brown and grey.
+          if (c.blight[i]) s.tint = 0xd8a04a;
           s.position.set(x * TILE, y * TILE);
           s.visible = true;
           n++;

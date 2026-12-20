@@ -36,15 +36,20 @@ interface Shape {
   headAt: number; // distance of the head center ahead of the body center
   neck: number;
   legs: number; // how far legs reach out when walking
-  tail: 'rope' | 'curl' | 'stub' | 'fan';
-  ears: 'side' | 'flop' | 'none' | 'horns';
+  tail: 'rope' | 'curl' | 'stub' | 'fan' | 'brush';
+  ears: 'side' | 'flop' | 'none' | 'horns' | 'point';
   coats: Look[];
   patches: boolean;
   wool?: boolean;
   beak?: boolean;
 }
 
-const SHAPES: Record<Species, Shape> = {
+/** Wild beasts that hunt the settlement share the atlas, after the farm animals. */
+export const WOLF = SPECIES_COUNT;
+export const BEAR = SPECIES_COUNT + 1;
+const ART_SPECIES = SPECIES_COUNT + 2;
+
+const SHAPES: Record<number, Shape> = {
   [Species.Cow]: {
     bodyL: 11,
     bodyW: 6,
@@ -132,6 +137,40 @@ const SHAPES: Record<Species, Shape> = {
       { body: 0x9a8a78, patch: 0x5a5046, head: 0x8a7a6a, legs: 0x4a4038 },
     ],
   },
+  [WOLF]: {
+    bodyL: 7.4,
+    bodyW: 3.5,
+    headR: 2.5,
+    headAt: 9.4,
+    neck: 1.6,
+    legs: 1.9,
+    tail: 'brush',
+    ears: 'point',
+    patches: false,
+    coats: [
+      { body: 0x6e6a62, patch: 0x9a948a, head: 0x625e56, legs: 0x3a3632 },
+      { body: 0x5a4e42, patch: 0x8a7a66, head: 0x504438, legs: 0x2e2620 },
+      { body: 0x2e2c2a, patch: 0x4a4642, head: 0x2a2826, legs: 0x1a1816 },
+      { body: 0x9a9286, patch: 0xc8c0b0, head: 0x8e867a, legs: 0x5a544c },
+    ],
+  },
+  [BEAR]: {
+    bodyL: 10.5,
+    bodyW: 7.2,
+    headR: 3.8,
+    headAt: 11.6,
+    neck: 0,
+    legs: 1.5,
+    tail: 'stub',
+    ears: 'side',
+    patches: false,
+    coats: [
+      { body: 0x5a3e28, patch: 0x7a5636, head: 0x50361f, legs: 0x2e2014 },
+      { body: 0x3a2c22, patch: 0x54402e, head: 0x34271d, legs: 0x1e1610 },
+      { body: 0x7a5a3a, patch: 0x9a764e, head: 0x6e5034, legs: 0x3e2c1c },
+      { body: 0x4a3a30, patch: 0x6a5446, head: 0x42342a, legs: 0x241c16 },
+    ],
+  },
 };
 
 function shade(c: RGB, k: number): RGB {
@@ -186,6 +225,7 @@ function drawAnimal(data: Uint32Array, stride: number, ox: number, oy: number, s
       if (sh.tail === 'rope' && a <= tailA - 3 && a > tailA - 5 && Math.abs(s) < 1.1) col = legs;
       if (sh.tail === 'curl' && Math.hypot(a - tailA, s - 0.6) < 1.4 && Math.hypot(a - tailA, s - 0.6) > 0.5) col = shade(body, 0.9);
       if (sh.tail === 'stub' && Math.hypot(a - tailA + 0.8, s) < 1.3) col = shade(sh.wool ? body : body, 0.92);
+      if (sh.tail === 'brush' && a < -bodyL + 1 && a > -bodyL - 6 && Math.abs(s) < 1.5 - (-bodyL - a) * 0.12) col = shade(a < -bodyL - 4.5 ? patch : body, 0.9);
       if (sh.tail === 'fan' && a < -bodyL * 0.4 && a > -bodyL - 2.6 && Math.abs(s) < 1.2 + (-a - bodyL * 0.4) * 0.5) col = shade(patch, 0.95);
       // Body.
       const bd = (a / bodyL) ** 2 + (s / bodyW) ** 2;
@@ -215,6 +255,8 @@ function drawAnimal(data: Uint32Array, stride: number, ox: number, oy: number, s
       // Eyes, ears, horns, beak, comb.
       if (Math.abs(a - sh.headAt - sh.headR * 0.15) < 0.55 && Math.abs(Math.abs(hs) - sh.headR * 0.6) < 0.5 && sp !== Species.Chicken) col = [20, 16, 12];
       if (sh.ears === 'side' && Math.abs(a - sh.headAt + 0.6) < 0.8 && Math.abs(hs) > sh.headR - 0.3 && Math.abs(hs) < sh.headR + 1.6) col = shade(head, 0.9);
+      if (sh.ears === 'point' && Math.abs(a - sh.headAt + 0.9) < 0.9 - (Math.abs(hs) - sh.headR) * 0.3 && Math.abs(hs) > sh.headR - 1.2 && Math.abs(hs) < sh.headR + 0.9) col = shade(head, 0.8);
+      if (sh.ears === 'point' && a > sh.headAt + sh.headR * 0.4 && a < sh.headAt + sh.headR + 1.4 && Math.abs(hs) < 1) col = a > sh.headAt + sh.headR + 0.6 ? [30, 24, 20] : shade(patch, L);
       if (sh.ears === 'flop' && Math.abs(a - sh.headAt + 0.4) < 1.2 && Math.abs(hs) > sh.headR - 1 && Math.abs(hs) < sh.headR + 0.9) col = shade(head, 0.85);
       if (sh.ears === 'horns' && Math.abs(a - sh.headAt + 1 + Math.abs(hs) * 0.25) < 0.6 && Math.abs(hs) > sh.headR - 0.4 && Math.abs(hs) < sh.headR + (sp === Species.Cow ? 2.2 : 1.4)) col = [200, 188, 160];
       if (sh.beak && a > sh.headAt + sh.headR - 0.2 && a < sh.headAt + sh.headR + 1.2 && Math.abs(hs) < 0.7) col = [210, 160, 60];
@@ -245,7 +287,7 @@ export interface AnimalAtlas {
 }
 
 export function buildAnimalAtlas(): AnimalAtlas {
-  const total = SPECIES_COUNT * COATS * DIRS * FRAMES;
+  const total = ART_SPECIES * COATS * DIRS * FRAMES;
   const cols = Math.ceil(Math.sqrt(total));
   const rows = Math.ceil(total / cols);
   const canvas = document.createElement('canvas');
@@ -255,7 +297,7 @@ export function buildAnimalAtlas(): AnimalAtlas {
   const img = ctx.createImageData(canvas.width, canvas.height);
   const data = new Uint32Array(img.data.buffer);
   let n = 0;
-  for (let sp = 0; sp < SPECIES_COUNT; sp++) {
+  for (let sp = 0; sp < ART_SPECIES; sp++) {
     for (let c = 0; c < COATS; c++) {
       for (let d = 0; d < DIRS; d++) {
         for (let f = 0; f < FRAMES; f++) {

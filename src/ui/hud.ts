@@ -147,6 +147,10 @@ export interface HudCallbacks {
   onJobs: (open: boolean) => void;
   onWorld: () => void;
   onJump: (tileX: number, tileY: number) => void;
+  /** Call to arms on or off. */
+  onArms: () => void;
+  /** The threat line was tapped: show where the trouble is. */
+  onThreat: () => void;
 }
 
 /**
@@ -162,6 +166,9 @@ export class Hud {
   private readonly dot: HTMLElement;
   private readonly statEls: Record<keyof Stocks, HTMLElement>;
   private readonly speedBtns: HTMLButtonElement[];
+  private readonly armsBtn: HTMLButtonElement;
+  private readonly threatEl: HTMLButtonElement;
+  private threatText = '';
   private readonly toolBtns = new Map<string, HTMLButtonElement>();
   private readonly toolbar: HTMLElement;
   private readonly placeBar: HTMLElement;
@@ -207,7 +214,9 @@ export class Hud {
       b.dataset.speed = String(sp);
       return b;
     });
-    const speeds = h('div', { class: 'speeds' }, ...this.speedBtns);
+    this.armsBtn = h('button', { class: 'spd arms', title: 'Call to arms', onclick: () => cb.onArms() }, '⚔') as HTMLButtonElement;
+    const speeds = h('div', { class: 'speeds' }, ...this.speedBtns, h('span', { class: 'spd-sep' }), this.armsBtn);
+    this.threatEl = h('button', { class: 'threat', style: { display: 'none' }, onclick: () => cb.onThreat() }) as HTMLButtonElement;
 
     // ---- top-right: minimap and goods ----
     this.minimap = new Minimap(mapW, mapH, cb.onJump);
@@ -225,7 +234,7 @@ export class Hud {
     this.toolbar.append(h('button', { class: 'tool', onclick: () => this.toggleMenu() }, h('span', { class: 'glyph' }, '☰'), h('span', {}, 'Menu')));
     this.placeBar = h('div', { class: 'placebar', style: { display: 'none' } });
 
-    this.root.append(chips, speeds, side, this.toolbar, this.placeBar);
+    this.root.append(chips, speeds, this.threatEl, side, this.toolbar, this.placeBar);
     parent.append(this.root);
   }
 
@@ -293,6 +302,17 @@ export class Hud {
       h('button', { class: 'pbtn', onclick: () => onCancel?.() }, '✕'),
     );
     this.placeBar.replaceChildren(...kids);
+  }
+
+  /** The call-to-arms button and the line of current dangers under the speed bar. */
+  setThreat(drafted: boolean, alarm: boolean, text: string): void {
+    this.armsBtn.classList.toggle('on', drafted);
+    this.armsBtn.classList.toggle('alarm', alarm && !drafted);
+    if (text !== this.threatText) {
+      this.threatText = text;
+      this.threatEl.textContent = text;
+      this.threatEl.style.display = text ? '' : 'none';
+    }
   }
 
   setSpeed(speed: number): void {
