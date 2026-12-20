@@ -760,6 +760,55 @@ function brickStack(p: Pix, x: number, y: number, seed: number): void {
   }
 }
 
+/** Packed sand for a training yard, scuffed by feet. */
+function sandFloor(p: Pix, w: number, h: number, seed: number): void {
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let c = mul(0xb09a6a, 0.9 + hash2(x >> 2, y >> 2, seed) * 0.12 + hash2(x, y, seed + 1) * 0.06);
+      if (hash2(x >> 1, y >> 1, seed + 2) < 0.04) c = mul(c, 0.82); // scuffs
+      if (hash2(x, y, seed + 3) < 0.01) c = 0x8a7a5a; // pebbles
+      p.set(x, y, c);
+    }
+  }
+}
+
+/** A straw man on a post for sword drill. */
+function trainingDummy(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
+  const put = placer(p, tileX, tileY, facing, 20);
+  // The shadow, then the post, the arms and the stuffed body.
+  for (let v = 4; v < 18; v++) for (let u = 2; u < 18; u++) if (((u - 10) / 8) ** 2 + ((v - 12) / 6) ** 2 < 1) put(u, v + 2, mul(0x8a7a5a, 0.75));
+  for (let v = 2; v < 18; v++) put(10, v, 0x5a3e26);
+  for (let u = 1; u < 19; u++) {
+    put(u, 7, u === 1 || u === 18 ? OUTLINE : 0x6a4a2c);
+    put(u, 8, OUTLINE);
+  }
+  putOval(put, 10, 11, 4.5, 5, (dx, dy, r) => (r > 0.82 ? 0x6a5420 : hash2(Math.floor(dx * 6), Math.floor(dy * 6), seed) < 0.3 ? 0xd8c070 : dy < -0.2 ? 0xc8b060 : 0xa88a3a));
+  putOval(put, 10, 4, 2.8, 2.6, (_dx, dy, r) => (r > 0.8 ? 0x4a3a2a : dy < 0 ? 0xc8b890 : 0xa89878));
+  for (let u = 8; u < 13; u++) put(u, 12, 0x7a4a2a); // a rope belt
+}
+
+/** A straw butt with a painted target, for archers. */
+function archeryTarget(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
+  const put = placer(p, tileX, tileY, facing, 22);
+  for (let v = 12; v < 18; v++) for (let u = 3; u < 19; u++) if (u === 5 || u === 16) put(u, v, 0x5a3e26);
+  putOval(put, 11, 9, 9, 8, (dx, dy, r) => {
+    if (r > 0.9) return 0x6a5420;
+    if (r > 0.78) return hash2(Math.floor(dx * 9), Math.floor(dy * 9), seed) < 0.4 ? 0xd8c070 : 0xb89a48;
+    if (r > 0.6) return 0xe8e0d0;
+    if (r > 0.42) return 0x2a2a2a;
+    if (r > 0.25) return 0x3a6ab0;
+    if (r > 0.12) return 0xc83a2a;
+    return 0xf0c040;
+  });
+  // A couple of arrows stuck in it.
+  for (let k = 0; k < 2; k++) {
+    const u0 = 7 + Math.floor(hash2(k, 1, seed) * 8);
+    const v0 = 6 + Math.floor(hash2(k, 2, seed) * 6);
+    put(u0, v0, 0x8a6038);
+    put(u0 + 1, v0 + 1, 0xe8e0d0);
+  }
+}
+
 /** A copper brewing kettle over the hearth's fire. */
 function kettle(p: Pix, tileX: number, tileY: number, facing: Facing): void {
   const put = placer(p, tileX, tileY, facing, 26);
@@ -838,12 +887,40 @@ export function wallSegments(r: Rect, door: DoorLike | DoorLike[], rot: Rotation
   return segs.filter((q) => q.w > 0 && q.h > 0);
 }
 
+/** A low fence of posts and two rails around a yard, with gaps for the gates. */
+function drawFence(p: Pix, r: Rect, segs: WallSeg[]): void {
+  const X = r.x * TILE;
+  const Y = r.y * TILE;
+  for (const s of segs) {
+    const horiz = s.w >= s.h;
+    const sx = (s.x - X) * ART_SCALE;
+    const sy = (s.y - Y) * ART_SCALE;
+    const len = (horiz ? s.w : s.h) * ART_SCALE;
+    for (let k = 0; k < len; k++) {
+      const post = k % 10 < 2 || k === len - 1 || k === len - 2;
+      for (let v = 0; v < WT; v++) {
+        let c = -1;
+        if (post) c = v === 0 || v === WT - 1 ? OUTLINE : v === 1 ? 0x8a6440 : 0x5a3e26;
+        else if (v === 2 || v === 4) c = 0x7a5634;
+        else if (v === 3) c = 0x4a3420;
+        if (c < 0) continue;
+        if (horiz) p.set(sx + k, sy + v, c);
+        else p.set(sx + v, sy + k, c);
+      }
+    }
+  }
+}
+
 function drawWalls(p: Pix, r: Rect, lay: HouseLayout, rot: Rotation, seed: number, kind = 'house', material = 0): void {
   const doors = doorList((lay as Partial<RoomPlan>).doors ?? lay.door, rot);
   const segs = wallSegments(r, doors, rot);
   // Jails are walled in stone, rebuilt rooms in stone or brick; everything else in logs.
   const brick = material >= 2;
   const stone = !brick && (kind === 'jail' || material === 1);
+  if (kind === 'training') {
+    drawFence(p, r, segs);
+    return;
+  }
   const X = r.x * TILE;
   const Y = r.y * TILE;
   for (const s of segs) {
@@ -1086,10 +1163,11 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
   const W = r.w * T;
   const H = r.h * T;
   const floor = new Pix(W, H);
-  if (kind === 'brewery' || kind === 'jail' || kind === 'store' || kind === 'lab' || kind === 'smithy' || kind === 'kiln' || kind === 'tannery') flagstoneFloor(floor, W, H, seed);
+  if (kind === 'training') sandFloor(floor, W, H, seed);
+  else if (kind === 'brewery' || kind === 'jail' || kind === 'store' || kind === 'lab' || kind === 'smithy' || kind === 'kiln' || kind === 'tannery') flagstoneFloor(floor, W, H, seed);
   else plankFloor(floor, W, H, rot === 1 || rot === 3, seed);
-  // The walls throw a soft shadow onto the floor along their inner side.
-  for (let y = 0; y < H; y++) {
+  // The walls throw a soft shadow onto the floor along their inner side (a fence hardly does).
+  if (kind !== 'training') for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       const e = Math.min(x, y, W - 1 - x, H - 1 - y) - WT;
       if (e < 6) floor.shade(x, y, 0.58 + Math.max(0, e) * 0.07);
@@ -1117,6 +1195,8 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
     else if (kind === 'watch') weaponRack(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'library') desk(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'lab') labTable(floor, sx, sy, st.facing, seed + sx * 3 + sy);
+    else if (kind === 'barracks') weaponRack(floor, sx, sy, st.facing, seed + sx * 3 + sy);
+    else if (kind === 'training') ((sx + sy) % 3 === 2 ? archeryTarget : trainingDummy)(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'carpenter') workbench(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'tannery') tanningVat(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'smithy') anvil(floor, sx, sy, st.facing, seed + sx * 3 + sy);

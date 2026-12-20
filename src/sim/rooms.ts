@@ -55,7 +55,7 @@ export const FURNISH_NAMES = ['Plain', 'Comfortable', 'Fine'];
 /** Rooms that can be furnished better (not storehouses or jails). */
 export const furnishable = (kind: string): boolean =>
   kind === 'house' || kind === 'brewery' || kind === 'weaver' || kind === 'trade' || kind === 'watch' || kind === 'library' || kind === 'lab' ||
-  kind === 'carpenter' || kind === 'tannery' || kind === 'smithy' || kind === 'kiln';
+  kind === 'carpenter' || kind === 'tannery' || kind === 'smithy' || kind === 'kiln' || kind === 'barracks';
 /** What a machine is called in each kind of building. */
 export const MACHINE_NAMES: Record<string, [string, string]> = {
   brewery: ['vat', 'vats'],
@@ -69,6 +69,8 @@ export const MACHINE_NAMES: Record<string, [string, string]> = {
   tannery: ['tanning vat', 'tanning vats'],
   smithy: ['anvil', 'anvils'],
   kiln: ['brick mould', 'brick moulds'],
+  barracks: ['weapon rack', 'weapon racks'],
+  training: ['training dummy', 'training dummies'],
 };
 export const MAX_DOORS = 3;
 

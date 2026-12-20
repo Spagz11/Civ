@@ -20,12 +20,13 @@ import { TILE } from './render/tileArt';
 import { TerrainRenderer } from './render/terrainRenderer';
 import { BED_NAMES, BUILDINGS, CRAFTS, CROPS, Colony, MATERIAL_NAMES, RECIPES, roomQuality, SHOP_UNLOCKS, isQueueKind, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isStudyKind, isWalledKind, layoutShop, SHELF_CAPACITY, sitePlan, watchCap, zoneCapacity } from './sim/colony';
 import { BRANCHES, TECHS, type Tech, techById } from './sim/research';
+import { Military, SOLDIERS_PER_RACK, STINT_DAYS, TRAINEES_PER_DUMMY } from './sim/military';
 import { FURNISH_NAMES, MACHINE_NAMES, bedsFor, furnishable, qualityWord } from './sim/rooms';
 import { CaravanRenderer } from './render/caravanRenderer';
 import { Caravans, CaravanState } from './sim/trade';
 import { Region } from './world/region';
 import { WorldPanel } from './ui/worldPanel';
-import { ITEM_NAMES, Item } from './sim/items';
+import { ARMOURS, ITEM_NAMES, Item, WEAPONS } from './sim/items';
 import { personName } from './sim/names';
 import { tileCost } from './sim/pathfinding';
 import { ADULT_AGE, Population } from './sim/population';
@@ -52,7 +53,7 @@ const START_GOODS: Array<[Item, number]> = [
   [Item.Stone, 40],
 ];
 
-type Selection = { kind: 'person' | 'animal' | 'zone' | 'site' | 'building' | 'stockpile' | 'foe' | 'band'; id: number } | null;
+type Selection = { kind: 'person' | 'animal' | 'zone' | 'site' | 'building' | 'stockpile' | 'foe' | 'band' | 'army'; id: number } | null;
 const THREAT: Record<GameSettings['difficulty'], number> = { easy: 0.6, normal: 1, hard: 1.5 };
 
 /** One running settlement: the map, its people, its clock, the camera, and the interface. */
@@ -104,6 +105,7 @@ export class Game {
   /** Editing a selected planned building: which of its parts taps change. */
   private editMode: 'doors' | 'machines' | 'shelves' | null = null;
   private jobsOpen = false;
+  readonly military!: Military;
   // Placing
   private tool: Tool | null = null;
   private dragFrom: { x: number; y: number } | null = null;
@@ -165,6 +167,8 @@ export class Game {
         else if (s.kind === 'library') toast(this.uiRoot, `The library is finished, with ${b?.shop?.stations.length ?? 0} desks. Its scholar makes knowledge: choose what to research under Research.`, true, 5000);
         else if (s.kind === 'lab') toast(this.uiRoot, 'The laboratory is finished. Its natural philosopher researches twice as fast as a scholar.', true, 4500);
         else if (s.kind === 'store') toast(this.uiRoot, `The storehouse is finished, with ${b?.plan?.shelves.length ?? 0} shelves. Haulers will fill them first.`, true, 4000);
+        else if (s.kind === 'barracks') toast(this.uiRoot, `The barracks is finished, with room for ${(b?.shop?.stations.length ?? 1) * SOLDIERS_PER_RACK} soldiers. Set how many under Army.`, true, 5000);
+        else if (s.kind === 'training') toast(this.uiRoot, 'The training grounds are ready. Soldiers drill here, and reservists come in turns.', true, 4500);
         else if (s.kind === 'jail') toast(this.uiRoot, `The jail is finished, with ${b?.shop?.stations.length ?? 0} cells.`, true, 4000);
         else if (b?.shop && b.shop.recipe === -2) toast(this.uiRoot, `The ${BUILDINGS[s.kind].name.toLowerCase()} is finished. Tap it and use + to queue up what to make.`, true, 5000);
         else if (b?.shop) toast(this.uiRoot, `The ${BUILDINGS[s.kind].name.toLowerCase()} is finished. Its worker will start ${RECIPES[b.shop.recipe].verb.toLowerCase()}.`, true, 4500);
@@ -184,6 +188,8 @@ export class Game {
       onImmigrants: (_ids, text) => toast(this.uiRoot, text, true, 4500),
     });
     this.order = new Order(map, this.colony, this.pop, raceIndex(settings.race), { onNews: (t, bad, x, y) => this.alert(t, bad, x, y) });
+    this.military = new Military(this.colony, this.pop);
+    this.pop.military = this.military;
     this.society.appeal = () => this.order.average;
     this.people = new PeopleRenderer(this.pop);
     this.animalArt = new AnimalRenderer(this.animals, this.people.container);
@@ -246,6 +252,7 @@ export class Game {
       onJump: (tx, ty) => this.camera.centerOn(tx * TILE, ty * TILE),
       onWorld: () => this.toggleWorld(),
       onArms: () => this.toggleArms(),
+      onArmy: () => this.select(this.selection?.kind === 'army' ? null : { kind: 'army', id: 0 }),
       onThreat: () => this.showThreat(),
       onOrder: (open) => {
         this.orderOpen = open;
@@ -586,6 +593,8 @@ export class Game {
       store: 'Storehouse',
       library: 'Library',
       lab: 'Laboratory',
+      barracks: 'Barracks',
+      training: 'Training grounds',
       carpenter: "Carpenter's workshop",
       tannery: 'Tannery',
       smithy: 'Smithy',
@@ -611,6 +620,8 @@ export class Game {
       store: 'Drag out a storehouse, 3×3 to 10×10. Its shelves hold twice what open ground does.',
       library: 'Drag out a library, 3×3 to 8×8. Scholars at its desks make knowledge for research.',
       lab: 'Drag out a laboratory, 3×3 to 7×7. Its natural philosophers research twice as fast as scholars.',
+      barracks: 'Drag out a barracks, 3×3 to 8×8. Each weapon rack houses three full-time soldiers.',
+      training: 'Drag out training grounds, 4×4 to 10×10. Soldiers and reservists drill at its dummies.',
       carpenter: "Drag out a carpenter's workshop, 3×3 to 7×7. Carpenters make wooden weapons and beds you queue up.",
       tannery: 'Drag out a tannery, 3×3 to 7×7. Tanners make leather from hides, and leather armour.',
       smithy: 'Drag out a smithy, 3×3 to 7×7. Smiths smelt iron ore and forge iron weapons and armour.',
@@ -646,6 +657,10 @@ export class Game {
         const cost = Object.entries(BUILDINGS[t].costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
         const desks = layoutShop(t, r, this.placeRot).stations.length;
         detail = `${size} · ${desks} ${desks === 1 ? MACHINE_NAMES[t][0] : MACHINE_NAMES[t][1]} · ${cost.join(', ')}`;
+      } else if (t === 'barracks' || t === 'training') {
+        const cost = Object.entries(BUILDINGS[t].costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
+        const n = layoutShop(t, r, this.placeRot).stations.length;
+        detail = `${size} · ${n} ${MACHINE_NAMES[t][n === 1 ? 0 : 1]}, ${t === 'barracks' ? `${n * SOLDIERS_PER_RACK} soldiers` : `${n * TRAINEES_PER_DUMMY} at once`} · ${cost.join(', ')}`;
       } else if (t === 'trade' || t === 'brewery' || t === 'weaver' || isQueueKind(t)) {
         const cost = Object.entries(BUILDINGS[t].costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
         const benches = layoutShop(t, r, this.placeRot).stations?.length ?? 0;
@@ -745,7 +760,7 @@ export class Game {
       const s = this.colony.addSite('pen', r, this.placeRot);
       s.species = this.nearestSpecies(r);
       toast(this.uiRoot, `Pen planned for ${SPECIES[s.species].plural.toLowerCase()}. Tap it to pick another animal.`);
-    } else if (t === 'trade' || t === 'brewery' || t === 'weaver' || t === 'watch' || t === 'jail' || t === 'store' || t === 'library' || t === 'lab' || isQueueKind(t)) {
+    } else if (t === 'trade' || t === 'brewery' || t === 'weaver' || t === 'watch' || t === 'jail' || t === 'store' || t === 'library' || t === 'lab' || isQueueKind(t) || t === 'barracks' || t === 'training') {
       if (t === 'trade' && (this.colony.tradingPost() || this.colony.sites.some((q) => q.kind === 'trade'))) {
         toast(this.uiRoot, 'One trading post is enough: caravans only stop at one.');
         return;
@@ -897,6 +912,7 @@ export class Game {
   private cardFor(kind: NonNullable<Selection>['kind'], id: number): CardSpec | null {
     const c = this.colony;
     const p = this.pop;
+    if (kind === 'army') return this.armyCard();
     if (kind === 'person') {
       if (!p.alive[id]) return null;
       const race = RACES[p.raceId(id)];
@@ -908,7 +924,8 @@ export class Game {
           ['Age', `${Math.floor(p.age[id])} years, ${p.female[id] ? 'female' : 'male'}${p.age[id] < ADULT_AGE ? ' (child)' : ''}`],
           ['Job', p.jobName(id)],
           ['Doing', p.describe(id)],
-          ['Sleeps', p.house[id] >= 0 ? 'In a house' : 'On a bedroll'],
+          ['Sleeps', p.house[id] < 0 ? 'On a bedroll' : `In a house, ${BED_NAMES[p.bedTier[id]].toLowerCase()}`],
+          ...(p.mil[id] ? [['Army', `${p.mil[id] === 1 ? 'Soldier' : 'Reservist'} · trained ${Math.round(p.drill[id] * 100)}% · ${p.weapon[id] ? ITEM_NAMES[p.weapon[id]].toLowerCase().replace(/s$/, '') : 'a club'}${p.armour[id] ? `, ${ITEM_NAMES[p.armour[id]].toLowerCase()}` : ''}`] as [string, string]] : []),
           ...this.moodRows(id),
           ...(p.sick[id] > 0 ? [['Sick', `Has the ${this.disease.name || 'sickness'}${p.sick[id] > 0.75 ? ', getting better' : ''}`] as [string, string]] : []),
           ...(p.immune[id] > 0 && !p.sick[id] ? [['Immune', `Got over a sickness (${Math.ceil(p.immune[id])} days)`] as [string, string]] : []),
@@ -1211,6 +1228,27 @@ export class Game {
       { label: '− worker', onclick: () => this.changeWorkers(id, -1) },
       { label: '+ worker', onclick: () => this.changeWorkers(id, 1), kind: 'primary' as const },
     ];
+    if (b.kind === 'barracks' || b.kind === 'training') {
+      const m = this.military;
+      const rows: Array<[string, string]> = b.kind === 'barracks'
+        ? [
+            ['Soldiers', `${workers.length} of room for ${Math.max(1, shop.stations.length) * SOLDIERS_PER_RACK}${doing.length ? ` · ${doing[0]}` : ''}`],
+            ['Duty', 'Drill at the training grounds, keep the peace as guards, and fight off anything that attacks'],
+          ]
+        : [
+            ['Training', `${workers.length} reservist${workers.length === 1 ? '' : 's'} here · room for ${Math.max(1, shop.stations.length) * TRAINEES_PER_DUMMY} at once`],
+            ['Stints', `Reservists come for ${STINT_DAYS} days, then go back to work`],
+          ];
+      rows.push(['Army', `${m.soldiers().length} soldiers, ${m.reservists().length} reserve · trained ${Math.round(m.readiness() * 100)}%`]);
+      rows.push(...this.roomRows(id));
+      return {
+        key: `shop${id}-${b.plan?.furnish ?? 0}`,
+        title: BUILDINGS[b.kind].name,
+        titleColor: '#d06a50',
+        rows,
+        buttons: [{ label: 'Army', onclick: () => this.select({ kind: 'army', id: 0 }), kind: 'primary' }, ...this.furnishButtons(id)],
+      };
+    }
     if (b.kind === 'watch') {
       const o = this.order;
       return {
@@ -1822,7 +1860,7 @@ export class Game {
     }
     for (const b of this.colony.shops()) {
       const sh = b.shop!;
-      if (b.kind === 'jail') continue;
+      if (b.kind === 'jail' || b.kind === 'barracks' || b.kind === 'training') continue;
       if (isStudyKind(b.kind)) {
         const cur = this.colony.research.current;
         rows.push({ id: b.id, name: BUILDINGS[b.kind].name, color: 0x8ab0e0, workers: sh.workers.length, wanted: sh.wanted, capacity: this.shopCap(b.id), note: `${b.kind === 'lab' ? 'Philosophers' : 'Scholars'} · ${cur ? techById(cur)!.name : 'nothing chosen to research'}` });
@@ -1885,6 +1923,73 @@ export class Game {
       }
     }
     return best;
+  }
+
+  /** The Army panel: how many full-time soldiers and reservists, training and arms, and mobilising. */
+  private armyCard(): CardSpec {
+    const m = this.military;
+    const c = this.colony;
+    const soldiers = m.soldiers().length;
+    const reserve = m.reservists().length;
+    const training = m.training().length;
+    const room = m.barracksRoom();
+    const kit = m.kit();
+    const armed = [...kit.entries()].filter(([it]) => it).map(([it, n]) => `${n} ${ITEM_NAMES[it].toLowerCase()}`);
+    const unarmed = kit.get(Item.None) ?? 0;
+    const stored = [...WEAPONS, ...ARMOURS].filter((it) => c.totals[it] >= 1).map((it) => `${Math.floor(c.totals[it])} ${ITEM_NAMES[it].toLowerCase()}`);
+    const queue: QueueRow[] = [
+      {
+        id: 'soldiers',
+        name: `Soldiers · ${soldiers} serving`,
+        icon: 'army',
+        note: room ? `Full time · room for ${room} in the barracks` : 'Build a barracks first',
+        count: m.soldiersWanted,
+        warn: m.soldiersWanted > room && room ? `Only room for ${room}: build more barracks` : undefined,
+        locked: room ? undefined : 'Build a barracks first (Build ▸ Barracks)',
+        onChange: (d) => this.changeArmy('soldiers', d),
+      },
+      {
+        id: 'reserve',
+        name: `Reserve · ${reserve} enlisted`,
+        icon: 'training',
+        note: m.groundsRoom() ? `Work as usual; ${training} training now (room for ${m.groundsRoom()})` : 'Work as usual; build training grounds to train them',
+        count: m.reserveWanted,
+        onChange: (d) => this.changeArmy('reserve', d),
+      },
+    ];
+    return {
+      key: 'army',
+      title: 'Army',
+      titleColor: '#d06a50',
+      rows: [
+        ['Trained', `${Math.round(m.readiness() * 100)}% on average${m.groundsRoom() ? '' : ' · no training grounds yet'}`],
+        ['Arms', `${armed.length ? armed.join(', ') : 'none yet'}${unarmed ? ` · ${unarmed} with clubs` : ''}`],
+        ['In store', stored.length ? stored.join(', ') : 'No weapons: queue them at a carpenter\'s workshop'],
+        ['Called up', m.mobilised ? 'Mobilised: the reserve leaves work to fight' : 'Soldiers only; the reserve keeps working'],
+      ],
+      queue,
+      buttons: [
+        { label: m.mobilised ? 'Stand down reserve' : 'Mobilise reserve', onclick: () => this.toggleMobilise(), kind: m.mobilised ? undefined : 'primary' },
+      ],
+    };
+  }
+
+  private changeArmy(which: 'soldiers' | 'reserve', d: number): void {
+    const m = this.military;
+    const adults = this.pop.aliveCount;
+    if (which === 'soldiers') m.soldiersWanted = Math.max(0, Math.min(m.barracksRoom(), m.soldiersWanted + d));
+    else m.reserveWanted = Math.max(0, Math.min(Math.max(0, adults - m.soldiersWanted), m.reserveWanted + d));
+    m.update(this.colony.today);
+    this.pop.assignJobs();
+    this.refreshCard();
+  }
+
+  private toggleMobilise(): void {
+    const m = this.military;
+    m.mobilised = !m.mobilised;
+    toast(this.uiRoot, m.mobilised ? 'The reserve is mobilised: they take up arms and fight alongside the soldiers.' : 'The reserve stands down and goes back to work.', true, 3500);
+    if (m.mobilised && this.pop.alarm) this.hostiles.rouse();
+    this.refreshCard();
   }
 
   private toggleArms(): void {
@@ -1983,7 +2088,10 @@ export class Game {
     this.order.newDay(date.totalDays);
     const upkeep = this.colony.newDay(date.totalDays, this.pop.aliveCount);
     if (date.totalDays !== this.researchDay) {
-      if (this.researchDay >= 0) this.colony.research.daily();
+      if (this.researchDay >= 0) {
+        this.colony.research.daily();
+        this.military.daily();
+      }
       this.researchDay = date.totalDays;
     }
     if (this.colony.merry !== this.wasMerry) {

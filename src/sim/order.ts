@@ -369,7 +369,7 @@ export class Order {
   /** Guards on duty at watch houses. */
   guards(): number {
     let n = 0;
-    for (const b of this.colony.buildings) if (b.kind === 'watch' && b.shop) for (const w of b.shop.workers) if (this.pop.alive[w] && this.pop.crime[w] === CrimeState.None) n++;
+    for (const b of this.colony.buildings) if ((b.kind === 'watch' || b.kind === 'barracks') && b.shop) for (const w of b.shop.workers) if (this.pop.alive[w] && this.pop.crime[w] === CrimeState.None) n++;
     return n;
   }
 
@@ -639,7 +639,7 @@ export class Order {
     const p = this.pop;
     const taken = new Set<number>();
     for (const b of this.colony.buildings) {
-      if (b.kind !== 'watch' || !b.shop) continue;
+      if ((b.kind !== 'watch' && b.kind !== 'barracks') || !b.shop) continue;
       for (const g of b.shop.workers) if (g !== i && p.alive[g] && p.orderTarget[g] >= 0) taken.add(p.orderTarget[g]);
     }
     let best = -1;
@@ -667,7 +667,7 @@ export class Order {
 
   private isGuard(i: number): boolean {
     const b = this.pop.job[i] >= 0 ? this.colony.buildingById(this.pop.job[i]) : undefined;
-    return b?.kind === 'watch';
+    return b?.kind === 'watch' || b?.kind === 'barracks';
   }
 
   /** Takes charge of people the law has business with. */

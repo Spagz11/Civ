@@ -1,5 +1,6 @@
 import { Container, Sprite } from 'pixi.js';
-import { ADULT_AGE, Activity, Goal, type Population } from '../sim/population';
+import { Item } from '../sim/items';
+import { ADULT_AGE, Activity, Goal, type Population, Task } from '../sim/population';
 import { goodsArt } from './colonyArt';
 import { weaponTexture } from './hostileRenderer';
 import { FRAME_LYING, buildPeopleAtlas, type PeopleAtlas } from './peopleArt';
@@ -69,13 +70,17 @@ export class PeopleRenderer {
       // The sick look pale and green.
       // Rioters flush red; prisoners and those in the stocks look grey and drawn.
       const crime = pop.crime[i];
-      s.tint = i === this.selected ? 0xfff0a0 : crime === 5 ? 0xffa088 : crime === 3 || (crime === 4 && act === Activity.Held) ? 0xb0aca4 : pop.sick[i] > 0 ? 0xb8d0a0 : 0xffffff;
-      // Guards on patrol or a chase carry their spear.
+      // Armour shows as a steely or leathery cast.
+      const armour = pop.armour[i] === Item.IronArmor ? 0xc8d0dc : pop.armour[i] === Item.LeatherArmor ? 0xf0dcc0 : 0xffffff;
+      s.tint = i === this.selected ? 0xfff0a0 : crime === 5 ? 0xffa088 : crime === 3 || (crime === 4 && act === Activity.Held) ? 0xb0aca4 : pop.sick[i] > 0 ? 0xb8d0a0 : armour;
+      // Guards on patrol or a chase, and soldiers at drill, carry their weapon.
       const guard = crime === 0 && pop.goal[i] === Goal.Order && act === Activity.Walking;
-      if ((act === Activity.Fighting || guard) && !pop.carryAmt[i]) {
+      const drilling = act === Activity.Working && pop.drilling[i] === 1 && pop.task[i] === Task.CraftWork;
+      if ((act === Activity.Fighting || guard || drilling) && !pop.carryAmt[i]) {
         const a = (pop.dir[i] * Math.PI) / 4;
-        l.texture = weaponTexture();
-        l.scale.set(0.5);
+        const w = pop.weapon[i];
+        l.texture = w ? goodsArt().carry(w) : weaponTexture();
+        l.scale.set(w ? 1 : 0.5);
         l.position.set(px + Math.cos(a) * 2.8, py + Math.sin(a) * 2.8 - 1);
         l.zIndex = Math.round(py) + (Math.sin(a) > -0.3 ? 1 : -1);
         l.visible = true;

@@ -2,7 +2,7 @@ import { SEASON_NAMES, SPEEDS, Season, formatTimeOfDay, type CalendarDate } from
 import { h, toast } from './dom';
 import { Minimap } from './minimap';
 
-export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'torch' | 'well' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
+export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'torch' | 'well' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'barracks' | 'training' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
 
 export interface Stocks {
   population: number;
@@ -178,6 +178,9 @@ const ICONS: Record<string, (cls?: string) => SVGSVGElement> = {
   'iron armour': (c) => icon(['a....a', 'aabbaa', '.abba.', '.abba.', '.aaaa.', '......'], { a: '#6a6a72', b: '#b8b8c0' }, c),
   'straw beds': (c) => icon(['......', 'abbbbb', 'abbbbb', 'cccccc', 'c....c', '......'], { a: '#e8e0d0', b: '#d8c070', c: '#6a4a2a' }, c),
   'wool beds': (c) => icon(['......', 'abbbbb', 'abbbbb', 'cccccc', 'c....c', '......'], { a: '#f0ece0', b: '#7a4034', c: '#4a2e1a' }, c),
+  army: (c) => icon(['.......a..', '......ab..', '.....ab...', '.cc.ab....', '.cddb.....', '.cdddc....', '.cdddc....', '..cdc.....', '...c......', '..........'], { a: '#e8e8f0', b: '#9a9aa4', c: '#5a3a20', d: '#a03a2a' }, c),
+  barracks: (c) => icon(['aaaaaaaaaa', 'abbbbbbbba', 'ab.c.c.cba', 'ab.d.d.dba', 'ab.d.d.dba', 'ab.e.e.eba', 'abbbbbbbba', 'abbbffbbba', 'abbbffbbba', 'aaaaaaaaaa'], { a: '#3a2a1a', b: '#6a4a2c', c: '#c8c8d0', d: '#8a8a92', e: '#5a3a20', f: '#2a1c12' }, c),
+  training: (c) => icon(['a.a.a.a.a.', 'bbbbbbbbbb', 'a..ccc...a', 'a.cdddc..a', 'a..cdc.e.a', 'a...f.eee.', 'a...f..e.a', 'a...f....a', 'bbbbbbbbbb', 'a.a.a.a.a.'], { a: '#5a3e26', b: '#7a5634', c: '#a88a3a', d: '#d8c070', e: '#c83a2a', f: '#5a3e26' }, c),
   carpenter: (c) => icon(['..........', '.aaaa.....', '.abba.....', '..cc......', '..cc......', 'dddddddddd', 'deeeeeeeed', 'd.d....d.d', 'd.d....d.d', '..........'], { a: '#5a5a62', b: '#b8b8c0', c: '#8a6038', d: '#4a2e1a', e: '#a47c4e' }, c),
   tannery: (c) => icon(['..........', '.aaaaaaaa.', '.abbbbbba.', '.abccccba.', '.abccccba.', '.abbbbbba.', 'ddaaaaaadd', 'deeeeeeeed', 'deeeeeeeed', 'dddddddddd'], { a: '#5a3e26', b: '#c8986a', c: '#b08458', d: '#5a5650', e: '#4a2e14' }, c),
   smithy: (c) => icon(['..........', '......a...', '.....aba..', '..cccccc..', '.cddddddc.', 'ccddddddc.', '...cddc...', '...cddc...', '..eeeeee..', '..eeeeee..'], { a: '#e86a18', b: '#ffd070', c: '#2a2a30', d: '#6a6a72', e: '#6a4a2c' }, c),
@@ -190,13 +193,14 @@ const ICONS: Record<string, (cls?: string) => SVGSVGElement> = {
 export const goodIcon = (key: string, cls?: string): SVGSVGElement => (ICONS[key] ?? ICONS.food)(cls);
 
 type SubKind = 'build' | 'industry' | 'zones';
-type Entry = { tool: Tool | 'jobs' | SubKind | 'world' | 'order' | 'research'; label: string };
+type Entry = { tool: Tool | 'jobs' | SubKind | 'world' | 'order' | 'research' | 'army'; label: string };
 const TOOL_LIST: Entry[] = [
   { tool: 'build', label: 'Build' },
   { tool: 'industry', label: 'Industry' },
   { tool: 'zones', label: 'Zones' },
   { tool: 'stockpile', label: 'Stockpile' },
   { tool: 'jobs', label: 'Jobs' },
+  { tool: 'army', label: 'Army' },
   { tool: 'order', label: 'Order' },
   { tool: 'research', label: 'Research' },
   { tool: 'world', label: 'World' },
@@ -216,6 +220,8 @@ const SUBMENUS: Record<SubKind, Array<{ tool: Tool; label: string }>> = {
   build: [
     { tool: 'house', label: 'House' },
     { tool: 'watch', label: 'Watch' },
+    { tool: 'barracks', label: 'Barracks' },
+    { tool: 'training', label: 'Training' },
     { tool: 'jail', label: 'Jail' },
     { tool: 'store', label: 'Store' },
     { tool: 'library', label: 'Library' },
@@ -241,6 +247,8 @@ export interface HudCallbacks {
   onJump: (tileX: number, tileY: number) => void;
   /** Call to arms on or off. */
   onArms: () => void;
+  /** The Army panel. */
+  onArmy: () => void;
   /** The threat line was tapped: show where the trouble is. */
   onThreat: () => void;
   /** Open or close the Happiness & law panel. */
@@ -362,6 +370,10 @@ export class Hud {
     }
     if (t === 'research') {
       this.cb.onResearch(!this.researchSheet);
+      return;
+    }
+    if (t === 'army') {
+      this.cb.onArmy();
       return;
     }
     if (t === 'world') {
@@ -670,7 +682,7 @@ export class Hud {
         'div',
         { class: 'qrow', 'data-q': r.id },
         goodIcon(r.icon),
-        h('div', { class: 'qn' }, h('div', {}, r.name), h('div', { class: 'note' }, '')),
+        h('div', { class: 'qn' }, h('div', { class: 'qname' }, r.name), h('div', { class: 'note' }, '')),
         minus,
         h('span', { class: 'cnt' }, '0'),
         plus,
@@ -686,6 +698,7 @@ export class Hud {
       const row = list.querySelector(`[data-q="${r.id}"]`) as HTMLElement | null;
       if (!row) continue;
       row.classList.toggle('locked', !!r.locked);
+      row.querySelector('.qname')!.textContent = r.name;
       row.querySelector('.cnt')!.textContent = r.locked ? '—' : String(r.count);
       const note = row.querySelector('.note') as HTMLElement;
       note.textContent = r.locked ?? r.warn ?? r.note;

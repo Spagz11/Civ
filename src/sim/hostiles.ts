@@ -1,7 +1,6 @@
 import { Rng } from '../core/rng';
 import { RACE_IDS } from '../render/peopleArt';
 import type { TileMap } from '../world/mapgen';
-import type { RaceId } from '../world/races';
 import type { Animals } from './animals';
 import { AnimalState, SPECIES } from './animals';
 import type { Colony } from './colony';
@@ -9,6 +8,7 @@ import { ITEM_NAMES, ITEM_VALUE, Item } from './items';
 import type { PathFinder } from './pathfinding';
 import { Activity, type Population, dirOf } from './population';
 import { DAY_SECONDS, Season } from './time';
+import { STRENGTH } from './military';
 
 export enum FoeKind {
   Wolf = 0,
@@ -35,7 +35,6 @@ export const FOES: FoeSpec[] = [
 ];
 
 /** How hard each race hits in a fight (1 is normal). */
-const STRENGTH: Record<RaceId, number> = { human: 1, elf: 0.95, dwarf: 1.2, orc: 1.4, goblin: 0.75, ratkin: 0.85, felari: 1.05 };
 const FIGHTER_SPEED = 1.65;
 const FIGHTER_DAMAGE = 0.27;
 const FIGHTER_COOLDOWN = 1.15;
@@ -357,7 +356,7 @@ export class Hostiles {
     const p = this.pop;
     for (let i = 0; i < p.count; i++) {
       if (!p.alive[i] || p.activity[i] === Activity.Fighting) continue;
-      if (p.drafted && p.canFight(i)) {
+      if (p.isDrafted(i) && p.canFight(i)) {
         if (p.activity[i] === Activity.Eating) continue;
         const foe = this.nearestFoe(i, 90);
         if (foe >= 0) p.startFight(i, foe);
@@ -568,7 +567,7 @@ export class Hostiles {
   /** A foe strikes a person. They fight back if they can (and grown folk nearby come to help); if not, they run. */
   private hitPerson(f: Foe, i: number, damage: number): void {
     const p = this.pop;
-    p.health[i] -= damage;
+    p.health[i] -= damage * (p.military?.defence(i) ?? 1);
     if (p.activity[i] === Activity.Sleeping) p.activity[i] = Activity.Resting;
     if (p.health[i] <= 0) {
       f.band.kills++;
@@ -668,7 +667,7 @@ export class Hostiles {
       if (!p.alive[i] || p.activity[i] !== Activity.Fighting) continue;
       let f = this.byId(p.fightTarget[i]);
       if (!f || f.hp <= 0 || (f.mode === FoeMode.Leave && !f.lootAmt) || !p.canFight(i)) {
-        const next = p.canFight(i) ? this.nearestFoe(i, p.drafted ? 90 : 14) : -1;
+        const next = p.canFight(i) ? this.nearestFoe(i, p.isDrafted(i) ? 90 : 14) : -1;
         if (next < 0) {
           p.stopFight(i);
           continue;
@@ -683,13 +682,13 @@ export class Hostiles {
       }
       const d = Math.hypot(f.x - p.x[i], f.y - p.y[i]);
       // Not called to arms: don't chase far from home.
-      if (!p.drafted && d > 22) {
+      if (!p.isDrafted(i) && d > 22) {
         p.stopFight(i);
         continue;
       }
       const cd = Math.max(0, (this.fightCd.get(i) ?? 0) - dt);
       this.fightCd.set(i, cd);
-      if (d > FIGHTER_REACH) {
+      if (d > Math.max(FIGHTER_REACH, p.military?.reach(i) ?? 0)) {
         const body = { x: p.x[i], y: p.y[i], dir: p.dir[i], anim: p.anim[i], moving: false };
         this.move(body, m, Math.floor(f.y) * W + Math.floor(f.x), FIGHTER_SPEED, dt, f.x, f.y);
         p.x[i] = body.x;
@@ -702,7 +701,7 @@ export class Hostiles {
       p.anim[i] += dt * 2;
       if (cd > 0) continue;
       this.fightCd.set(i, FIGHTER_COOLDOWN * this.rng.range(0.85, 1.15));
-      const dmg = FIGHTER_DAMAGE * STRENGTH[RACE_IDS[p.race[i]]] * this.rng.range(0.75, 1.25) * (p.sick[i] > 0 ? 0.6 : 1);
+      const dmg = FIGHTER_DAMAGE * STRENGTH[RACE_IDS[p.race[i]]] * (p.military?.attack(i) ?? 1) * this.rng.range(0.75, 1.25) * (p.sick[i] > 0 ? 0.6 : 1);
       f.hp -= dmg;
       f.hurt = 0.25;
       // The foe turns on whoever hits it.

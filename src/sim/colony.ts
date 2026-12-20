@@ -6,9 +6,9 @@ import { type Door, MACHINE_NAMES, MAX_DOORS, type RoomPlan, defaultDoor, doorPr
 import { DAY_SECONDS, Season } from './time';
 
 export type ZoneKind = 'logging' | 'gathering' | 'quarry' | 'farm' | 'fishing';
-export type SiteKind = 'house' | 'torch' | 'well' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'carpenter' | 'tannery' | 'smithy' | 'kiln';
+export type SiteKind = 'house' | 'torch' | 'well' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'barracks' | 'training';
 /** Buildings with workers inside: workshops and the trading post. */
-export const SHOP_KINDS: readonly SiteKind[] = ['trade', 'brewery', 'weaver', 'watch', 'jail', 'library', 'lab', 'carpenter', 'tannery', 'smithy', 'kiln'];
+export const SHOP_KINDS: readonly SiteKind[] = ['trade', 'brewery', 'weaver', 'watch', 'jail', 'library', 'lab', 'carpenter', 'tannery', 'smithy', 'kiln', 'barracks', 'training'];
 /** Workshops that make what the player queues up, from a list. */
 export type QueueKind = 'carpenter' | 'tannery' | 'smithy' | 'kiln';
 export const QUEUE_KINDS: readonly QueueKind[] = ['carpenter', 'tannery', 'smithy', 'kiln'];
@@ -285,6 +285,8 @@ export const BUILDINGS: Record<SiteKind, BuildingSpec> = {
   carpenter: { name: "Carpenter's workshop", minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 1.75, [Item.Stone]: 0.25 }, workPerTile: 20 },
   tannery: { name: 'Tannery', minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 0.5 }, workPerTile: 20 },
   smithy: { name: 'Smithy', minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 1, [Item.Stone]: 1.75 }, workPerTile: 28 },
+  barracks: { name: 'Barracks', minW: 3, minH: 3, maxW: 8, maxH: 8, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 1 }, workPerTile: 22 },
+  training: { name: 'Training grounds', minW: 4, minH: 4, maxW: 10, maxH: 10, costPerTile: { [Item.Wood]: 0.6 }, workPerTile: 8 },
   kiln: { name: 'Brick kiln', minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 0.75, [Item.Stone]: 2 }, workPerTile: 26 },
 };
 
@@ -1174,7 +1176,7 @@ export class Colony {
       const recipe = isQueueKind(s.kind) ? -2 : RECIPES.findIndex((rc) => rc.kind === s.kind);
       shop = {
         recipe,
-        wanted: s.kind === 'jail' ? 0 : s.kind === 'watch' ? 2 : 1,
+        wanted: s.kind === 'jail' || s.kind === 'barracks' || s.kind === 'training' ? 0 : s.kind === 'watch' ? 2 : 1,
         workers: [],
         input: 0,
         output: 0,

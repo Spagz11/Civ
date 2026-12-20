@@ -6,6 +6,7 @@ import { type Skill, TRAITS, skillOf } from '../world/races';
 import { AnimalState, type Animals, SPECIES } from './animals';
 import { type Building, type Colony, CRAFTS, roomQuality, CRAFT_JOBS, CROPS, RECIPES, SHOP_INPUT_CAP, type Site, TROUGH_CAP, type Zone, ZONE_INFO, isStudyKind } from './colony';
 import { CARRY, FEEDS, ITEM_NAMES, Item, isFood } from './items';
+import { DRILL_GAIN, DRILL_SECONDS, type Military, STRENGTH } from './military';
 import { PathFinder, buildCostGrid, tileCost } from './pathfinding';
 import { DAY_SECONDS, SUNRISE, SUNSET, Season } from './time';
 
@@ -161,6 +162,19 @@ export class Population {
   readonly craftJob: Int16Array;
   /** What each person sleeps on: 0 a bedroll or the floor, 1 straw, 2 wool. Refreshed every few seconds. */
   readonly bedTier: Uint8Array;
+  /** 0 civilian, 1 full-time soldier, 2 reservist. */
+  readonly mil: Uint8Array;
+  /** Military training, 0 to 1. */
+  readonly drill: Float32Array;
+  /** The weapon and armour they carry (items), or 0. */
+  readonly weapon: Uint8Array;
+  readonly armour: Uint8Array;
+  /** Reservists: the day their training stint ends. */
+  readonly trainUntil: Float32Array;
+  /** At a training dummy right now (for drawing their weapon). */
+  readonly drilling: Uint8Array;
+  /** The army, set by the game. */
+  military: Military | null = null;
   readonly energy: Float32Array;
   readonly health: Float32Array;
   /** 1 warm, 0 freezing; only drops in cold winters. */
@@ -246,6 +260,12 @@ export class Population {
     this.wellWater = new Uint8Array(capacity);
     this.craftJob = new Int16Array(capacity).fill(-1);
     this.bedTier = new Uint8Array(capacity);
+    this.mil = new Uint8Array(capacity);
+    this.drill = new Float32Array(capacity);
+    this.weapon = new Uint8Array(capacity);
+    this.armour = new Uint8Array(capacity);
+    this.trainUntil = new Float32Array(capacity);
+    this.drilling = new Uint8Array(capacity);
     this.energy = f32();
     this.health = f32();
     this.warmth = f32();
@@ -326,6 +346,11 @@ export class Population {
     this.thirst[id] = r.range(0.05, 0.4);
     this.wellWater[id] = 0;
     this.craftJob[id] = -1;
+    this.mil[id] = 0;
+    this.drill[id] = 0;
+    this.weapon[id] = 0;
+    this.armour[id] = 0;
+    this.trainUntil[id] = 0;
     this.energy[id] = r.range(0.7, 1);
     this.health[id] = 1;
     this.warmth[id] = 1;
@@ -376,6 +401,7 @@ export class Population {
         if (b?.shop && b.shop.recipe >= 0) return RECIPES[b.shop.recipe].verb;
         if (b?.shop && b.shop.recipe === -2 && this.craftJob[id] >= 0) return CRAFTS[this.craftJob[id]].verb;
         if (b && isStudyKind(b.kind)) return b.kind === 'lab' ? 'Experimenting' : 'Studying';
+        if (b?.kind === 'training') return this.weapon[id] === Item.Bow ? 'Shooting at the butts' : 'Drilling';
       }
       if (this.task[id] >= Task.HerdCollect && this.task[id] <= Task.HerdSlaughter) {
         const b = this.colony.buildingById(this.taskSite[id]);
@@ -406,12 +432,19 @@ export class Population {
   describeOrder: ((id: number) => string | null) | null = null;
 
   jobName(id: number): string {
+    const j = this.baseJob(id);
+    return this.mil[id] === 2 && j !== 'Reservist (training)' && j !== 'Child' ? `${j} · reservist` : j;
+  }
+
+  private baseJob(id: number): string {
     if (this.isChild(id)) return 'Child';
     const z = this.job[id] >= 0 ? this.colony.zoneById(this.job[id]) : undefined;
     if (z) return ZONE_INFO[z.kind].name;
     const b = this.job[id] >= 0 ? this.colony.buildingById(this.job[id]) : undefined;
     if (b?.pen) return `Herder (${SPECIES[b.pen.species].plural.toLowerCase()})`;
     if (b?.kind === 'watch') return 'Guard';
+    if (b?.kind === 'barracks') return 'Soldier';
+    if (b?.kind === 'training') return 'Reservist (training)';
     if (b?.kind === 'library') return 'Scholar';
     if (b?.kind === 'lab') return 'Natural philosopher';
     if (b?.shop) return b.shop.recipe >= 0 ? RECIPES[b.shop.recipe].job : (CRAFT_JOBS[b.kind] ?? 'Trader');
@@ -432,9 +465,14 @@ export class Population {
     return this.alive[id] === 1 && this.crime[id] < 2 && !this.isChild(id) && !this.bedridden(id) && this.health[id] > 0.3;
   }
 
+  /** Called to fight: everyone at a call to arms, soldiers always, the reserve when mobilised. */
+  isDrafted(id: number): boolean {
+    return this.drafted || this.mil[id] === 1 || (this.mil[id] === 2 && !!this.military?.mobilised);
+  }
+
   /** Should hide indoors while enemies are near. */
   mustShelter(id: number): boolean {
-    return !this.canFight(id) || !this.drafted;
+    return !this.canFight(id) || !this.isDrafted(id);
   }
 
   /** Drops whatever they were doing and goes after an enemy. */
@@ -516,6 +554,7 @@ export class Population {
     this.assignTimer -= dt;
     if (this.assignTimer <= 0) {
       this.assignTimer = 2;
+      this.military?.update(c.today);
       this.assignJobs();
       this.bedTier.fill(0);
       for (const b of c.buildings) for (const bed of b.beds) if (bed.owner >= 0 && this.house[bed.owner] === b.id) this.bedTier[bed.owner] = bed.tier;
@@ -613,11 +652,14 @@ export class Population {
     const c = this.colony;
     const places: Array<{ id: number; wanted: number; workers: number[]; cx: number; cy: number }> = [];
     for (const z of c.zones) places.push({ id: z.id, wanted: z.wanted, workers: z.workers, cx: z.x + z.w / 2, cy: z.y + z.h / 2 });
+    const ids = new Set<number>();
     for (const b of c.buildings) {
       const crew = b.pen ?? b.shop;
-      if (crew) places.push({ id: b.id, wanted: crew.wanted, workers: crew.workers, cx: b.x + b.w / 2, cy: b.y + b.h / 2 });
+      // The training grounds are filled by the army, not from the labor pool.
+      if (crew && b.kind === 'training') ids.add(b.id);
+      else if (crew) places.push({ id: b.id, wanted: crew.wanted, workers: crew.workers, cx: b.x + b.w / 2, cy: b.y + b.h / 2 });
     }
-    const ids = new Set(places.map((p) => p.id));
+    for (const q of places) ids.add(q.id);
     // People whose workplace was removed go back to the labor pool; children don't work.
     for (let i = 0; i < this.count; i++) if (this.alive[i] && this.job[i] >= 0 && (!ids.has(this.job[i]) || this.isChild(i))) this.job[i] = -1;
     for (const z of places) {
@@ -771,6 +813,12 @@ export class Population {
         if (b?.pen && this.planHerd(i, b)) return;
         if (b?.kind === 'watch') {
           if (this.orderHook?.work(i, b)) return;
+        } else if (b?.kind === 'barracks') {
+          // Soldiers drill until trained (and now and then after), else walk the streets as guards.
+          if (this.planDrill(i, this.drill[i] < 1 ? 1 : 0.25)) return;
+          if (this.orderHook?.work(i, b)) return;
+        } else if (b?.kind === 'training') {
+          if (this.planDrill(i, 1, b)) return;
         } else if (b?.shop && this.planShop(i, b)) return;
       }
       if (this.planLabor(i)) return;
@@ -1027,6 +1075,27 @@ export class Population {
     this.task[i] = Task.None;
     this.taskSite[i] = -1;
     return false;
+  }
+
+  /** Drill at a training dummy, at the given grounds or the nearest with room (soldiers share the dummies). */
+  private planDrill(i: number, chance: number, at?: Building): boolean {
+    if (chance < 1 && !this.rng.chance(chance)) return false;
+    const grounds = at ? [at] : this.colony.buildings.filter((b) => b.kind === 'training' && b.shop?.stations.length);
+    let best: Building | undefined;
+    let bestD = Infinity;
+    for (const g of grounds) {
+      const d = (g.x - this.x[i]) ** 2 + (g.y - this.y[i]) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        best = g;
+      }
+    }
+    if (!best?.shop?.stations.length) return false;
+    const st = best.shop.stations[(i * 7 + Math.floor(this.rng.range(0, 3))) % best.shop.stations.length];
+    this.taskSite[i] = best.id;
+    this.task[i] = Task.CraftWork;
+    this.request(i, st.standY * this.map.width + st.standX, Goal.Work);
+    return true;
   }
 
   /** A queue workshop: carry out what is made, make what is queued, or fetch what it needs. */
@@ -1309,6 +1378,16 @@ export class Population {
           this.rest(i, 0.5);
           return;
         }
+        if (b.kind === 'training') {
+          // Swords on the dummies, arrows at the butts: picking up better arms on the way in.
+          this.military?.equip(i);
+          this.drilling[i] = 1;
+          const st = b.shop.stations.reduce((a, q) => (Math.abs(q.standX - this.x[i]) + Math.abs(q.standY - this.y[i]) < Math.abs(a.standX - this.x[i]) + Math.abs(a.standY - this.y[i]) ? q : a), b.shop.stations[0]);
+          if (st) this.faceTile(i, st.y * this.map.width + st.x);
+          this.activity[i] = Activity.Working;
+          this.timer[i] = DRILL_SECONDS * this.rng.range(0.9, 1.1);
+          return;
+        }
         if (isStudyKind(b.kind)) {
           // Reading and copying at the desk, or experiments at the bench.
           this.activity[i] = Activity.Working;
@@ -1421,6 +1500,8 @@ export class Population {
         b.shop.made[cr.output] += cr.outAmt;
         this.craftJob[i] = -1;
       }
+      this.drilling[i] = 0;
+      if (this.task[i] === Task.CraftWork && b?.kind === 'training') this.drill[i] = Math.min(1, this.drill[i] + DRILL_GAIN * c.research.skill('drill') * (0.6 + 0.4 * STRENGTH[this.raceId(i)]));
       else if (this.task[i] === Task.CraftWork && b && isStudyKind(b.kind)) c.research.add(STUDY_POINTS * (b.kind === 'lab' ? 2 : 1));
       this.task[i] = Task.None;
       this.rest(i, 0.5);
@@ -1795,6 +1876,7 @@ export class Population {
   /** Drops what they were doing (a task, a claim, reserved goods), keeping what they carry. */
   dropTask(i: number): void {
     this.refundCraft(i);
+    this.drilling[i] = 0;
     const t = this.taskTile[i];
     if (t >= 0 && this.colony.claimedBy[t] === i) this.colony.claimedBy[t] = -1;
     this.releaseReservation(i);
