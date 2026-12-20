@@ -98,6 +98,8 @@ export interface Site extends Rect {
   shelves: Array<{ x: number; y: number }> | null;
   /** 0 plain, 1 comfortable, 2 fine. */
   furnish: number;
+  /** Set for work on a finished building: new walls, or better beds. */
+  upgrade?: { building: number; material?: number; beds?: number };
 }
 
 export interface Bed {
@@ -105,7 +107,18 @@ export interface Bed {
   y: number;
   owner: number; // person id, or -1
   facing: Facing;
+  /** 0 a bedroll on the floor, 1 a straw bed, 2 a wooden bed with a wool mattress. */
+  tier: number;
 }
+
+export const BED_NAMES = ['Bedroll on the floor', 'Straw bed', 'Wool bed'];
+/** The bed item that brings a bed up to each tier. */
+export const BED_ITEMS = [Item.None, Item.StrawBed, Item.WoolBed];
+export const MATERIAL_NAMES = ['Timber', 'Stone', 'Brick'];
+/** What walls of each material cost per tile of floor, to rebuild from the one before. */
+export const MATERIAL_COST: Array<Partial<Record<Item, number>>> = [{}, { [Item.Stone]: 1.5 }, { [Item.Bricks]: 2, [Item.Stone]: 0.3 }];
+/** The research each material needs. */
+export const MATERIAL_UNLOCK = ['', 'stone', 'kiln'];
 
 /** Where things go inside a house, worked out from its size and which way it faces. */
 export interface HouseLayout {
@@ -218,7 +231,12 @@ export interface Building extends Rect {
   /** Walled rooms: the full plan, doors, furniture and all. */
   plan: RoomPlan | null;
   doors: Door[];
+  /** What the walls are made of: 0 timber, 1 stone, 2 brick. */
+  material: number;
 }
+
+/** How fine a room is, counting its walls: stone and brick add to the furnishing and space. */
+export const roomQuality = (b: Building | undefined): number => Math.min(1, (b?.plan?.quality ?? 0.4) + 0.08 * (b?.material ?? 0));
 
 /** A fenced pen for one kind of farm animal, worked by its herders. */
 export interface Pen {
@@ -549,6 +567,7 @@ export class Colony {
   /** Tiles to clear before building: everything inside, and trees hanging over the walls. */
   siteClearTiles(s: Rect): number[] {
     const out: number[] = [];
+    if ((s as Site).upgrade) return out;
     const ring = (s as Site).kind === 'pen' || s.w <= 1 ? 0 : 1;
     for (let y = s.y - ring; y < s.y + s.h + ring; y++) {
       for (let x = s.x - ring; x < s.x + s.w + ring; x++) {
@@ -596,6 +615,102 @@ export class Colony {
     s.clearTotal = Math.max(this.siteClearTiles(s).length, 0);
     this.version++;
     return null;
+  }
+
+  // ---------- upgrades ----------
+
+  /** The work under way on a finished building, if any. */
+  upgradeOf(b: Building, what: 'material' | 'beds'): Site | undefined {
+    return this.sites.find((q) => q.upgrade?.building === b.id && (what === 'material' ? q.upgrade.material !== undefined : q.upgrade.beds !== undefined));
+  }
+
+  /** Why the walls can't go up a step yet, or null. */
+  upgradeProblem(b: Building): string | null {
+    if (!b.plan) return 'Only walled buildings can be rebuilt';
+    const next = b.material + 1;
+    if (next >= MATERIAL_NAMES.length) return 'Already built of brick';
+    if (this.upgradeOf(b, 'material')) return 'Already being rebuilt';
+    if (!this.research.unlocked(MATERIAL_UNLOCK[next])) return next === 1 ? 'Research Masonry first' : 'Research Brick kilns first';
+    return null;
+  }
+
+  upgradeCost(b: Building): Partial<Record<Item, number>> {
+    const need: Partial<Record<Item, number>> = {};
+    for (const [k, v] of Object.entries(MATERIAL_COST[b.material + 1] ?? {})) need[Number(k) as Item] = Math.ceil((v as number) * b.w * b.h);
+    return need;
+  }
+
+  /** Rebuilds a building's walls in the next material: builders bring the stone or bricks. */
+  upgradeWalls(b: Building): string | Site {
+    const why = this.upgradeProblem(b);
+    if (why) return why;
+    return this.addUpgrade(b, this.upgradeCost(b), BUILDINGS[b.kind].workPerTile * b.w * b.h * 0.5, { building: b.id, material: b.material + 1 });
+  }
+
+  private addUpgrade(b: Building, need: Partial<Record<Item, number>>, work: number, upgrade: NonNullable<Site['upgrade']>): Site {
+    const s: Site = {
+      id: this.nextId++, kind: b.kind, x: b.x, y: b.y, w: b.w, h: b.h, rot: b.rot, need, delivered: {}, incoming: {}, work: 0, workNeeded: Math.max(10, work), clearTotal: 0,
+      doors: b.doors, machines: null, shelves: null, furnish: 0, upgrade,
+    };
+    this.sites.push(s);
+    this.version++;
+    return s;
+  }
+
+  /** Called on finishing work on a building. */
+  finishUpgrade(s: Site): void {
+    const i = this.sites.indexOf(s);
+    if (i >= 0) this.sites.splice(i, 1);
+    const b = s.upgrade ? this.buildingById(s.upgrade.building) : undefined;
+    if (b && s.upgrade?.material !== undefined) b.material = Math.max(b.material, s.upgrade.material);
+    if (b && s.upgrade?.beds !== undefined) {
+      // Each bed brought in replaces the worst bed in the house.
+      let n = s.delivered[BED_ITEMS[s.upgrade.beds]] ?? 0;
+      const order = [...b.beds].sort((x, y) => x.tier - y.tier);
+      for (const bed of order) {
+        if (n <= 0 || bed.tier >= s.upgrade.beds) break;
+        bed.tier = s.upgrade.beds;
+        n--;
+      }
+    }
+    this.version++;
+  }
+
+  /** Stops work on a building; what was brought is left at the door. */
+  cancelUpgrade(s: Site): void {
+    const i = this.sites.indexOf(s);
+    if (i < 0) return;
+    this.sites.splice(i, 1);
+    const b = s.upgrade ? this.buildingById(s.upgrade.building) : undefined;
+    const at = b ? b.door.y * this.W + b.door.x : s.y * this.W + s.x;
+    for (const [k, v] of Object.entries(s.delivered)) if (v) this.drop(at, Number(k), v);
+    this.version++;
+  }
+
+  /**
+   * Puts better beds into houses as they are made: wool beds where there are any to spare, else
+   * straw. Called every so often; one refit per house at a time.
+   */
+  planRefits(): void {
+    const spare = [0, 0, 0];
+    for (const t of [1, 2]) {
+      let committed = 0;
+      for (const q of this.sites) if (q.upgrade?.beds === t) committed += Math.max(0, (q.need[BED_ITEMS[t]] ?? 0) - (q.delivered[BED_ITEMS[t]] ?? 0));
+      spare[t] = Math.floor(this.totals[BED_ITEMS[t]]) - committed;
+    }
+    for (const b of this.buildings) {
+      if (b.kind !== 'house' || !b.beds.length || this.upgradeOf(b, 'beds')) continue;
+      for (const t of [2, 1]) {
+        if (spare[t] <= 0) continue;
+        // Occupied beds first: count beds below this tier.
+        const below = b.beds.filter((q) => q.tier < t).length;
+        if (!below) continue;
+        const n = Math.min(below, spare[t]);
+        spare[t] -= n;
+        this.addUpgrade(b, { [BED_ITEMS[t]]: n }, 12 * n, { building: b.id, beds: t });
+        break;
+      }
+    }
   }
 
   /** Runs a check as if a site weren't there. */
@@ -736,7 +851,13 @@ export class Colony {
     const plan = planRoom({ kind: b.kind, x: b.x, y: b.y, w: b.w, h: b.h, rot: b.rot, doors: b.doors, machines: b.plan.stations.map((st) => ({ x: st.x, y: st.y })), shelves: b.plan.shelves, furnish: level });
     // Sleepers keep their beds in order; any beyond the new count are turned out.
     const lost: number[] = [];
-    plan.beds.forEach((bed, k) => (bed.owner = b.beds[k]?.owner ?? -1));
+    // Better beds are kept, best first; any that no longer fit go back to the stores.
+    const tiers = b.beds.map((q) => q.tier).sort((x, y) => y - x);
+    plan.beds.forEach((bed, k) => {
+      bed.owner = b.beds[k]?.owner ?? -1;
+      bed.tier = tiers[k] ?? 0;
+    });
+    for (let k = plan.beds.length; k < tiers.length; k++) if (tiers[k]) this.drop(b.door.y * this.W + b.door.x, BED_ITEMS[tiers[k]], 1);
     for (let k = plan.beds.length; k < b.beds.length; k++) if (b.beds[k].owner >= 0) lost.push(b.beds[k].owner);
     b.plan = plan;
     b.beds = plan.beds;
@@ -1069,7 +1190,7 @@ export class Colony {
       lay.door = pl.gate;
       pen = { species: s.species ?? 0, keep: 6, wanted: 1, workers: [], feed: 0, products: 0, hungryDays: 0, fed: true, gate: pl.gate, trough: pl.trough };
     }
-    const b: Building = { id: s.id, kind: s.kind, x: s.x, y: s.y, w: s.w, h: s.h, rot: s.rot, beds: lay.beds, door: lay.door, hearth: lay.hearth, table: lay.table, heated: false, pen, shop, plan, doors: plan?.doors ?? [] };
+    const b: Building = { id: s.id, kind: s.kind, x: s.x, y: s.y, w: s.w, h: s.h, rot: s.rot, beds: lay.beds, door: lay.door, hearth: lay.hearth, table: lay.table, heated: false, pen, shop, plan, doors: plan?.doors ?? [], material: 0 };
     this.buildings.push(b);
     this.paint(this.buildingAt, s, b.id);
     if (plan && s.kind === 'store') {
@@ -1374,9 +1495,11 @@ export class Colony {
     let short = 0;
     for (const b of this.buildings) {
       if (b.kind !== 'house') continue;
-      const got = this.consume(Item.Wood, perHouse);
+      // Stone and brick walls hold the heat: a quarter less wood for each step.
+      const want = Math.max(1, Math.round(perHouse * (1 - 0.25 * b.material)));
+      const got = this.consume(Item.Wood, want);
       burned += got;
-      b.heated = got >= perHouse;
+      b.heated = got >= want;
       if (!b.heated) short++;
     }
     const fire = this.consume(Item.Wood, 1);

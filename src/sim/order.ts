@@ -2,7 +2,7 @@ import { Rng } from '../core/rng';
 import { RACE_IDS } from '../render/peopleArt';
 import type { TileMap } from '../world/mapgen';
 import { RACES, type RaceId } from '../world/races';
-import { type Building, type Colony } from './colony';
+import { type Building, type Colony, roomQuality } from './colony';
 import { FOODS, ITEM_NAMES, ITEM_VALUE, Item } from './items';
 import { personName } from './names';
 import { ADULT_AGE, Activity, Goal, type Population } from './population';
@@ -203,10 +203,15 @@ export class Order {
     if (p.crime[i] === CrimeState.Jailed) add('Locked in a cell', -0.25);
     else if (p.house[i] >= 0) {
       // A home's quality: its space, furnishing and hearth. Felari and elves care most.
-      const q = c.buildingById(p.house[i])?.plan?.quality ?? 0.4;
+      const q = roomQuality(c.buildingById(p.house[i]));
       add(q < 0.3 ? 'Lives in a bare, cramped house' : q < 0.5 ? 'Sleeps in a house' : q < 0.7 ? 'Lives in a comfortable house' : 'Lives in a fine house', (0.02 + 0.14 * q) * t.comfort * (1 + c.research.bonus('homes')));
     }
     else add('Sleeps rough on a bedroll', -0.08);
+    if (p.house[i] >= 0 && p.crime[i] !== CrimeState.Jailed) {
+      const bt = p.bedTier[i];
+      if (bt === 0) add('Sleeps on the floor', -0.04);
+      else if (bt === 2) add('Sleeps in a soft wool bed', 0.05);
+    }
     if (p.thirst[i] >= 1) add('Parched', -0.25);
     else if (p.thirst[i] > 0.8) add('Thirsty', -0.1);
     else if (p.wellWater[i]) add('Clean water from a well', 0.03);

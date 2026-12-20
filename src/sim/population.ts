@@ -4,7 +4,7 @@ import { RACE_IDS } from '../render/peopleArt';
 import type { TileMap } from '../world/mapgen';
 import { type Skill, TRAITS, skillOf } from '../world/races';
 import { AnimalState, type Animals, SPECIES } from './animals';
-import { type Building, type Colony, CRAFTS, CRAFT_JOBS, CROPS, RECIPES, SHOP_INPUT_CAP, type Site, TROUGH_CAP, type Zone, ZONE_INFO, isStudyKind } from './colony';
+import { type Building, type Colony, CRAFTS, roomQuality, CRAFT_JOBS, CROPS, RECIPES, SHOP_INPUT_CAP, type Site, TROUGH_CAP, type Zone, ZONE_INFO, isStudyKind } from './colony';
 import { CARRY, FEEDS, ITEM_NAMES, Item, isFood } from './items';
 import { PathFinder, buildCostGrid, tileCost } from './pathfinding';
 import { DAY_SECONDS, SUNRISE, SUNSET, Season } from './time';
@@ -106,6 +106,8 @@ const DRINK_TIME = 8;
 const PARCH_RATE = 1 / (2 * DAY_SECONDS);
 const ENERGY_DRAIN = 1 / (0.62 * DAY_SECONDS);
 const ENERGY_GAIN = 1 / (0.34 * DAY_SECONDS);
+/** How fast sleep restores, by bed: the floor, straw, wool. */
+const BED_REST = [0.85, 1, 1.15];
 const WALK_SPEED = 1.5; // tiles per game second on open ground
 const BUILD_STINT = 10; // seconds of construction per visit
 const CARRY_SLOWDOWN = 0.85;
@@ -129,6 +131,7 @@ export interface PopulationEvents {
   /** A tile's feature was removed (tree felled): the map must be redrawn there. */
   onLandChanged?: (tile: number) => void;
   onBuilt?: (site: Site) => void;
+  onUpgraded?: (site: Site) => void;
   /** Someone had goods to store and found no room. */
   onStorageFull?: (item: Item) => void;
 }
@@ -156,6 +159,8 @@ export class Population {
   readonly wellWater: Uint8Array;
   /** Queue workshops: the craft (index into CRAFTS) a worker is making, or -1. */
   readonly craftJob: Int16Array;
+  /** What each person sleeps on: 0 a bedroll or the floor, 1 straw, 2 wool. Refreshed every few seconds. */
+  readonly bedTier: Uint8Array;
   readonly energy: Float32Array;
   readonly health: Float32Array;
   /** 1 warm, 0 freezing; only drops in cold winters. */
@@ -240,6 +245,7 @@ export class Population {
     this.thirst = f32();
     this.wellWater = new Uint8Array(capacity);
     this.craftJob = new Int16Array(capacity).fill(-1);
+    this.bedTier = new Uint8Array(capacity);
     this.energy = f32();
     this.health = f32();
     this.warmth = f32();
@@ -511,6 +517,9 @@ export class Population {
     if (this.assignTimer <= 0) {
       this.assignTimer = 2;
       this.assignJobs();
+      this.bedTier.fill(0);
+      for (const b of c.buildings) for (const bed of b.beds) if (bed.owner >= 0 && this.house[bed.owner] === b.id) this.bedTier[bed.owner] = bed.tier;
+      c.planRefits();
     }
     for (let i = 0; i < this.count; i++) {
       if (!this.alive[i]) continue;
@@ -526,7 +535,8 @@ export class Population {
           continue;
         }
       }
-      if (act === Activity.Sleeping) this.energy[i] = Math.min(1, this.energy[i] + ENERGY_GAIN * dt);
+      // A good bed rests you faster than straw, and straw faster than the floor.
+      if (act === Activity.Sleeping) this.energy[i] = Math.min(1, this.energy[i] + ENERGY_GAIN * dt * BED_REST[this.house[i] >= 0 ? this.bedTier[i] : 0]);
       else this.energy[i] = Math.max(0, this.energy[i] - ENERGY_DRAIN * dt);
       if (c.cold) {
         const sheltered = act === Activity.Sleeping && (this.house[i] >= 0 ? heated.has(this.house[i]) : c.campHeated);
@@ -1302,7 +1312,7 @@ export class Population {
         if (isStudyKind(b.kind)) {
           // Reading and copying at the desk, or experiments at the bench.
           this.activity[i] = Activity.Working;
-          this.timer[i] = (STUDY_SECONDS * this.rng.range(0.9, 1.1)) / (this.skill(i, 'study') * (0.9 + 0.25 * (b.plan?.quality ?? 0.4)));
+          this.timer[i] = (STUDY_SECONDS * this.rng.range(0.9, 1.1)) / (this.skill(i, 'study') * (0.9 + 0.25 * roomQuality(b)));
           return;
         }
         if (shop.recipe === -2) {
@@ -1332,7 +1342,7 @@ export class Population {
           for (const [it, n] of Object.entries(cr.inputs)) shop.stock[Number(it)] -= n as number;
           shop.queue[k]--;
           this.activity[i] = Activity.Working;
-          this.timer[i] = (cr.seconds * this.rng.range(0.9, 1.1)) / (this.skill(i, 'crafting') * (0.9 + 0.25 * (b.plan?.quality ?? 0.4)));
+          this.timer[i] = (cr.seconds * this.rng.range(0.9, 1.1)) / (this.skill(i, 'crafting') * (0.9 + 0.25 * roomQuality(b)));
           return;
         }
         const rec = RECIPES[shop.recipe];
@@ -1356,7 +1366,7 @@ export class Population {
         }
         shop.input -= rec.inAmt;
         this.activity[i] = Activity.Working;
-        this.timer[i] = (rec.seconds * this.rng.range(0.9, 1.1)) / (this.skill(i, 'crafting') * (0.9 + 0.25 * (b.plan?.quality ?? 0.4)));
+        this.timer[i] = (rec.seconds * this.rng.range(0.9, 1.1)) / (this.skill(i, 'crafting') * (0.9 + 0.25 * roomQuality(b)));
         return;
       }
       case Task.CraftFetch: {
@@ -1528,6 +1538,11 @@ export class Population {
   }
 
   completeSite(s: Site): void {
+    if (s.upgrade) {
+      this.colony.finishUpgrade(s);
+      this.events.onUpgraded?.(s);
+      return;
+    }
     const b = this.colony.complete(s);
     const W = this.map.width;
     if (b.plan) {

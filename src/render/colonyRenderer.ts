@@ -129,7 +129,7 @@ export class ColonyRenderer {
     const live = new Set<number>();
     const add = (id: number, r: Rect & { kind: string; rot: Building['rot'] }, site: Site | null, b: Building | null): void => {
       live.add(id);
-      const sig = site && isWalledKind(site.kind) ? sitePlan(site).sig : (b?.plan?.sig ?? '');
+      const sig = site && isWalledKind(site.kind) ? sitePlan(site).sig : `${b?.plan?.sig ?? ''}m${b?.material ?? 0}b${b?.beds.map((q) => q.tier).join('') ?? ''}`;
       const key = `${r.kind}${r.x},${r.y},${r.w},${r.h},${r.rot},${site ? 's' : 'b'}${sig}`;
       const old = this.views.get(id);
       if (old && old.key === key) return;
@@ -138,7 +138,7 @@ export class ColonyRenderer {
       v.key = key;
       this.views.set(id, v);
     };
-    for (const s of c.sites) add(s.id, s, s, null);
+    for (const s of c.sites) if (!s.upgrade) add(s.id, s, s, null);
     for (const b of c.buildings) add(b.id, b, null, b);
     for (const id of [...this.views.keys()]) if (!live.has(id)) this.dropView(id);
     this.wallSegs = [];
@@ -153,7 +153,7 @@ export class ColonyRenderer {
 
   private makeHouse(id: number, r: Rect & { rot: Building['rot']; kind: string }, site: Site | null, b: Building | null): HouseView {
     const lay: RoomPlan = b?.plan ? { ...b.plan, beds: b.beds, table: b.table } : site ? sitePlan(site) : (layoutHouse(r, r.rot) as RoomPlan);
-    const tex = houseTextures(r, lay, r.rot, id * 7919, r.kind);
+    const tex = houseTextures(r, lay, r.rot, id * 7919, r.kind, b?.material ?? 0);
     const floor = new Sprite(tex.floor);
     const walls = new Sprite(tex.walls);
     floor.position.set(r.x * TILE, r.y * TILE);
@@ -259,6 +259,15 @@ export class ColonyRenderer {
     const c = this.colony;
     for (const s of c.sites) {
       const r = px(s);
+      if (s.upgrade) {
+        // Work on a finished building: new walls get scaffolding; bed refits show nothing.
+        if (s.upgrade.material !== undefined) {
+          g.rect(r.x - 1.5, r.y - 1.5, r.w + 3, r.h + 3).stroke({ width: 1, color: 0xc8a060, alpha: 0.85 });
+          for (let x = r.x; x <= r.x + r.w; x += TILE) g.moveTo(x - 1.5, r.y - 1.5).lineTo(x + 1.5, r.y + 1.5);
+          g.stroke({ width: 0.75, color: 0x8a6a3a, alpha: 0.8 });
+        }
+        continue;
+      }
       const p = c.siteProgress(s);
       const v = this.views.get(s.id);
       if (s.kind === 'torch' || s.kind === 'well') {

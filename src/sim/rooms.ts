@@ -250,7 +250,7 @@ export function planRoom(c: RoomChoice): RoomPlan {
     for (const p of spots) {
       if (beds.length >= cap) break;
       if (nearDoor(p.x, p.y) <= 1 || !free(p.x, p.y)) continue;
-      beds.push({ x: p.x + 0.5, y: p.y + 0.5, owner: -1, facing: p.facing });
+      beds.push({ x: p.x + 0.5, y: p.y + 0.5, owner: -1, facing: p.facing, tier: 0 });
       used.add(key(p.x, p.y));
     }
     // A big room with few walls left over: beds go in rows inside too.
@@ -258,7 +258,7 @@ export function planRoom(c: RoomChoice): RoomPlan {
       for (let y = r.y + 1; y < r.y + r.h - 1 && beds.length < cap; y += 2) {
         for (let x = r.x + 2; x < r.x + r.w - 2 && beds.length < cap; x++) {
           if (!free(x, y) || nearDoor(x, y) <= 1) continue;
-          beds.push({ x: x + 0.5, y: y + 0.5, owner: -1, facing: 0 });
+          beds.push({ x: x + 0.5, y: y + 0.5, owner: -1, facing: 0, tier: 0 });
           used.add(key(x, y));
         }
       }

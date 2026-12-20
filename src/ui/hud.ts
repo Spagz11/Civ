@@ -613,7 +613,8 @@ export class Hud {
       return;
     }
     const body = this.cardBody(spec);
-    if (this.sheet && this.sheetKey === spec.key) {
+    const btnSig = (spec.buttons ?? []).map((b) => b.label).join('|');
+    if (this.sheet && this.sheetKey === spec.key && this.sheetBtns === btnSig) {
       this.sheet.querySelector('.card-body')!.replaceWith(body);
       const q = this.sheet.querySelector('.card-queue') as HTMLElement | null;
       if (q && spec.queue) this.updateQueue(q, spec.queue);
@@ -637,6 +638,7 @@ export class Hud {
     );
     if (spec.queue) this.sheet.classList.add('wide');
     this.sheetKey = spec.key;
+    this.sheetBtns = btnSig;
     this.root.append(this.sheet);
   }
 
@@ -693,6 +695,8 @@ export class Hud {
       plus.disabled = !!r.locked;
     }
   }
+
+  private sheetBtns = '';
 
   get cardKey(): string {
     return this.sheetKey;

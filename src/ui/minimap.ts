@@ -62,7 +62,7 @@ export class Minimap {
     g.fillStyle = 'rgba(216,184,120,0.9)';
     for (const s of colony.stockpiles) g.fillRect(s.x, s.y, s.w, s.h);
     g.fillStyle = 'rgba(90,168,255,0.9)';
-    for (const s of colony.sites) g.fillRect(s.x, s.y, s.w, s.h);
+    for (const s of colony.sites) if (!s.upgrade) g.fillRect(s.x, s.y, s.w, s.h);
     g.fillStyle = '#c89048';
     for (const b of colony.buildings) g.fillRect(b.x, b.y, b.w, b.h);
     // Enemies: bright red marks, easy to spot on a phone.

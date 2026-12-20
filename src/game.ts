@@ -18,7 +18,7 @@ import { fireTextures } from './render/sprites';
 import { ART_SCALE, cartTexture, fireRingTexture, tentTexture } from './render/buildingArt';
 import { TILE } from './render/tileArt';
 import { TerrainRenderer } from './render/terrainRenderer';
-import { BUILDINGS, CRAFTS, CROPS, Colony, RECIPES, SHOP_UNLOCKS, isQueueKind, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isStudyKind, isWalledKind, layoutShop, SHELF_CAPACITY, sitePlan, watchCap, zoneCapacity } from './sim/colony';
+import { BED_NAMES, BUILDINGS, CRAFTS, CROPS, Colony, MATERIAL_NAMES, RECIPES, roomQuality, SHOP_UNLOCKS, isQueueKind, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isStudyKind, isWalledKind, layoutShop, SHELF_CAPACITY, sitePlan, watchCap, zoneCapacity } from './sim/colony';
 import { BRANCHES, TECHS, type Tech, techById } from './sim/research';
 import { FURNISH_NAMES, MACHINE_NAMES, bedsFor, furnishable, qualityWord } from './sim/rooms';
 import { CaravanRenderer } from './render/caravanRenderer';
@@ -150,6 +150,11 @@ export class Game {
         if (this.time - this.lastFullWarning < 90) return;
         this.lastFullWarning = this.time;
         toast(this.uiRoot, `No room to store ${ITEM_NAMES[it].toLowerCase()}. Mark a bigger stockpile.`, true, 4000);
+      },
+      onUpgraded: (s) => {
+        const b = this.colony.buildingById(s.upgrade!.building);
+        if (b && s.upgrade!.material !== undefined) toast(this.uiRoot, `The ${BUILDINGS[b.kind].name.toLowerCase()} now has ${MATERIAL_NAMES[b.material].toLowerCase()} walls.`, true, 3500);
+        this.refreshCard();
       },
       onBuilt: (s) => {
         const b = this.colony.buildingById(s.id);
@@ -723,7 +728,7 @@ export class Game {
     const c = this.colony;
     const W = this.map.width;
     const hit = (q: Rect): boolean => q.x < r.x + r.w && q.x + q.w > r.x && q.y < r.y + r.h && q.y + q.h > r.y;
-    return [...c.zones, ...c.stockpiles, ...c.sites].filter(hit).map((q) => q.y * W + q.x);
+    return [...c.zones, ...c.stockpiles, ...c.sites.filter((q) => !q.upgrade)].filter(hit).map((q) => q.y * W + q.x);
   }
 
   private confirmPlace(): void {
@@ -1361,17 +1366,45 @@ export class Game {
   private roomRows(id: number): Array<[string, string]> {
     const b = this.colony.buildingById(id);
     if (!b?.plan) return [];
-    const q = b.plan.quality;
+    const q = roomQuality(b);
     const rows: Array<[string, string]> = [['Quality', `${qualityWord(q)} (${Math.round(q * 100)}%)${b.kind === 'house' ? ': residents are happier in finer homes' : isStudyKind(b.kind) ? ': finer rooms study faster' : ': finer workshops work faster'}`]];
     if (furnishable(b.kind)) rows.push(['Furnishing', FURNISH_NAMES[b.plan.furnish]]);
+    const up = this.colony.upgradeOf(b, 'material');
+    if (up) {
+      const st = this.colony.siteStage(up);
+      const need = Object.entries(up.need).map(([k, v]) => `${Math.floor(up.delivered[Number(k) as Item] ?? 0)}/${v} ${ITEM_NAMES[Number(k)].toLowerCase()}`).join(', ');
+      rows.push(['Walls', `${MATERIAL_NAMES[b.material]}, rebuilding in ${MATERIAL_NAMES[up.upgrade!.material!].toLowerCase()}: ${st === 'materials' ? need : `${Math.round((up.work / up.workNeeded) * 100)}% built`}`]);
+    } else rows.push(['Walls', `${MATERIAL_NAMES[b.material]}${b.material ? `: finer, ${b.kind === 'house' ? `${b.material * 25}% less firewood` : 'sturdier'}` : ''}`]);
+    if (b.kind === 'house' && b.beds.length) {
+      const n = [0, 0, 0];
+      for (const bed of b.beds) n[bed.tier]++;
+      const parts = ['on the floor', 'straw', 'wool'].map((w, k) => (n[k] ? `${n[k]} ${w}` : '')).filter(Boolean);
+      const refit = this.colony.upgradeOf(b, 'beds');
+      rows.push(['Beds', `${parts.join(', ')}${refit ? ` · ${BED_NAMES[refit.upgrade!.beds!].toLowerCase()}s on the way` : n[2] < b.beds.length ? ' · better beds go in as carpenters make them' : ''}`]);
+    }
     return rows;
   }
 
   /** A button to furnish a finished room one step finer (paid from the stores). */
   private furnishButtons(id: number): Array<{ label: string; onclick: () => void }> {
     const b = this.colony.buildingById(id);
-    if (!b?.plan || !furnishable(b.kind) || b.plan.furnish >= (this.colony.research.unlocked('fine') ? 2 : 1)) return [];
-    return [{ label: `Furnish: ${FURNISH_NAMES[b.plan.furnish + 1]}`, onclick: () => this.furnishBuilding(id) }];
+    if (!b?.plan) return [];
+    const out: Array<{ label: string; onclick: () => void }> = [];
+    if (furnishable(b.kind) && b.plan.furnish < (this.colony.research.unlocked('fine') ? 2 : 1)) out.push({ label: `Furnish: ${FURNISH_NAMES[b.plan.furnish + 1]}`, onclick: () => this.furnishBuilding(id) });
+    const up = this.colony.upgradeOf(b, 'material');
+    if (up) out.push({ label: 'Stop rebuilding', onclick: () => { this.colony.cancelUpgrade(up); this.refreshCard(); } });
+    else if (b.material < 2) out.push({ label: `Walls: ${MATERIAL_NAMES[b.material + 1]}`, onclick: () => this.upgradeWalls(id) });
+    return out;
+  }
+
+  private upgradeWalls(id: number): void {
+    const b = this.colony.buildingById(id);
+    if (!b) return;
+    const cost = Object.entries(this.colony.upgradeCost(b)).map(([k, v]) => `${v} ${ITEM_NAMES[Number(k)].toLowerCase()}`).join(', ');
+    const res = this.colony.upgradeWalls(b);
+    if (typeof res === 'string') toast(this.uiRoot, res);
+    else toast(this.uiRoot, `Rebuilding in ${MATERIAL_NAMES[b.material + 1].toLowerCase()}: builders will bring ${cost}. Residents stay while they work.`);
+    this.refreshCard();
   }
 
   private furnishBuilding(id: number): void {

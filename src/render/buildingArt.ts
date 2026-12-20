@@ -187,10 +187,42 @@ function placer(p: Pix, tileX: number, tileY: number, facing: Facing, width: num
 }
 
 /** A single bed, 14 x 23 texture pixels, head against the wall it faces. */
-function bed(p: Pix, tileX: number, tileY: number, facing: Facing, color: number, seed: number): void {
+function bed(p: Pix, tileX: number, tileY: number, facing: Facing, color: number, seed: number, tier = 2): void {
   const BW = 14;
   const BL = 23;
   const put = placer(p, tileX, tileY, facing, BW);
+  if (tier < 2) {
+    // A bedroll on the floor, or a straw pallet: no frame, low to the ground.
+    const straw = tier === 1;
+    const u0 = straw ? 0 : 1;
+    const u1 = straw ? BW - 1 : BW - 2;
+    const v0 = straw ? 1 : 3;
+    const v1 = straw ? BL - 2 : BL - 4;
+    for (let v = v0; v <= v1; v++) {
+      for (let u = u0; u <= u1; u++) {
+        const corner = (u === u0 || u === u1) && (v === v0 || v === v1);
+        if (corner) continue;
+        let c: number;
+        if (u === u0 || u === u1 || v === v0 || v === v1) c = straw ? 0x6a5420 : 0x3a2c20;
+        else if (v <= v0 + 4) {
+          // A lumpy pillow, or a rolled-up cloak.
+          const inP = u >= u0 + 2 && u <= u1 - 2 && v >= v0 + 1 && v <= v0 + 3;
+          c = inP ? (straw ? 0xc8bca0 : 0x8a7a62) : straw ? 0xc8a858 : mul(color, 0.6);
+        } else if (straw && v < v0 + 9) {
+          // Straw ticking showing above the blanket.
+          c = (u + v * 3) % 4 === 0 ? 0xa88a3a : hash2(u, v, seed) < 0.3 ? 0xd8c070 : 0xc8a858;
+        } else {
+          c = straw ? mul(color, 0.85) : mul(color, 0.7);
+          if ((v - v0) % 4 === 0) c = mul(c, 0.85);
+          if (hash2(u, v, seed) < 0.1) c = mul(c, 0.88);
+        }
+        put(u, v, c);
+      }
+    }
+    // Loose straw poking out at the sides.
+    if (straw) for (let k = 0; k < 8; k++) put(hash2(k, 4, seed) < 0.5 ? -1 : BW, 3 + Math.floor(hash2(k, 5, seed) * 17), 0xd8c070);
+    return;
+  }
   const frame = 0x5a3e26;
   for (let v = 0; v < BL; v++) {
     for (let u = 0; u < BW; u++) {
@@ -806,11 +838,12 @@ export function wallSegments(r: Rect, door: DoorLike | DoorLike[], rot: Rotation
   return segs.filter((q) => q.w > 0 && q.h > 0);
 }
 
-function drawWalls(p: Pix, r: Rect, lay: HouseLayout, rot: Rotation, seed: number, kind = 'house'): void {
+function drawWalls(p: Pix, r: Rect, lay: HouseLayout, rot: Rotation, seed: number, kind = 'house', material = 0): void {
   const doors = doorList((lay as Partial<RoomPlan>).doors ?? lay.door, rot);
   const segs = wallSegments(r, doors, rot);
-  // Jails are walled in stone; everything else in logs.
-  const stone = kind === 'jail';
+  // Jails are walled in stone, rebuilt rooms in stone or brick; everything else in logs.
+  const brick = material >= 2;
+  const stone = !brick && (kind === 'jail' || material === 1);
   const X = r.x * TILE;
   const Y = r.y * TILE;
   for (const s of segs) {
@@ -826,8 +859,14 @@ function drawWalls(p: Pix, r: Rect, lay: HouseLayout, rot: Rotation, seed: numbe
         // Wall top seen from above: dark edges, a log cap lit from the top-left.
         let c: number;
         if (v === 0 || v === WT - 1) c = OUTLINE;
-        else c = (stone ? [0, 0x9a958a, 0x858075, 0x76726a, 0x76726a, 0x66625c, 0x524e48] : [0, 0x8e6c48, 0x7a5a3a, 0x6c4e32, 0x6c4e32, 0x5c422a, 0x4a3420])[v];
-        if (stone && v > 0 && v < WT - 1) {
+        else c = (brick ? [0, 0xb8704c, 0xa0603e, 0x8e5234, 0x8e5234, 0x7a4630, 0x5e3424] : stone ? [0, 0x9a958a, 0x858075, 0x76726a, 0x76726a, 0x66625c, 0x524e48] : [0, 0x8e6c48, 0x7a5a3a, 0x6c4e32, 0x6c4e32, 0x5c422a, 0x4a3420])[v];
+        if (brick && v > 0 && v < WT - 1) {
+          // Small bricks in courses, the joints staggered.
+          const row = v > 3 ? 1 : 0;
+          const uu = u + row * 4;
+          if (v === 3 || uu % 8 === 0) c = 0x4a3a32;
+          else c = mul(c, 0.88 + hash2(Math.floor(uu / 8), row, seed) * 0.24);
+        } else if (stone && v > 0 && v < WT - 1) {
           // Courses of stone blocks.
           const block = Math.floor((u + (v > 3 ? 6 : 0)) / 12);
           if ((u + (v > 3 ? 6 : 0)) % 12 === 0) c = 0x3a3632;
@@ -1042,7 +1081,7 @@ function shelf(p: Pix, tx: number, ty: number, seed: number): void {
 }
 
 /** Floor with furniture, and walls on their own layer (above shadows), for one room. */
-export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: number, kind = 'house'): { floor: Texture; walls: Texture } {
+export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: number, kind = 'house', material = 0): { floor: Texture; walls: Texture } {
   const plan = lay as Partial<RoomPlan>;
   const W = r.w * T;
   const H = r.h * T;
@@ -1099,7 +1138,7 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
   if (fine >= 2 && !lay.table && r.w >= 4 && r.h >= 4 && kind !== 'store') rug(floor, T + 4, T + 4, W - 2 * T - 8, H - 2 * T - 8, seed + 2);
   lay.beds.forEach((b, k) => {
     const [bx, by] = local(Math.floor(b.x), Math.floor(b.y));
-    bed(floor, bx, by, b.facing, BLANKETS[Math.floor(hash2(k, seed, 5) * BLANKETS.length)], seed + k);
+    bed(floor, bx, by, b.facing, BLANKETS[Math.floor(hash2(k, seed, 5) * BLANKETS.length)], seed + k, b.tier ?? 2);
   });
   for (const f of plan.furniture ?? ([] as Furn[])) {
     const [fx, fy] = local(f.x, f.y);
@@ -1151,7 +1190,7 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
   }
   void chest;
   const walls = new Pix(W, H);
-  drawWalls(walls, r, lay, rot, seed, kind);
+  drawWalls(walls, r, lay, rot, seed, kind, material);
   return { floor: floor.toTexture(), walls: walls.toTexture() };
 }
 
