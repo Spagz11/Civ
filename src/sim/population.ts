@@ -4,8 +4,8 @@ import { RACE_IDS } from '../render/peopleArt';
 import type { TileMap } from '../world/mapgen';
 import { type Skill, TRAITS, skillOf } from '../world/races';
 import { AnimalState, type Animals, SPECIES } from './animals';
-import { BATH_FUEL, BATH_FUEL_CAP, BATH_RECIPE, type Building, type Colony, CRAFTS, MARKET_RECIPE, roomQuality, CRAFT_JOBS, CROPS, RECIPES, SHOP_INPUT_CAP, type Site, TROUGH_CAP, type Zone, ZONE_INFO, isStudyKind } from './colony';
-import { CARRY, CART, FEEDS, ITEM_NAMES, Item, isFood } from './items';
+import { BATH_FUEL, BATH_FUEL_CAP, BATH_RECIPE, CELLAR_CAP, COOK_IN, COOK_OUT, EATERY_RECIPE, KITCHEN_CAP, MEALS_PER_TABLE, TAVERN_RECIPE, isHallKind, type Building, type Colony, CRAFTS, MARKET_RECIPE, roomQuality, CRAFT_JOBS, CROPS, RECIPES, SHOP_INPUT_CAP, type Site, TROUGH_CAP, type Zone, ZONE_INFO, isStudyKind } from './colony';
+import { CARRY, CART, DECAY, FEEDS, FOODS, ITEM_NAMES, Item, isFood } from './items';
 import { DRILL_GAIN, DRILL_SECONDS, type Military, STRENGTH } from './military';
 import { PathFinder, buildCostGrid, tileCost } from './pathfinding';
 import { DAY_SECONDS, SUNRISE, SUNSET, Season } from './time';
@@ -30,6 +30,8 @@ export enum Activity {
   Bathing = 10,
   /** Buying something at a market stall. */
   Shopping = 11,
+  /** Over a mug of ale at the tavern. */
+  Socializing = 12,
 }
 
 /** Why a person is walking somewhere. */
@@ -47,6 +49,8 @@ export enum Goal {
   Wash = 7,
   /** Going to a market stall to eat or buy something. */
   Shop = 8,
+  /** Going to a seat at an eatery or a tavern. */
+  Dine = 9,
 }
 
 /** The step of a job a person is on. */
@@ -196,6 +200,14 @@ export class Population {
   readonly marketMeal: Uint8Array;
   /** The market and stall they are walking to. */
   readonly shopAt: Int32Array;
+  /** The eatery or tavern they are going to or sitting in, or -1. */
+  readonly hallAt: Int32Array;
+  /** The day they last had a hot meal at an eatery, and an evening at the tavern. */
+  readonly hotMealDay: Float32Array;
+  readonly tavernDay: Float32Array;
+  /** Their last four meals, by item (0 for none yet), and where the next one goes. */
+  readonly diet: Uint8Array;
+  readonly dietPos: Uint8Array;
   readonly shopStall: Int16Array;
   /** Queue workshops: the craft (index into CRAFTS) a worker is making, or -1. */
   readonly craftJob: Int16Array;
@@ -304,6 +316,11 @@ export class Population {
     this.shopItem = new Uint8Array(capacity);
     this.marketMeal = new Uint8Array(capacity);
     this.shopAt = new Int32Array(capacity).fill(-1);
+    this.hallAt = new Int32Array(capacity).fill(-1);
+    this.hotMealDay = new Float32Array(capacity).fill(-9);
+    this.tavernDay = new Float32Array(capacity).fill(-9);
+    this.diet = new Uint8Array(capacity * 4);
+    this.dietPos = new Uint8Array(capacity);
     this.shopStall = new Int16Array(capacity).fill(-1);
     this.craftJob = new Int16Array(capacity).fill(-1);
     this.bedTier = new Uint8Array(capacity);
@@ -400,6 +417,11 @@ export class Population {
     this.marketMeal[id] = 0;
     this.shopAt[id] = -1;
     this.shopStall[id] = -1;
+    this.hallAt[id] = -1;
+    this.hotMealDay[id] = -9;
+    this.tavernDay[id] = -9;
+    this.diet.fill(0, id * 4, id * 4 + 4);
+    this.dietPos[id] = 0;
     this.craftJob[id] = -1;
     this.mil[id] = 0;
     this.drill[id] = 0;
@@ -436,8 +458,10 @@ export class Population {
     if (this.bedridden(id)) return a === Activity.Sleeping ? 'Sick in bed' : 'Sick, going to bed';
     if (a === Activity.Sleeping) return 'Sleeping';
     if (this.alarm && this.goal[id] === Goal.Bed && this.mustShelter(id)) return 'Running for shelter';
-    if (a === Activity.Eating) return 'Eating';
+    if (a === Activity.Eating) return this.taskTile[id] === -3 ? 'Eating a hot meal' : 'Eating';
+    if (a === Activity.Socializing) return 'Drinking at the tavern';
     const g = this.goal[id];
+    if (g === Goal.Dine) return this.colony.buildingById(this.hallAt[id])?.kind === 'tavern' ? 'Going to the tavern' : 'Going to the eatery';
     if (g === Goal.Food) return 'Going to eat';
     if (g === Goal.Drink) return this.wellWater[id] ? 'Going to the well' : 'Going for a drink';
     if (a === Activity.Drinking) return 'Drinking';
@@ -466,6 +490,8 @@ export class Population {
         if (b && isStudyKind(b.kind)) return b.kind === 'lab' ? 'Experimenting' : 'Studying';
         if (b?.kind === 'training') return this.weapon[id] === Item.Bow ? 'Shooting at the butts' : 'Drilling';
         if (b?.kind === 'bath') return 'Stoking the boiler';
+        if (b?.kind === 'eatery') return 'Cooking';
+        if (b?.kind === 'tavern') return 'Serving ale';
         if (b?.kind === 'market') {
           const k = this.colony.stallOf(b, id);
           const st = k >= 0 ? b.stalls[k] : null;
@@ -491,6 +517,7 @@ export class Population {
         }
       }
       if (this.task[id] === Task.CraftFetch && this.colony.buildingById(this.taskSite[id])?.kind === 'bath') return 'Fetching firewood';
+      if ((this.task[id] === Task.CraftFetch || this.task[id] === Task.CraftStock) && isHallKind(this.colony.buildingById(this.taskSite[id])?.kind ?? '')) return `Fetching ${ITEM_NAMES[this.carryItem[id]].toLowerCase()} for the ${this.colony.buildingById(this.taskSite[id])!.kind === 'eatery' ? 'kitchen' : 'bar'}`;
       if ((this.task[id] === Task.CraftFetch || this.task[id] === Task.CraftStock) && this.colony.buildingById(this.taskSite[id])?.kind === 'market') return 'Stocking the stall';
       const carry = this.carryAmt[id] ? ` (${this.carryAmt[id]} ${ITEM_NAMES[this.carryItem[id]].toLowerCase()})` : '';
       return TASK_TEXT[this.task[id]] + carry;
@@ -520,6 +547,8 @@ export class Population {
     if (b?.kind === 'lab') return 'Natural philosopher';
     if (b?.kind === 'bath') return 'Bath attendant';
     if (b?.kind === 'market') return 'Stallholder';
+    if (b?.kind === 'eatery') return 'Cook';
+    if (b?.kind === 'tavern') return 'Tavern keeper';
     if (b?.haul) return 'Hauler';
     if (b?.shop) return b.shop.recipe >= 0 ? RECIPES[b.shop.recipe].job : (CRAFT_JOBS[b.kind] ?? 'Trader');
     return 'Laborer';
@@ -618,7 +647,11 @@ export class Population {
     return this.freeFood || this.colony.foodTotal() >= 1;
   }
 
+  /** The time of day at the last update, 0 to 1. */
+  private tod = 0.5;
+
   update(dt: number, timeOfDay: number, pathBudgetMs = 3): void {
+    this.tod = timeOfDay;
     const night = timeOfDay < SUNRISE + 0.01 || timeOfDay > SUNSET + 0.03;
     const c = this.colony;
     const heated = new Set<number>();
@@ -631,6 +664,7 @@ export class Population {
       this.military?.update(c.today);
       this.assignJobs();
       this.countBathers();
+      this.countDiners();
       this.bedTier.fill(0);
       for (const b of c.buildings) for (const bed of b.beds) if (bed.owner >= 0 && this.house[bed.owner] === b.id) this.bedTier[bed.owner] = bed.tier;
       c.planRefits();
@@ -702,6 +736,10 @@ export class Population {
         case Activity.Bathing:
           this.timer[i] -= dt;
           if (this.timer[i] <= 0) this.finishWash(i);
+          break;
+        case Activity.Socializing:
+          this.timer[i] -= dt;
+          if (this.timer[i] <= 0) this.finishTavern(i);
           break;
         case Activity.Drinking:
           this.timer[i] -= dt;
@@ -826,6 +864,7 @@ export class Population {
     // 0. Criminals, prisoners, rioters, guards on a chase and people leaving answer to the law first.
     if (this.orderHook?.decide(i)) return;
     // 1. Eat: at a market food stall if one is open near by, else from the stores.
+    if (this.hunger[i] >= EAT_AT && !this.freeFood && this.planDine(i, 'eatery')) return;
     if (this.hunger[i] >= EAT_AT && !this.freeFood && this.planShopping(i, true)) return;
     if (this.hunger[i] >= EAT_AT && this.hasFood()) {
       if (this.freeFood) {
@@ -858,6 +897,9 @@ export class Population {
     if (this.hygiene[i] < WASH_AT && !this.alarm && !night && this.planWash(i)) return;
     // 1d. Now and then, in free time, a trip to the market to buy something.
     if (!night && !this.alarm && this.colony.today - this.shopDay[i] >= 1 && this.rng.chance(0.05) && !this.isChild(i) && this.planShopping(i, false)) return;
+    // 1e. In the evening, after work, a mug of ale at the tavern.
+    const evening = this.tod > SUNSET - 0.16 && this.tod < SUNSET + 0.03;
+    if (evening && !this.alarm && this.colony.today - this.tavernDay[i] >= 0.7 && !this.isChild(i) && this.rng.chance(0.25) && this.planDine(i, 'tavern')) return;
     // 2. Fight, if called to arms; hide, if not.
     if (this.alarm && (!this.mustShelter(i) || (this.dangerNear?.(i) ?? true))) {
       if (!this.mustShelter(i) && this.findFoe) {
@@ -1185,6 +1227,7 @@ export class Population {
     }
     if (shop.recipe === -2) return this.planQueue(i, b);
     if (shop.recipe === BATH_RECIPE) return this.planBath(i, b);
+    if (shop.recipe === EATERY_RECIPE || shop.recipe === TAVERN_RECIPE) return this.planHall(i, b);
     if (shop.recipe === MARKET_RECIPE) return this.planStall(i, b);
     const rec = RECIPES[shop.recipe];
     // 1. Carry finished goods to storage when there is a load, or when work has stopped.
@@ -1286,6 +1329,166 @@ export class Population {
     this.task[i] = Task.CraftWork;
     this.request(i, this.shopStand(i, b), Goal.Work);
     return true;
+  }
+
+  /** Where an eatery's cooks or a tavern's keepers stand: at the hearth, out of the diners' way. */
+  private hallStand(b: Building): number {
+    const W = this.map.width;
+    if (b.hearth) {
+      // The hearth's facing points into the room; INWARD is indexed by the wall it backs onto.
+      const [dx, dy] = [[0, 1], [-1, 0], [0, -1], [1, 0]][(b.hearth.facing + 2) % 4];
+      return (b.hearth.y + dy) * W + b.hearth.x + dx;
+    }
+    return this.approach(b.door.y * W + b.door.x);
+  }
+
+  /**
+   * A cook keeps the kitchen stocked with a mix of foods (those that spoil first, and whatever it
+   * has least of) and cooks them into hot meals. A tavern keeper keeps ale behind the bar.
+   */
+  private planHall(i: number, b: Building): boolean {
+    const c = this.colony;
+    const shop = b.shop!;
+    const eatery = b.kind === 'eatery';
+    const seats = Math.max(1, shop.stations.length);
+    const raw = eatery ? FOODS.reduce((a, f) => a + shop.stock[f], 0) : shop.stock[Item.Ale];
+    const meals = shop.made.reduce((a, v) => a + v, 0);
+    const want = eatery ? raw < KITCHEN_CAP - 4 && meals + raw * (COOK_OUT / COOK_IN) < seats * MEALS_PER_TABLE * 3 : raw < CELLAR_CAP - 4;
+    if (want && !this.penBusy(b, Task.CraftFetch, i) && !this.penBusy(b, Task.CraftStock, i)) {
+      let pick: Item = Item.None;
+      if (eatery) {
+        let best = Infinity;
+        for (const f of FOODS) {
+          if (c.totals[f] < 1) continue;
+          const score = shop.stock[f] + shop.made[f] - (DECAY[f] ?? 0) * 40;
+          if (score < best) {
+            best = score;
+            pick = f;
+          }
+        }
+      } else if (c.totals[Item.Ale] >= 1) pick = Item.Ale;
+      if (pick !== Item.None) {
+        const src = c.findItem(this.x[i], this.y[i], (t) => t === pick, true);
+        const from = src >= 0 ? src : c.findItem(this.x[i], this.y[i], (t) => t === pick, false);
+        const cap = eatery ? KITCHEN_CAP - raw : CELLAR_CAP - raw;
+        const n = from >= 0 ? Math.min(CARRY, Math.ceil(cap), c.itemAmt[from] - c.outgoing[from]) : 0;
+        if (n >= 1) {
+          c.reservePickup(from, n);
+          this.reserved[i] = n;
+          this.taskTile[i] = from;
+          this.carryItem[i] = pick;
+          this.task[i] = Task.CraftFetch;
+          this.request(i, from, Goal.Work);
+          return true;
+        }
+      }
+    }
+    // At the stove, or wiping tables and pouring.
+    this.task[i] = Task.CraftWork;
+    this.request(i, this.hallStand(b), Goal.Work);
+    return true;
+  }
+
+  /** Cooks a batch, if the kitchen has the food and the meals are wanted. */
+  private cook(b: Building): void {
+    const shop = b.shop!;
+    if (shop.made.reduce((a, v) => a + v, 0) >= Math.max(1, shop.stations.length) * MEALS_PER_TABLE) return;
+    let best: Item = Item.None;
+    for (const f of FOODS) if (shop.stock[f] >= 1 && (best === Item.None || shop.stock[f] > shop.stock[best])) best = f;
+    if (best === Item.None) return;
+    const n = Math.min(COOK_IN, shop.stock[best]);
+    shop.stock[best] -= n;
+    shop.made[best] += (n * COOK_OUT) / COOK_IN;
+  }
+
+  /** Heads for a free seat at the nearest eatery (for a hot meal) or tavern (for an evening's ale). */
+  private planDine(i: number, kind: 'eatery' | 'tavern'): boolean {
+    const b = this.colony.findHall(kind, this.x[i], this.y[i]);
+    if (!b?.shop) return false;
+    const shop = b.shop;
+    // The seat nobody else is heading for.
+    const taken = new Set<number>();
+    for (let j = 0; j < this.count; j++) {
+      if (j === i || !this.alive[j] || this.hallAt[j] !== b.id) continue;
+      taken.add(this.taskTile[j]);
+      taken.add(this.tileOf(j));
+    }
+    const W = this.map.width;
+    const st = shop.stations.find((q) => !taken.has(q.standY * W + q.standX)) ?? shop.stations[shop.users % shop.stations.length];
+    this.releaseReservation(i);
+    shop.users++;
+    this.hallAt[i] = b.id;
+    this.task[i] = Task.None;
+    this.taskTile[i] = st.standY * W + st.standX;
+    this.request(i, this.taskTile[i], Goal.Dine);
+    return true;
+  }
+
+  /** Sits down at the table: a hot meal from the kitchen, or a mug of ale. */
+  private arriveDine(i: number): void {
+    const b = this.colony.buildingById(this.hallAt[i]);
+    const shop = b?.shop;
+    const W = this.map.width;
+    const st = shop?.stations.find((q) => q.standY * W + q.standX === this.taskTile[i]);
+    if (st) this.faceTile(i, st.y * W + st.x);
+    if (b?.kind === 'eatery' && shop) {
+      // Something they haven't had lately, if the kitchen has it.
+      const recent = this.diet.subarray(i * 4, i * 4 + 4);
+      let pick = -1;
+      for (let it = 1; it < shop.made.length; it++) {
+        if (shop.made[it] < 1) continue;
+        if (pick < 0 || (recent.includes(pick) && !recent.includes(it)) || (recent.includes(pick) === recent.includes(it) && shop.made[it] > shop.made[pick])) pick = it;
+      }
+      if (pick > 0) {
+        shop.made[pick] -= 1;
+        this.shopItem[i] = pick;
+        this.activity[i] = Activity.Eating;
+        this.taskTile[i] = -3;
+        this.timer[i] = EAT_TIME * this.rng.range(0.9, 1.3);
+        return;
+      }
+    } else if (b?.kind === 'tavern' && shop && shop.stock[Item.Ale] >= 1) {
+      shop.stock[Item.Ale] -= 1;
+      this.activity[i] = Activity.Socializing;
+      this.timer[i] = 45 * this.rng.range(0.8, 1.3);
+      return;
+    }
+    // Nothing left to serve.
+    this.leaveHall(i);
+    this.rest(i, 0.5);
+  }
+
+  private leaveHall(i: number): void {
+    const shop = this.colony.buildingById(this.hallAt[i])?.shop;
+    if (shop) shop.users = Math.max(0, shop.users - 1);
+    this.hallAt[i] = -1;
+  }
+
+  private finishTavern(i: number): void {
+    this.tavernDay[i] = this.colony.today;
+    this.thirst[i] = Math.max(0, this.thirst[i] - 0.35);
+    this.leaveHall(i);
+    this.rest(i, this.rng.range(1, 3));
+  }
+
+  /** Remembers what they ate, for the variety of their diet. */
+  private ateItem(i: number, it: number): void {
+    if (!it) return;
+    this.diet[i * 4 + this.dietPos[i]] = it;
+    this.dietPos[i] = (this.dietPos[i] + 1) % 4;
+  }
+
+  /** Kinds of food among their last four meals, and how many meals that is. */
+  dietVariety(i: number): { kinds: number; meals: number } {
+    const seen = new Set<number>();
+    let meals = 0;
+    for (let k = 0; k < 4; k++) {
+      const it = this.diet[i * 4 + k];
+      if (!it) continue;
+      meals++;
+      seen.add(it);
+    }
+    return { kinds: seen.size, meals };
   }
 
   /** Drill at a training dummy, at the given grounds or the nearest with room (soldiers share the dummies). */
@@ -1654,7 +1857,7 @@ export class Population {
           return;
         }
         if (this.task[i] === Task.CraftStock) {
-          if (shop.recipe === -2) shop.stock[this.carryItem[i]] += this.carryAmt[i];
+          if (shop.recipe === -2 || shop.recipe === EATERY_RECIPE || shop.recipe === TAVERN_RECIPE) shop.stock[this.carryItem[i]] += this.carryAmt[i];
           else shop.input += this.carryAmt[i];
           this.carryAmt[i] = 0;
           this.carryItem[i] = Item.None;
@@ -1675,6 +1878,12 @@ export class Population {
         if (b.kind === 'bath') {
           this.activity[i] = Activity.Working;
           this.timer[i] = 20 * this.rng.range(0.9, 1.2);
+          return;
+        }
+        if (isHallKind(b.kind)) {
+          if (b.hearth) this.faceTile(i, b.hearth.y * this.map.width + b.hearth.x);
+          this.activity[i] = Activity.Working;
+          this.timer[i] = (b.kind === 'eatery' ? 12 : 20) * this.rng.range(0.9, 1.2);
           return;
         }
         if (isStudyKind(b.kind)) {
@@ -1809,6 +2018,7 @@ export class Population {
     if (this.task[i] === Task.CraftWork || this.task[i] === Task.Trade) {
       const b = c.buildingById(this.taskSite[i]);
       if (this.task[i] === Task.CraftWork && b?.shop && b.shop.recipe >= 0) b.shop.output += RECIPES[b.shop.recipe].outAmt;
+      else if (this.task[i] === Task.CraftWork && b?.kind === 'eatery' && b.shop) this.cook(b);
       else if (this.task[i] === Task.CraftWork && b?.shop && b.shop.recipe === -2 && this.craftJob[i] >= 0) {
         const cr = CRAFTS[this.craftJob[i]];
         b.shop.made[cr.output] += cr.outAmt;
@@ -2034,13 +2244,33 @@ export class Population {
       this.taskTile[i] = -1;
       return;
     }
+    if (t === -3) {
+      // A hot meal at the eatery: more filling than cold food from the stores.
+      this.hunger[i] = Math.max(0, this.hunger[i] - MEAL * 1.15);
+      this.hotMealDay[i] = c.today;
+      this.marketMeal[i] = 0;
+      this.ateItem(i, this.shopItem[i]);
+      this.shopItem[i] = 0;
+      this.leaveHall(i);
+      this.taskTile[i] = -1;
+      return;
+    }
     this.marketMeal[i] = 0;
     let ate = false;
-    if (t >= 0 && isFood(c.itemType[t]) && c.take(t, 1)) ate = true;
-    else if (this.freeFood) ate = true;
+    if (t >= 0 && isFood(c.itemType[t])) {
+      const it = c.itemType[t];
+      if (c.take(t, 1)) {
+        ate = true;
+        this.ateItem(i, it);
+      }
+    } else if (this.freeFood) ate = true;
     else {
       const other = c.findFood(this.x[i], this.y[i]);
-      if (other >= 0 && c.take(other, 1)) ate = true;
+      const it = other >= 0 ? c.itemType[other] : 0;
+      if (other >= 0 && c.take(other, 1)) {
+        ate = true;
+        this.ateItem(i, it);
+      }
     }
     if (ate) this.hunger[i] = Math.max(0, this.hunger[i] - MEAL);
     this.taskTile[i] = -1;
@@ -2142,6 +2372,10 @@ export class Population {
     }
     if (goal === Goal.Wash) {
       this.startWash(i);
+      return;
+    }
+    if (goal === Goal.Dine) {
+      this.arriveDine(i);
       return;
     }
     if (goal === Goal.Shop) {
@@ -2299,6 +2533,7 @@ export class Population {
     if (isFood(st.item)) {
       this.hunger[i] = Math.max(0, this.hunger[i] - MEAL);
       this.marketMeal[i] = 1;
+      this.ateItem(i, st.item);
       // Sit and eat it.
       this.activity[i] = Activity.Eating;
       this.taskTile[i] = -2;
@@ -2321,6 +2556,19 @@ export class Population {
       else this.washSite[i] = -1;
     }
     for (const b of baths) b.shop!.users = n.get(b.id) ?? 0;
+  }
+
+  /** Recounts who is at or heading to each eatery and tavern. */
+  private countDiners(): void {
+    const halls = this.colony.buildings.filter((b) => isHallKind(b.kind) && b.shop);
+    const n = new Map<number, number>();
+    for (let i = 0; i < this.count; i++) {
+      if (!this.alive[i] || this.hallAt[i] < 0) continue;
+      const a = this.activity[i];
+      if (this.goal[i] === Goal.Dine || a === Activity.WaitingForPath || a === Activity.Socializing || (a === Activity.Eating && this.taskTile[i] === -3)) n.set(this.hallAt[i], (n.get(this.hallAt[i]) ?? 0) + 1);
+      else this.hallAt[i] = -1;
+    }
+    for (const b of halls) b.shop!.users = n.get(b.id) ?? 0;
   }
 
   rest(i: number, seconds: number): void {

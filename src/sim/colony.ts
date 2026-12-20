@@ -6,9 +6,9 @@ import { type Door, MACHINE_NAMES, MAX_DOORS, type RoomPlan, defaultDoor, doorPr
 import { DAY_SECONDS, Season } from './time';
 
 export type ZoneKind = 'logging' | 'gathering' | 'quarry' | 'farm' | 'fishing';
-export type SiteKind = 'house' | 'torch' | 'well' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'barracks' | 'training' | 'bath' | 'market';
+export type SiteKind = 'house' | 'torch' | 'well' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'barracks' | 'training' | 'bath' | 'market' | 'eatery' | 'tavern';
 /** Buildings with workers inside: workshops and the trading post. */
-export const SHOP_KINDS: readonly SiteKind[] = ['trade', 'brewery', 'weaver', 'watch', 'jail', 'library', 'lab', 'carpenter', 'tannery', 'smithy', 'kiln', 'barracks', 'training', 'bath', 'market'];
+export const SHOP_KINDS: readonly SiteKind[] = ['trade', 'brewery', 'weaver', 'watch', 'jail', 'library', 'lab', 'carpenter', 'tannery', 'smithy', 'kiln', 'barracks', 'training', 'bath', 'market', 'eatery', 'tavern'];
 /** Workshops that make what the player queues up, from a list. */
 export type QueueKind = 'carpenter' | 'tannery' | 'smithy' | 'kiln';
 export const QUEUE_KINDS: readonly QueueKind[] = ['carpenter', 'tannery', 'smithy', 'kiln'];
@@ -296,6 +296,8 @@ export const BUILDINGS: Record<SiteKind, BuildingSpec> = {
   kiln: { name: 'Brick kiln', minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 0.75, [Item.Stone]: 2 }, workPerTile: 26 },
   market: { name: 'Market', minW: 4, minH: 4, maxW: 14, maxH: 14, costPerTile: { [Item.Wood]: 0.4, [Item.Stone]: 0.5 }, workPerTile: 7 },
   bath: { name: 'Bathhouse', minW: 3, minH: 3, maxW: 8, maxH: 8, costPerTile: { [Item.Wood]: 1, [Item.Stone]: 1.5 }, workPerTile: 24 },
+  eatery: { name: 'Eatery', minW: 3, minH: 3, maxW: 10, maxH: 10, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 0.5 }, workPerTile: 16 },
+  tavern: { name: 'Tavern', minW: 3, minH: 3, maxW: 10, maxH: 10, costPerTile: { [Item.Wood]: 1.75, [Item.Stone]: 0.25 }, workPerTile: 16 },
 };
 
 /** A market's shop recipe: its stallholders keep the stalls they are given. */
@@ -326,6 +328,23 @@ export const BATH_RECIPE = -3;
 /** Firewood the bathhouse's fire holds, and what one hot bath burns. */
 export const BATH_FUEL_CAP = 16;
 export const BATH_FUEL = 0.25;
+
+/** An eatery's shop recipe. Cooks fetch raw food to the kitchen and cook it into hot meals. */
+export const EATERY_RECIPE = -5;
+/** A tavern's shop recipe. Its keepers bring ale from the stores and serve it at the tables. */
+export const TAVERN_RECIPE = -6;
+/** Raw food the kitchen holds, and ale the tavern keeps behind the bar. */
+export const KITCHEN_CAP = 24;
+export const CELLAR_CAP = 20;
+/** One batch on the stove: this much raw food makes this many hot meals. */
+export const COOK_IN = 2;
+export const COOK_OUT = 3;
+/** Meals a kitchen keeps hot at once, per table. */
+export const MEALS_PER_TABLE = 2;
+/** How far people will walk for a hot meal or an evening at the tavern. */
+export const HALL_RANGE = 80;
+/** Eateries and taverns: rooms where people come to sit at the tables. */
+export const isHallKind = (k: string): boolean => k === 'eatery' || k === 'tavern';
 
 /** Extra materials per tile for furnishing a room better. */
 export const FURNISH_COST: Array<Partial<Record<Item, number>>> = [{}, { [Item.Wood]: 0.6 }, { [Item.Wood]: 1, [Item.Stone]: 0.4, [Item.Cloth]: 0.12 }];
@@ -1063,6 +1082,27 @@ export class Colony {
     return this.buildings.find((b) => b.kind === 'trade');
   }
 
+  /**
+   * The nearest eatery or tavern with staff, a free seat and something to serve (a hot meal, or
+   * ale), within a walk, or null.
+   */
+  findHall(kind: 'eatery' | 'tavern', fromX: number, fromY: number): Building | null {
+    let best: Building | null = null;
+    let bestD = HALL_RANGE;
+    for (const b of this.buildings) {
+      const sh = b.shop;
+      if (b.kind !== kind || !sh || !sh.workers.length || sh.users >= sh.stations.length) continue;
+      const has = kind === 'eatery' ? sh.made.some((n) => n >= 1) : sh.stock[Item.Ale] >= 1;
+      if (!has) continue;
+      const d = Math.hypot(b.x + b.w / 2 - fromX, b.y + b.h / 2 - fromY);
+      if (d < bestD) {
+        bestD = d;
+        best = b;
+      }
+    }
+    return best;
+  }
+
   markets(): Building[] {
     return this.buildings.filter((b) => b.kind === 'market');
   }
@@ -1451,7 +1491,7 @@ export class Colony {
     const lay: HouseLayout = plan ?? { door: { x: s.x, y: s.y }, beds: [], hearth: null, table: null };
     let shop: Shop | null = null;
     if (isShopKind(s.kind)) {
-      const recipe = isQueueKind(s.kind) ? -2 : s.kind === 'bath' ? BATH_RECIPE : s.kind === 'market' ? MARKET_RECIPE : RECIPES.findIndex((rc) => rc.kind === s.kind);
+      const recipe = isQueueKind(s.kind) ? -2 : s.kind === 'bath' ? BATH_RECIPE : s.kind === 'market' ? MARKET_RECIPE : s.kind === 'eatery' ? EATERY_RECIPE : s.kind === 'tavern' ? TAVERN_RECIPE : RECIPES.findIndex((rc) => rc.kind === s.kind);
       shop = {
         recipe,
         wanted: s.kind === 'jail' || s.kind === 'barracks' || s.kind === 'training' || s.kind === 'market' ? 0 : s.kind === 'watch' ? 2 : 1,

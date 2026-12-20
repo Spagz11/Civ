@@ -2,7 +2,7 @@ import { SEASON_NAMES, SPEEDS, Season, formatTimeOfDay, type CalendarDate } from
 import { h, toast } from './dom';
 import { Minimap } from './minimap';
 
-export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'torch' | 'well' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'barracks' | 'training' | 'bath' | 'market' | 'road' | 'paved' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
+export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'torch' | 'well' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'barracks' | 'training' | 'bath' | 'market' | 'eatery' | 'tavern' | 'road' | 'paved' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
 
 export interface Stocks {
   population: number;
@@ -195,6 +195,9 @@ const ICONS: Record<string, (cls?: string) => SVGSVGElement> = {
   road: (c) => icon(['..ab..ba..', '..ab..ba..', '..abccba..', '..ab..ba..', '..abccba..', '..ab..ba..', '..abccba..', '..ab..ba..', '..abccba..', '..ab..ba..'], { a: '#3a5a2a', b: '#7a6448', c: '#5e5038' }, c),
   paved: (c) => icon(['.aaaaaaaa.', '.bcbcbcbc.', '.aaaaaaaa.', '.cbcbcbcb.', '.aaaaaaaa.', '.bcbcbcbc.', '.aaaaaaaa.', '.cbcbcbcb.', '.aaaaaaaa.', '.bcbcbcbc.'], { a: '#4a4640', b: '#8a857c', c: '#77726a' }, c),
   bath: (c) => icon(['....e.e...', '...e.e....', '....e.e...', '.aaaaaaaa.', 'abcccccdba', 'abcfccccba', 'abccccccba', '.abbbbbba.', '..a....a..', '..........'], { a: '#3a2a1a', b: '#8a6440', c: '#5a8a9c', d: '#d8e4e8', e: '#c8d0d4', f: '#7aa8b8' }, c),
+  eatery: (c) => icon(['....a.a...', '...a.a....', '....a.a...', '..bbbbbb..', '.bccccccb.', '.bcdcedcb.', '.bccccccb.', '..bbbbbb..', 'ffffffffff', '.g......g.'], { a: '#c8d0d4', b: '#5a3e26', c: '#c8a060', d: '#a8603e', e: '#6a8a3a', f: '#7a5634', g: '#4a2e1a' }, c),
+  tavern: (c) => icon(['..........', '.aaa..aaa.', 'abbbaabbba', 'accca.ccca', 'adddaadddb', 'adddaaddda', 'adddaaddda', '.aaa..aaa.', 'eeeeeeeeee', '.f......f.'], { a: '#5a3a20', b: '#f0e8d0', c: '#e8c860', d: '#c89a3a', e: '#7a5634', f: '#4a2e1a' }, c),
+  city: (c) => icon(['....a.....', '...aba....', '..abbba...', '.abbbbba..', 'acccccccca', '.cdcccdcc.', '.cdcccdcc.', '.ccceeccc.', '.ccceeccc.', 'ffffffffff'], { a: '#5a3a22', b: '#a05a3a', c: '#c8a878', d: '#4a5a6a', e: '#4a2e1a', f: '#6a5a48' }, c),
   training: (c) => icon(['a.a.a.a.a.', 'bbbbbbbbbb', 'a..ccc...a', 'a.cdddc..a', 'a..cdc.e.a', 'a...f.eee.', 'a...f..e.a', 'a...f....a', 'bbbbbbbbbb', 'a.a.a.a.a.'], { a: '#5a3e26', b: '#7a5634', c: '#a88a3a', d: '#d8c070', e: '#c83a2a', f: '#5a3e26' }, c),
   carpenter: (c) => icon(['..........', '.aaaa.....', '.abba.....', '..cc......', '..cc......', 'dddddddddd', 'deeeeeeeed', 'd.d....d.d', 'd.d....d.d', '..........'], { a: '#5a5a62', b: '#b8b8c0', c: '#8a6038', d: '#4a2e1a', e: '#a47c4e' }, c),
   tannery: (c) => icon(['..........', '.aaaaaaaa.', '.abbbbbba.', '.abccccba.', '.abccccba.', '.abbbbbba.', 'ddaaaaaadd', 'deeeeeeeed', 'deeeeeeeed', 'dddddddddd'], { a: '#5a3e26', b: '#c8986a', c: '#b08458', d: '#5a5650', e: '#4a2e14' }, c),
@@ -207,9 +210,10 @@ const ICONS: Record<string, (cls?: string) => SVGSVGElement> = {
 /** A pixel icon by name, for other panels. */
 export const goodIcon = (key: string, cls?: string): SVGSVGElement => (ICONS[key] ?? ICONS.food)(cls);
 
-type SubKind = 'build' | 'industry' | 'zones';
+type SubKind = 'city' | 'build' | 'industry' | 'zones';
 type Entry = { tool: Tool | 'jobs' | SubKind | 'world' | 'order' | 'research' | 'army'; label: string };
 const TOOL_LIST: Entry[] = [
+  { tool: 'city', label: 'City' },
   { tool: 'build', label: 'Build' },
   { tool: 'industry', label: 'Industry' },
   { tool: 'zones', label: 'Zones' },
@@ -231,19 +235,23 @@ const SUBMENUS: Record<SubKind, Array<{ tool: Tool; label: string }>> = {
     { tool: 'tannery', label: 'Tannery' },
     { tool: 'smithy', label: 'Smithy' },
     { tool: 'kiln', label: 'Kiln' },
+  ],
+  city: [
+    { tool: 'house', label: 'House' },
+    { tool: 'eatery', label: 'Eatery' },
+    { tool: 'tavern', label: 'Tavern' },
+    { tool: 'bath', label: 'Bathhouse' },
+    { tool: 'well', label: 'Well' },
     { tool: 'market', label: 'Market' },
   ],
   build: [
-    { tool: 'house', label: 'House' },
+    { tool: 'store', label: 'Warehouse' },
     { tool: 'watch', label: 'Watch' },
     { tool: 'barracks', label: 'Barracks' },
     { tool: 'training', label: 'Training' },
     { tool: 'jail', label: 'Jail' },
-    { tool: 'store', label: 'Warehouse' },
     { tool: 'library', label: 'Library' },
     { tool: 'lab', label: 'Lab' },
-    { tool: 'bath', label: 'Bathhouse' },
-    { tool: 'well', label: 'Well' },
     { tool: 'road', label: 'Road' },
     { tool: 'paved', label: 'Stone road' },
     { tool: 'torch', label: 'Torch' },
@@ -375,7 +383,7 @@ export class Hud {
 
   private pickTool(t: Entry['tool']): void {
     this.toggleMenu(false);
-    if (t === 'build' || t === 'zones' || t === 'industry') {
+    if (t === 'city' || t === 'build' || t === 'zones' || t === 'industry') {
       this.openSub(this.subKind === t ? null : t);
       return;
     }

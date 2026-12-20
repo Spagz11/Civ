@@ -238,9 +238,18 @@ export class Order {
     const shopped = c.today - p.shopDay[i] <= 1.5;
     const boughtAle = shopped && p.shopItem[i] === Item.Ale;
     if (p.marketMeal[i]) add('Ate at a market stall', 0.03);
+    // Eateries and a varied diet.
+    if (c.today - p.hotMealDay[i] <= 1.2) add('Hot meals at the eatery', 0.05);
+    const diet = p.dietVariety(i);
+    if (diet.meals >= 3) {
+      if (diet.kinds === 1) add('The same food at every meal', -0.04);
+      else if (diet.kinds >= 3) add('A varied diet', 0.04);
+    }
+    const taverned = c.today - p.tavernDay[i] <= 1.2;
+    if (taverned) add('An evening at the tavern', 0.02 + 0.04 * t.ale);
     if (shopped) add(boughtAle ? 'Bought ale at the market' : `Bought ${ITEM_NAMES[p.shopItem[i]].toLowerCase()} at the market`, boughtAle ? 0.05 * t.ale : 0.05);
     if (c.merry) add('Ale last night', 0.08 * t.ale);
-    else if (t.ale >= 1.5 && p.age[i] >= ADULT_AGE && !boughtAle) add('No ale', -0.07);
+    else if (t.ale >= 1.5 && p.age[i] >= ADULT_AGE && !boughtAle && !taverned) add('No ale', -0.07);
     add(this.friction[r] < 0 ? 'Disliked peoples nearby' : 'Friendly peoples nearby', this.friction[r]);
     if (this.kinShare[r] < 0.15 && r !== this.founder) add(`Few other ${RACES[rid].plural.toLowerCase()}`, -0.05);
     add(this.law >= 0.4 ? 'Feels safe' : 'Lawlessness', (this.law - 0.4) * 0.22);

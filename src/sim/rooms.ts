@@ -55,7 +55,7 @@ export const FURNISH_NAMES = ['Plain', 'Comfortable', 'Fine'];
 /** Rooms that can be furnished better (not storehouses or jails). */
 export const furnishable = (kind: string): boolean =>
   kind === 'house' || kind === 'brewery' || kind === 'weaver' || kind === 'trade' || kind === 'watch' || kind === 'library' || kind === 'lab' ||
-  kind === 'carpenter' || kind === 'tannery' || kind === 'smithy' || kind === 'kiln' || kind === 'barracks' || kind === 'bath';
+  kind === 'carpenter' || kind === 'tannery' || kind === 'smithy' || kind === 'kiln' || kind === 'barracks' || kind === 'bath' || kind === 'eatery' || kind === 'tavern';
 /** What a machine is called in each kind of building. */
 export const MACHINE_NAMES: Record<string, [string, string]> = {
   brewery: ['vat', 'vats'],
@@ -73,6 +73,8 @@ export const MACHINE_NAMES: Record<string, [string, string]> = {
   training: ['training dummy', 'training dummies'],
   bath: ['tub', 'tubs'],
   market: ['stall', 'stalls'],
+  eatery: ['table', 'tables'],
+  tavern: ['table', 'tables'],
 };
 export const MAX_DOORS = 3;
 
@@ -124,6 +126,7 @@ export function maxMachines(kind: string, r: Rect): number {
   if (kind === 'watch') return Math.max(1, Math.min(4, Math.floor(area / 5)));
   // Stalls go round the edge of a market, a tile apart.
   if (kind === 'market') return Math.max(1, Math.min(24, Math.floor((r.w + r.h - 4) * 0.9)));
+  if (kind === 'eatery' || kind === 'tavern') return Math.max(1, Math.min(16, Math.floor(area / 2.5)));
   return Math.max(1, Math.min(6, Math.floor(area / 4)));
 }
 
@@ -134,6 +137,7 @@ function autoMachines(kind: string, r: Rect): number {
   if (kind === 'jail') return Math.max(1, Math.floor(area / 3));
   if (kind === 'watch') return Math.max(1, Math.min(3, Math.floor(area / 6)));
   if (kind === 'market') return Math.max(2, Math.min(6, Math.floor((r.w + r.h) / 4)));
+  if (kind === 'eatery' || kind === 'tavern') return Math.max(2, Math.min(10, Math.floor(area / 3.5)));
   return Math.max(1, Math.min(4, Math.floor(area / 5)));
 }
 
@@ -210,7 +214,7 @@ export function planRoom(c: RoomChoice): RoomPlan {
 
   // ---- the hearth: middle of the wall farthest from the doors ----
   let hearth: RoomPlan['hearth'] = null;
-  const wantsHearth = (kind === 'house' && area >= 12) || kind === 'brewery' || kind === 'smithy' || kind === 'kiln' || kind === 'bath' || (kind === 'watch' && area >= 12);
+  const wantsHearth = (kind === 'house' && area >= 12) || kind === 'brewery' || kind === 'smithy' || kind === 'kiln' || kind === 'bath' || kind === 'eatery' || kind === 'tavern' || (kind === 'watch' && area >= 12);
   if (wantsHearth) {
     let best: { x: number; y: number; facing: Facing } | null = null;
     let bestS = -Infinity;

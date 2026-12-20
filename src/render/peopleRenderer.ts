@@ -61,7 +61,7 @@ export class PeopleRenderer {
       else if (act === Activity.Fighting) frame = 1 + (Math.floor(pop.anim[i] * 3.2) % 3);
       else if (act === Activity.Held && pop.crime[i] === 5) frame = 1 + (Math.floor(pop.anim[i] * 2) % 3);
       else if (act === Activity.Working) frame = Math.floor(pop.anim[i] * 2) % 2 === 0 ? 1 : 3;
-      else if (act === Activity.Eating) frame = Math.floor(pop.anim[i] + performance.now() / 400 + i) % 2 === 0 ? 0 : 2;
+      else if (act === Activity.Eating || act === Activity.Socializing) frame = Math.floor(pop.anim[i] + performance.now() / 400 + i) % 2 === 0 ? 0 : 2;
       s.texture = this.atlas.frame(pop.race[i], pop.look[i], pop.dir[i], frame);
       // Children are drawn smaller, growing to full size at adulthood.
       const age = pop.age[i];

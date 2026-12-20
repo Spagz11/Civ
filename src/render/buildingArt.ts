@@ -656,6 +656,53 @@ function desk(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number
   for (let v = 13; v < 19; v++) for (let u = 9; u < 15; u++) put(u, v, u === 9 || u === 14 || v === 13 || v === 18 ? OUTLINE : v === 14 ? 0x9a7450 : 0x7a5634);
 }
 
+/**
+ * A dining table against the wall with a stool in front: bowls of stew and bread at an eatery,
+ * mugs of ale and a jug at a tavern.
+ */
+function diningTable(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number, tavern: boolean): void {
+  const W = 24;
+  const D = 12;
+  const put = placer(p, tileX, tileY, facing, W);
+  for (let v = 0; v < D; v++) {
+    for (let u = 0; u < W; u++) {
+      let c = u === 0 || u === W - 1 || v === 0 || v === D - 1 ? OUTLINE : v === D - 2 ? 0x5a3a22 : (u >> 2) % 2 ? 0x8a6440 : 0x7e5a38;
+      if (c !== OUTLINE && hash2(u >> 2, v, seed) < 0.12) c = mul(c, 0.9);
+      put(u, v, c);
+    }
+  }
+  const dot = (u: number, v: number, r: number, rim: number, fill: number): void => {
+    for (let dv = -r; dv <= r; dv++) for (let du = -r; du <= r; du++) {
+      const d = Math.hypot(du, dv);
+      if (d <= r + 0.3) put(u + du, v + dv, d > r - 0.7 ? rim : fill);
+    }
+  };
+  if (tavern) {
+    // Two mugs of ale, foam on top, and a clay jug.
+    for (const u of [6, 17]) {
+      dot(u, 6, 2, 0x4a2e14, 0xe8c860);
+      put(u, 5, 0xf8f0d8); put(u - 1, 6, 0xf0e8d0);
+      put(u + 3, 6, 0x4a2e14);
+    }
+    dot(12, 4, 2, 0x5a3424, 0xa8603e);
+    put(12, 3, 0x3a2216);
+  } else {
+    // A bowl of stew, a heel of bread and a spoon.
+    dot(8, 6, 3, 0x5a3a22, 0x9a5a30);
+    put(7, 5, 0xc8884a); put(9, 6, 0x6a8a3a); put(8, 7, 0xd8a868);
+    for (let u = 14; u < 19; u++) for (let v = 4; v < 7; v++) put(u, v, v === 4 || u === 14 || u === 18 ? 0x8a5a2a : 0xd8a868);
+    for (let v = 3; v < 9; v++) put(21, v, 0xa8a39a);
+  }
+  // The stool in front.
+  for (let v = 14; v < 20; v++) for (let u = 9; u < 15; u++) put(u, v, u === 9 || u === 14 || v === 14 || v === 19 ? OUTLINE : v === 15 ? 0x9a7450 : 0x7a5634);
+}
+
+/** A cooking pot on the fire, steaming. */
+function stewPot(p: Pix, tileX: number, tileY: number, facing: Facing): void {
+  const put = placer(p, tileX, tileY, facing, 26);
+  putOval(put, 13, 6, 6, 5, (dx, dy, r) => (r > 0.85 ? 0x1a1a1e : r > 0.65 ? (dx + dy < 0 ? 0x6a6a72 : 0x3a3a42) : r < 0.35 ? 0xc8884a : 0x8a5a2a));
+}
+
 /** A laboratory bench: flasks, a retort over a small flame, a mortar. */
 function labTable(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
   const W = 28;
@@ -1270,6 +1317,7 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
   if (kind === 'training') sandFloor(floor, W, H, seed);
   else if (kind === 'bath') tileFloor(floor, W, H, seed);
   else if (kind === 'market') cobbleFloor(floor, W, H, seed);
+  else if (kind === 'eatery') tileFloor(floor, W, H, seed);
   else if (kind === 'brewery' || kind === 'jail' || kind === 'store' || kind === 'lab' || kind === 'smithy' || kind === 'kiln' || kind === 'tannery') flagstoneFloor(floor, W, H, seed);
   else plankFloor(floor, W, H, rot === 1 || rot === 3, seed);
   // The walls throw a soft shadow onto the floor along their inner side (a fence hardly does).
@@ -1293,6 +1341,7 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
     else if (kind === 'smithy') forge(floor, hx, hy, lay.hearth.facing);
     else if (kind === 'kiln') kilnDome(floor, hx, hy, lay.hearth.facing, seed);
     else if (kind === 'bath') kettle(floor, hx, hy, lay.hearth.facing);
+    else if (kind === 'eatery') stewPot(floor, hx, hy, lay.hearth.facing);
   }
   for (const st of lay.stations ?? []) {
     const [sx, sy] = local(st.x, st.y);
@@ -1309,6 +1358,7 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
     else if (kind === 'smithy') anvil(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'kiln') brickMould(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'bath') tub(floor, sx, sy, st.facing, seed + sx * 3 + sy);
+    else if (kind === 'eatery' || kind === 'tavern') diningTable(floor, sx, sy, st.facing, seed + sx * 3 + sy, kind === 'tavern');
     else if (kind === 'market') stall(floor, sx, sy, st.facing, seed + sx * 7 + sy * 3);
     else counter(floor, sx, sy, st.facing, seed);
   }

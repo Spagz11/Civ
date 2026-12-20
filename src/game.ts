@@ -18,7 +18,7 @@ import { fireTextures } from './render/sprites';
 import { ART_SCALE, cartTexture, fireRingTexture, tentTexture } from './render/buildingArt';
 import { TILE } from './render/tileArt';
 import { TerrainRenderer } from './render/terrainRenderer';
-import { BATH_FUEL, BATH_FUEL_CAP, STALL_COST, BED_NAMES, BUILDINGS, CRAFTS, CROPS, Colony, MATERIAL_NAMES, RECIPES, roomQuality, SHOP_UNLOCKS, isQueueKind, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isStudyKind, isWalledKind, layoutShop, SHELF_CAPACITY, sitePlan, watchCap, zoneCapacity } from './sim/colony';
+import { BATH_FUEL, BATH_FUEL_CAP, CELLAR_CAP, KITCHEN_CAP, STALL_COST, BED_NAMES, BUILDINGS, CRAFTS, CROPS, Colony, MATERIAL_NAMES, RECIPES, roomQuality, SHOP_UNLOCKS, isQueueKind, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isStudyKind, isWalledKind, layoutShop, SHELF_CAPACITY, sitePlan, watchCap, zoneCapacity } from './sim/colony';
 import { BRANCHES, TECHS, type Tech, techById } from './sim/research';
 import { Military, SOLDIERS_PER_RACK, STINT_DAYS, TRAINEES_PER_DUMMY } from './sim/military';
 import { FURNISH_NAMES, MACHINE_NAMES, bedsFor, furnishable, qualityWord } from './sim/rooms';
@@ -183,6 +183,8 @@ export class Game {
         else if (s.kind === 'barracks') toast(this.uiRoot, `The barracks is finished, with room for ${(b?.shop?.stations.length ?? 1) * SOLDIERS_PER_RACK} soldiers. Set how many under Army.`, true, 5000);
         else if (s.kind === 'training') toast(this.uiRoot, 'The training grounds are ready. Soldiers drill here, and reservists come in turns.', true, 4500);
         else if (s.kind === 'market') toast(this.uiRoot, `The market is open with ${b?.stalls.length ?? 0} stalls. Tap it and choose what each stall sells or buys.`, true, 5000);
+        else if (s.kind === 'eatery') toast(this.uiRoot, `The eatery is open, with ${b?.shop?.stations.length ?? 0} tables. Its cook fetches food and cooks hot meals.`, true, 4500);
+        else if (s.kind === 'tavern') toast(this.uiRoot, `The tavern is open, with ${b?.shop?.stations.length ?? 0} tables. Its keeper fetches ale; people drop in in the evening.`, true, 4500);
         else if (s.kind === 'bath') toast(this.uiRoot, `The bathhouse is open, with ${b?.shop?.stations.length ?? 0} tubs. Its attendant fetches firewood to heat the water.`, true, 4500);
         else if (s.kind === 'jail') toast(this.uiRoot, `The jail is finished, with ${b?.shop?.stations.length ?? 0} cells.`, true, 4000);
         else if (b?.shop && b.shop.recipe === -2) toast(this.uiRoot, `The ${BUILDINGS[s.kind].name.toLowerCase()} is finished. Tap it and use + to queue up what to make.`, true, 5000);
@@ -654,6 +656,8 @@ export class Game {
       training: 'Training grounds',
       bath: 'Bathhouse',
       market: 'Market',
+      eatery: 'Eatery',
+      tavern: 'Tavern',
       carpenter: "Carpenter's workshop",
       tannery: 'Tannery',
       smithy: 'Smithy',
@@ -685,6 +689,8 @@ export class Game {
       training: 'Drag out training grounds, 4×4 to 10×10. Soldiers and reservists drill at its dummies.',
       market: 'Drag out a market square, 4×4 to 14×14. Each stall sells one good to townsfolk and caravans, or buys one from caravans.',
       bath: 'Drag out a bathhouse, 3×3 to 8×8. People bathe in its tubs; its attendants keep the water hot with firewood.',
+      eatery: 'Drag out an eatery, 3×3 to 10×10. Its cooks turn a mix of foods into hot meals: 2 raw make 3 meals, and people like the variety.',
+      tavern: 'Drag out a tavern, 3×3 to 10×10. Its keepers serve ale at the tables, and people come for an evening drink after work.',
       carpenter: "Drag out a carpenter's workshop, 3×3 to 7×7. Carpenters make wooden weapons and beds you queue up.",
       tannery: 'Drag out a tannery, 3×3 to 7×7. Tanners make leather from hides, and leather armour.',
       smithy: 'Drag out a smithy, 3×3 to 7×7. Smiths smelt iron ore and forge iron weapons and armour.',
@@ -718,7 +724,7 @@ export class Game {
         const cost = Object.entries(BUILDINGS[t].costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
         const cells = layoutShop(t, r, this.placeRot).stations?.length ?? 0;
         detail = `${size} · ${t === 'jail' ? `${cells} cell${cells === 1 ? '' : 's'}` : `up to ${watchCap(r)} guards`} · ${cost.join(', ')}`;
-      } else if (t === 'library' || t === 'lab' || t === 'bath' || t === 'market') {
+      } else if (t === 'library' || t === 'lab' || t === 'bath' || t === 'market' || t === 'eatery' || t === 'tavern') {
         const cost = Object.entries(BUILDINGS[t].costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
         const desks = layoutShop(t, r, this.placeRot).stations.length;
         detail = `${size} · ${desks} ${desks === 1 ? MACHINE_NAMES[t][0] : MACHINE_NAMES[t][1]} · ${cost.join(', ')}`;
@@ -868,7 +874,7 @@ export class Game {
       const s = this.colony.addSite('pen', r, this.placeRot);
       s.species = this.nearestSpecies(r);
       toast(this.uiRoot, `Pen planned for ${SPECIES[s.species].plural.toLowerCase()}. Tap it to pick another animal.`);
-    } else if (t === 'trade' || t === 'brewery' || t === 'weaver' || t === 'watch' || t === 'jail' || t === 'store' || t === 'library' || t === 'lab' || isQueueKind(t) || t === 'barracks' || t === 'training' || t === 'bath' || t === 'market') {
+    } else if (t === 'trade' || t === 'brewery' || t === 'weaver' || t === 'watch' || t === 'jail' || t === 'store' || t === 'library' || t === 'lab' || isQueueKind(t) || t === 'barracks' || t === 'training' || t === 'bath' || t === 'market' || t === 'eatery' || t === 'tavern') {
       if (t === 'trade' && (this.colony.tradingPost() || this.colony.sites.some((q) => q.kind === 'trade'))) {
         toast(this.uiRoot, 'One trading post is enough: caravans only stop at one.');
         return;
@@ -1327,6 +1333,23 @@ export class Game {
     return `${have.length ? `In store: ${have.join(', ')}` : 'Nothing in store'}${grass ? ' · herders also cut wild grass' : ' · no grass to cut in winter: grow clover for fodder'}`;
   }
 
+  /** How many eat hot meals, or go to the tavern, in a few words. */
+  private diningLine(eatery: boolean): string {
+    const p = this.pop;
+    const today = this.colony.today;
+    let n = 0;
+    let yes = 0;
+    let varied = 0;
+    for (let i = 0; i < p.count; i++) {
+      if (!p.alive[i]) continue;
+      n++;
+      if (today - (eatery ? p.hotMealDay[i] : p.tavernDay[i]) <= 1.2) yes++;
+      if (p.dietVariety(i).kinds >= 3) varied++;
+    }
+    const pct = (k: number): number => Math.round((k / Math.max(1, n)) * 100);
+    return eatery ? `${pct(yes)}% eat hot meals · ${pct(varied)}% a varied diet` : `${pct(yes)}% came by lately`;
+  }
+
   /** How clean the town is, in a few words. */
   private hygieneLine(): string {
     const p = this.pop;
@@ -1446,6 +1469,37 @@ export class Game {
           this.stallEdit === id
             ? { label: 'Done', onclick: () => { this.stallEdit = -1; this.refreshCard(); }, kind: 'primary' as const }
             : { label: 'Add / remove stalls', onclick: () => { this.stallEdit = id; this.refreshCard(); }, kind: 'primary' as const },
+        ],
+      };
+    }
+    if (b.kind === 'eatery' || b.kind === 'tavern') {
+      const eatery = b.kind === 'eatery';
+      const tables = shop.stations.length;
+      const raw = eatery ? [...shop.stock.entries()].filter(([it, n]) => n >= 1 && it !== Item.Ale) : [];
+      const meals = [...shop.made.entries()].filter(([, n]) => n >= 1);
+      const mealsN = meals.reduce((a, [, n]) => a + Math.floor(n), 0);
+      const list = (xs: Array<[number, number]>): string => xs.map(([it, n]) => `${Math.floor(n)} ${ITEM_NAMES[it].toLowerCase()}`).join(', ');
+      return {
+        key: `shop${id}-${b.plan?.furnish ?? 0}`,
+        title: BUILDINGS[b.kind].name,
+        titleColor: eatery ? '#d8a868' : '#c8884a',
+        rows: [
+          [eatery ? 'Cooks' : 'Keepers', `${workers.length} of ${shop.wanted} (max ${this.shopCap(id)})${doing.length ? ` · ${doing[0]}` : ''}`],
+          ['Tables', `${tables} · ${shop.users} seated or on the way`],
+          ...(eatery
+            ? ([
+                ['Hot meals', mealsN ? `${mealsN} ready: ${list(meals)}` : 'None ready'],
+                ['Kitchen', raw.length ? list(raw) : 'No food yet: the cook fetches it from the stores'],
+              ] as Array<[string, string]>)
+            : ([['Ale', `${Math.floor(shop.stock[Item.Ale])} of ${CELLAR_CAP} behind the bar${this.colony.totals[Item.Ale] < 1 && shop.stock[Item.Ale] < 1 ? ': none in the stores! Build a brewery.' : ''}`]] as Array<[string, string]>)),
+          ['Town', this.diningLine(eatery)],
+          ...this.roomRows(id),
+        ],
+        bars: [eatery ? ['Kitchen', Math.min(1, raw.reduce((a, [, n]) => a + n, 0) / KITCHEN_CAP), '#d8a868'] : ['Ale', shop.stock[Item.Ale] / CELLAR_CAP, '#c8884a']],
+        buttons: [
+          { label: eatery ? '− cook' : '− keeper', onclick: () => this.changeWorkers(id, -1) },
+          { label: eatery ? '+ cook' : '+ keeper', onclick: () => this.changeWorkers(id, 1), kind: 'primary' },
+          ...this.furnishButtons(id),
         ],
       };
     }
@@ -2150,6 +2204,11 @@ export class Game {
     for (const b of this.colony.shops()) {
       const sh = b.shop!;
       if (b.kind === 'jail' || b.kind === 'barracks' || b.kind === 'training') continue;
+      if (b.kind === 'eatery' || b.kind === 'tavern') {
+        const meals = b.kind === 'eatery' ? Math.floor(sh.made.reduce((a, v) => a + v, 0)) : Math.floor(sh.stock[Item.Ale]);
+        rows.push({ id: b.id, name: BUILDINGS[b.kind].name, color: b.kind === 'eatery' ? 0xd8a868 : 0xc8884a, workers: sh.workers.length, wanted: sh.wanted, capacity: this.shopCap(b.id), note: b.kind === 'eatery' ? `Cooks · ${meals} hot meals ready` : `Keepers · ${meals} ale behind the bar` });
+        continue;
+      }
       if (b.kind === 'market') {
         rows.push({ id: b.id, name: 'Market', color: 0xd8a050, workers: sh.workers.length, wanted: sh.wanted, capacity: sh.wanted, note: `Stallholders · one for each stall with goods` });
         continue;
