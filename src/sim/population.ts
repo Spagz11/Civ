@@ -4,7 +4,7 @@ import { RACE_IDS } from '../render/peopleArt';
 import type { TileMap } from '../world/mapgen';
 import { type Skill, TRAITS, skillOf } from '../world/races';
 import { AnimalState, type Animals, SPECIES } from './animals';
-import { type Building, type Colony, CROPS, RECIPES, SHOP_INPUT_CAP, type Site, TROUGH_CAP, type Zone, ZONE_INFO, isStudyKind } from './colony';
+import { type Building, type Colony, CRAFTS, CRAFT_JOBS, CROPS, RECIPES, SHOP_INPUT_CAP, type Site, TROUGH_CAP, type Zone, ZONE_INFO, isStudyKind } from './colony';
 import { CARRY, FEEDS, ITEM_NAMES, Item, isFood } from './items';
 import { PathFinder, buildCostGrid, tileCost } from './pathfinding';
 import { DAY_SECONDS, SUNRISE, SUNSET, Season } from './time';
@@ -154,6 +154,8 @@ export class Population {
   readonly thirst: Float32Array;
   /** 1 if their last drink was clean well water. */
   readonly wellWater: Uint8Array;
+  /** Queue workshops: the craft (index into CRAFTS) a worker is making, or -1. */
+  readonly craftJob: Int16Array;
   readonly energy: Float32Array;
   readonly health: Float32Array;
   /** 1 warm, 0 freezing; only drops in cold winters. */
@@ -237,6 +239,7 @@ export class Population {
     this.hunger = f32();
     this.thirst = f32();
     this.wellWater = new Uint8Array(capacity);
+    this.craftJob = new Int16Array(capacity).fill(-1);
     this.energy = f32();
     this.health = f32();
     this.warmth = f32();
@@ -316,6 +319,7 @@ export class Population {
     this.hunger[id] = r.range(0.1, 0.45);
     this.thirst[id] = r.range(0.05, 0.4);
     this.wellWater[id] = 0;
+    this.craftJob[id] = -1;
     this.energy[id] = r.range(0.7, 1);
     this.health[id] = 1;
     this.warmth[id] = 1;
@@ -364,6 +368,7 @@ export class Population {
       if (this.task[id] === Task.CraftWork) {
         const b = this.colony.buildingById(this.taskSite[id]);
         if (b?.shop && b.shop.recipe >= 0) return RECIPES[b.shop.recipe].verb;
+        if (b?.shop && b.shop.recipe === -2 && this.craftJob[id] >= 0) return CRAFTS[this.craftJob[id]].verb;
         if (b && isStudyKind(b.kind)) return b.kind === 'lab' ? 'Experimenting' : 'Studying';
       }
       if (this.task[id] >= Task.HerdCollect && this.task[id] <= Task.HerdSlaughter) {
@@ -403,7 +408,7 @@ export class Population {
     if (b?.kind === 'watch') return 'Guard';
     if (b?.kind === 'library') return 'Scholar';
     if (b?.kind === 'lab') return 'Natural philosopher';
-    if (b?.shop) return b.shop.recipe >= 0 ? RECIPES[b.shop.recipe].job : 'Trader';
+    if (b?.shop) return b.shop.recipe >= 0 ? RECIPES[b.shop.recipe].job : (CRAFT_JOBS[b.kind] ?? 'Trader');
     return 'Laborer';
   }
 
@@ -972,11 +977,12 @@ export class Population {
       this.request(i, this.shopStand(i, b), Goal.Work);
       return true;
     }
-    if (shop.recipe < 0) {
+    if (shop.recipe === -1) {
       this.task[i] = Task.Trade;
       this.request(i, this.shopStand(i, b), Goal.Work);
       return true;
     }
+    if (shop.recipe === -2) return this.planQueue(i, b);
     const rec = RECIPES[shop.recipe];
     // 1. Carry finished goods to storage when there is a load, or when work has stopped.
     if ((shop.output >= CARRY || (shop.output >= 1 && shop.input < rec.inAmt)) && !this.penBusy(b, Task.CraftCollect, i)) {
@@ -1002,6 +1008,58 @@ export class Population {
           this.reserved[i] = n;
           this.taskTile[i] = from;
           this.carryItem[i] = rec.input;
+          this.task[i] = Task.CraftFetch;
+          this.request(i, from, Goal.Work);
+          return true;
+        }
+      }
+    }
+    this.task[i] = Task.None;
+    this.taskSite[i] = -1;
+    return false;
+  }
+
+  /** A queue workshop: carry out what is made, make what is queued, or fetch what it needs. */
+  private planQueue(i: number, b: Building): boolean {
+    const c = this.colony;
+    const shop = b.shop!;
+    const madeTotal = shop.made.reduce((a, v) => a + v, 0);
+    const ready = (k: number): boolean => Object.entries(CRAFTS[k].inputs).every(([it, n]) => shop.stock[Number(it)] >= (n as number));
+    const queued: number[] = [];
+    for (let k = 0; k < CRAFTS.length; k++) if (shop.queue[k] > 0 && CRAFTS[k].kind === b.kind && c.craftOpen(k)) queued.push(k);
+    const workable = queued.find(ready);
+    // 1. Carry finished goods out when there is a load, or when work has stopped.
+    if ((madeTotal >= CARRY || (madeTotal >= 1 && workable === undefined)) && !this.penBusy(b, Task.CraftCollect, i)) {
+      this.task[i] = Task.CraftCollect;
+      this.request(i, this.shopStand(i, b), Goal.Work);
+      return true;
+    }
+    // 2. Make the first thing in the queue there are materials for.
+    if (workable !== undefined) {
+      this.craftJob[i] = workable;
+      this.task[i] = Task.CraftWork;
+      this.request(i, this.shopStand(i, b), Goal.Work);
+      return true;
+    }
+    // 3. Fetch what the queue is short of, first things first.
+    if (queued.length && !this.penBusy(b, Task.CraftFetch, i) && !this.penBusy(b, Task.CraftStock, i)) {
+      for (const k of queued) {
+        const cr = CRAFTS[k];
+        for (const [key, per] of Object.entries(cr.inputs)) {
+          const it = Number(key) as Item;
+          const want = Math.min(SHOP_INPUT_CAP, (per as number) * Math.min(shop.queue[k], 4));
+          const short = want - shop.stock[it];
+          if (short <= 0) continue;
+          const spare = isFood(it) ? c.foodTotal() - this.aliveCount * 3 : Infinity;
+          const src = c.findItem(this.x[i], this.y[i], (t) => t === it, true);
+          const from = src >= 0 ? src : c.findItem(this.x[i], this.y[i], (t) => t === it, false);
+          if (from < 0) break; // can't make this one yet; try the next in the queue
+          const n = Math.min(CARRY * 2, Math.max(short, per as number), c.itemAmt[from] - c.outgoing[from], Math.floor(spare));
+          if (n <= 0) break;
+          c.reservePickup(from, n);
+          this.reserved[i] = n;
+          this.taskTile[i] = from;
+          this.carryItem[i] = it;
           this.task[i] = Task.CraftFetch;
           this.request(i, from, Goal.Work);
           return true;
@@ -1233,7 +1291,8 @@ export class Population {
           return;
         }
         if (this.task[i] === Task.CraftStock) {
-          shop.input += this.carryAmt[i];
+          if (shop.recipe === -2) shop.stock[this.carryItem[i]] += this.carryAmt[i];
+          else shop.input += this.carryAmt[i];
           this.carryAmt[i] = 0;
           this.carryItem[i] = Item.None;
           this.task[i] = Task.None;
@@ -1244,6 +1303,36 @@ export class Population {
           // Reading and copying at the desk, or experiments at the bench.
           this.activity[i] = Activity.Working;
           this.timer[i] = (STUDY_SECONDS * this.rng.range(0.9, 1.1)) / (this.skill(i, 'study') * (0.9 + 0.25 * (b.plan?.quality ?? 0.4)));
+          return;
+        }
+        if (shop.recipe === -2) {
+          if (this.task[i] === Task.CraftCollect) {
+            let best = 0;
+            for (let it = 1; it < shop.made.length; it++) if (shop.made[it] > shop.made[best]) best = it;
+            const n = Math.min(Math.floor(shop.made[best]), CARRY * 2);
+            shop.made[best] -= n;
+            this.task[i] = Task.None;
+            if (n > 0) {
+              this.carryItem[i] = best;
+              this.carryAmt[i] = n;
+              if (this.continueCarry(i)) return;
+            }
+            this.rest(i, 0.5);
+            return;
+          }
+          const k = this.craftJob[i];
+          const cr = k >= 0 ? CRAFTS[k] : null;
+          if (!cr || shop.queue[k] <= 0 || !Object.entries(cr.inputs).every(([it, n]) => shop.stock[Number(it)] >= (n as number))) {
+            this.craftJob[i] = -1;
+            this.task[i] = Task.None;
+            this.rest(i, 1);
+            return;
+          }
+          // The materials go into the piece now, and it comes off the queue.
+          for (const [it, n] of Object.entries(cr.inputs)) shop.stock[Number(it)] -= n as number;
+          shop.queue[k]--;
+          this.activity[i] = Activity.Working;
+          this.timer[i] = (cr.seconds * this.rng.range(0.9, 1.1)) / (this.skill(i, 'crafting') * (0.9 + 0.25 * (b.plan?.quality ?? 0.4)));
           return;
         }
         const rec = RECIPES[shop.recipe];
@@ -1317,6 +1406,11 @@ export class Population {
     if (this.task[i] === Task.CraftWork || this.task[i] === Task.Trade) {
       const b = c.buildingById(this.taskSite[i]);
       if (this.task[i] === Task.CraftWork && b?.shop && b.shop.recipe >= 0) b.shop.output += RECIPES[b.shop.recipe].outAmt;
+      else if (this.task[i] === Task.CraftWork && b?.shop && b.shop.recipe === -2 && this.craftJob[i] >= 0) {
+        const cr = CRAFTS[this.craftJob[i]];
+        b.shop.made[cr.output] += cr.outAmt;
+        this.craftJob[i] = -1;
+      }
       else if (this.task[i] === Task.CraftWork && b && isStudyKind(b.kind)) c.research.add(STUDY_POINTS * (b.kind === 'lab' ? 2 : 1));
       this.task[i] = Task.None;
       this.rest(i, 0.5);
@@ -1422,6 +1516,8 @@ export class Population {
       this.taskAnimal[i] = -1;
       const carry = Math.min(meat, CARRY * 2);
       if (meat > carry) c.drop(t, Item.Meat, meat - carry);
+      // The hide is left for the haulers, for the tannery.
+      if (spec.meat >= 6) c.drop(t, Item.Hide, a.isAdult(id) ? Math.max(1, Math.round(spec.meat / 6)) : 1);
       this.carryItem[i] = Item.Meat;
       this.carryAmt[i] = carry;
       if (!this.continueCarry(i)) this.rest(i, 0.5);
@@ -1683,6 +1779,7 @@ export class Population {
   /** Someone dies: what they held is dropped, their bed and job freed. */
   /** Drops what they were doing (a task, a claim, reserved goods), keeping what they carry. */
   dropTask(i: number): void {
+    this.refundCraft(i);
     const t = this.taskTile[i];
     if (t >= 0 && this.colony.claimedBy[t] === i) this.colony.claimedBy[t] = -1;
     this.releaseReservation(i);
@@ -1691,6 +1788,17 @@ export class Population {
     this.taskTile[i] = -1;
     this.paths[i] = null;
     this.fightTarget[i] = -1;
+  }
+
+  /** A piece left half-made goes back on the queue, its materials back on the bench. */
+  private refundCraft(i: number): void {
+    const k = this.craftJob[i];
+    this.craftJob[i] = -1;
+    if (k < 0 || this.task[i] !== Task.CraftWork || this.activity[i] !== Activity.Working) return;
+    const b = this.colony.buildingById(this.taskSite[i]);
+    if (!b?.shop || b.shop.recipe !== -2) return;
+    for (const [it, n] of Object.entries(CRAFTS[k].inputs)) b.shop.stock[Number(it)] += n as number;
+    b.shop.queue[k]++;
   }
 
   /** Puts down what they carry where they stand. */
@@ -1703,6 +1811,7 @@ export class Population {
   kill(i: number, cause: string, left = false): void {
     if (!this.alive[i]) return;
     const c = this.colony;
+    this.refundCraft(i);
     this.releaseReservation(i);
     this.releaseAnimal(i);
     const t = this.taskTile[i];

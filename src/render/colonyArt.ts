@@ -1,6 +1,6 @@
 import { gradeCanvas } from '../core/palette';
 import { Texture } from 'pixi.js';
-import { Item } from '../sim/items';
+import { ITEM_COUNT, Item } from '../sim/items';
 
 /** Pixel art for goods: piles in four sizes for stockpiles, a small bundle for carrying. */
 
@@ -87,6 +87,25 @@ function eggs(px: Px, x: number, y: number): void {
   draw(px, x + 1, y, ['a.b.', 'abab'], { a: '#f0e8d8', b: '#d8b890' });
 }
 
+/** Small pictures for the crafted and raw goods, at most 6 x 5. */
+const SMALL: Partial<Record<Item, [string[], Record<string, string>]>> = {
+  [Item.Straw]: [['a.b.a.', 'babab.', 'ccccc.', 'abab.a'], { a: '#e0cc80', b: '#b89a48', c: '#8a6a2a' }],
+  [Item.Hide]: [['a...a', 'abbba', '.bcb.', 'abbba'], { a: '#7a5432', b: '#b08458', c: '#c8986a' }],
+  [Item.Leather]: [['aaaab', 'accab', 'aaabb', 'ddddd'], { a: '#8a5a30', b: '#5a3a1a', c: '#b07a48', d: '#3e2a1a' }],
+  [Item.Ore]: [['.aa.', 'abca', 'abbc', '.aa.'], { a: '#4a4440', b: '#7a706a', c: '#b8784a' }],
+  [Item.Iron]: [['.aaab', 'acccb', 'ddddd'], { a: '#9a9aa4', b: '#5a5a62', c: '#c8c8d0', d: '#3a3a42' }],
+  [Item.Clay]: [['.aa.', 'abba', 'aaaa'], { a: '#7a4a30', b: '#a86a48' }],
+  [Item.Bricks]: [['aab', 'ccc', 'aba', 'ccc'], { a: '#a8603e', b: '#8e4e30', c: '#4a3026' }],
+  [Item.WoodSword]: [['....a', '...a.', 'c.a..', '.c...', 'c.c..'], { a: '#c8a070', c: '#5a3a20' }],
+  [Item.Spear]: [['....a', '...b.', '..b..', '.b...', 'b....'], { a: '#c8c8d0', b: '#8a6038' }],
+  [Item.Bow]: [['.ab', 'a.b', 'a.b', 'a.b', '.ab'], { a: '#8a6038', b: '#e8e0d0' }],
+  [Item.IronSword]: [['....a', '...a.', 'c.a..', '.c...', 'c.c..'], { a: '#e8e8f0', c: '#6a4a2c' }],
+  [Item.LeatherArmor]: [['a..a', 'abba', 'abba', 'aaaa'], { a: '#8a5a30', b: '#b07a48' }],
+  [Item.IronArmor]: [['a..a', 'abba', 'abba', 'aaaa'], { a: '#5a5a62', b: '#b8b8c0' }],
+  [Item.StrawBed]: [['abbbbb', 'abbbbb', 'cccccc'], { a: '#e8e0d0', b: '#d8c070', c: '#6a4a2a' }],
+  [Item.WoolBed]: [['abbbbb', 'abbbbb', 'cccccc', 'c....c'], { a: '#f0ece0', b: '#7a4034', c: '#4a2e1a' }],
+};
+
 function basket(px: Px, x: number, y: number, fruit: string[]): void {
   for (let dx = 0; dx < 6; dx++) {
     px(x + dx, y + 2, '#8a6a3a');
@@ -131,6 +150,10 @@ function pileTexture(it: Item, level: number): Texture {
       else if (it === Item.Wool) wool(px, Math.min(x, 10), y + 1);
       else if (it === Item.Ale) barrel(px, Math.min(x, 10), y);
       else if (it === Item.Cloth) cloth(px, Math.min(x, 9), y + 1);
+      else if (SMALL[it]) {
+        const [rows, col] = SMALL[it]!;
+        draw(px, Math.min(x, 16 - rows[0].length), y + 1, rows, col);
+      }
     }
   });
 }
@@ -158,6 +181,7 @@ function carryTexture(it: Item): Texture {
     else if (it === Item.Ale) barrel(px, 1, -1);
     else if (it === Item.Cloth) cloth(px, 0, 0);
     else if (it === Item.Vegetables) basket(px, 0, 0, ['#6a8a4a', '#c86a2a']);
+    else if (SMALL[it]) draw(px, 0, 0, SMALL[it]![0], SMALL[it]![1]);
     else basket(px, 0, 0, it === Item.Berries ? ['#b02a3a', '#d04050'] : ['#e0802a', '#e8c040']);
   });
 }
@@ -172,7 +196,7 @@ export function goodsArt(): GoodsArt {
   if (cached) return cached;
   const piles: Texture[][] = [];
   const carries: Texture[] = [];
-  for (let it = Item.Wood; it <= Item.Cloth; it++) {
+  for (let it = Item.Wood; it < ITEM_COUNT; it++) {
     piles[it] = [0, 1, 2, 3].map((l) => pileTexture(it, l));
     carries[it] = carryTexture(it);
   }

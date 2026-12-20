@@ -6,9 +6,13 @@ import { type Door, MACHINE_NAMES, MAX_DOORS, type RoomPlan, defaultDoor, doorPr
 import { DAY_SECONDS, Season } from './time';
 
 export type ZoneKind = 'logging' | 'gathering' | 'quarry' | 'farm' | 'fishing';
-export type SiteKind = 'house' | 'torch' | 'well' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab';
+export type SiteKind = 'house' | 'torch' | 'well' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'carpenter' | 'tannery' | 'smithy' | 'kiln';
 /** Buildings with workers inside: workshops and the trading post. */
-export const SHOP_KINDS: readonly SiteKind[] = ['trade', 'brewery', 'weaver', 'watch', 'jail', 'library', 'lab'];
+export const SHOP_KINDS: readonly SiteKind[] = ['trade', 'brewery', 'weaver', 'watch', 'jail', 'library', 'lab', 'carpenter', 'tannery', 'smithy', 'kiln'];
+/** Workshops that make what the player queues up, from a list. */
+export type QueueKind = 'carpenter' | 'tannery' | 'smithy' | 'kiln';
+export const QUEUE_KINDS: readonly QueueKind[] = ['carpenter', 'tannery', 'smithy', 'kiln'];
+export const isQueueKind = (k: string): k is QueueKind => (QUEUE_KINDS as readonly string[]).includes(k);
 /** One-tile structures with no walls or door: torches and wells. */
 export const isPropKind = (k: string): boolean => k === 'torch' || k === 'well';
 /** Where scholars make knowledge. */
@@ -140,10 +144,46 @@ export const RECIPES: Recipe[] = [
 ];
 export const SHOP_INPUT_CAP = 24;
 
+/** Something a queue workshop can make, when the player asks for it. */
+export interface Craft {
+  kind: SiteKind;
+  inputs: Partial<Record<Item, number>>;
+  output: Item;
+  outAmt: number;
+  seconds: number;
+  /** A research unlock it waits for, if any. */
+  needs?: string;
+  verb: string;
+  note: string;
+}
+export const CRAFTS: Craft[] = [
+  { kind: 'carpenter', inputs: { [Item.Wood]: 2 }, output: Item.WoodSword, outAmt: 1, seconds: 40, verb: 'Carving a wooden sword', note: 'A soldier\'s first weapon' },
+  { kind: 'carpenter', inputs: { [Item.Wood]: 3 }, output: Item.Spear, outAmt: 1, seconds: 45, needs: 'spear', verb: 'Shaping a spear', note: 'Long reach; good against beasts' },
+  { kind: 'carpenter', inputs: { [Item.Wood]: 2, [Item.Wool]: 1 }, output: Item.Bow, outAmt: 1, seconds: 70, needs: 'bow', verb: 'Making a bow', note: 'Shoots from a distance' },
+  { kind: 'carpenter', inputs: { [Item.Straw]: 6, [Item.Wood]: 1 }, output: Item.StrawBed, outAmt: 1, seconds: 35, verb: 'Stuffing a straw bed', note: 'Better than sleeping on the floor' },
+  { kind: 'carpenter', inputs: { [Item.Wood]: 4, [Item.Wool]: 3 }, output: Item.WoolBed, outAmt: 1, seconds: 90, verb: 'Building a wool bed', note: 'A wooden frame and a wool mattress' },
+  { kind: 'tannery', inputs: { [Item.Hide]: 2 }, output: Item.Leather, outAmt: 1, seconds: 60, verb: 'Tanning leather', note: 'From hides of slaughtered or hunted animals' },
+  { kind: 'tannery', inputs: { [Item.Leather]: 3 }, output: Item.LeatherArmor, outAmt: 1, seconds: 90, verb: 'Stitching leather armour', note: 'Light armour for soldiers' },
+  { kind: 'smithy', inputs: { [Item.Ore]: 2, [Item.Wood]: 2 }, output: Item.Iron, outAmt: 1, seconds: 60, verb: 'Smelting iron', note: 'Ore from a quarry on iron deposits' },
+  { kind: 'smithy', inputs: { [Item.Iron]: 2, [Item.Wood]: 1 }, output: Item.IronSword, outAmt: 1, seconds: 100, needs: 'ironSword', verb: 'Forging a sword', note: 'A real blade' },
+  { kind: 'smithy', inputs: { [Item.Iron]: 4, [Item.Leather]: 1 }, output: Item.IronArmor, outAmt: 1, seconds: 150, needs: 'ironArmor', verb: 'Forging armour', note: 'Mail and plates on leather' },
+  { kind: 'kiln', inputs: { [Item.Clay]: 3, [Item.Wood]: 1 }, output: Item.Bricks, outAmt: 4, seconds: 60, verb: 'Firing bricks', note: 'Clay from a quarry on clay soil' },
+];
+/** Who works each queue workshop. */
+export const CRAFT_JOBS: Partial<Record<SiteKind, string>> = { carpenter: 'Carpenter', tannery: 'Tanner', smithy: 'Smith', kiln: 'Brickmaker' };
+/** The research a workshop needs before it can be built. */
+export const SHOP_UNLOCKS: Partial<Record<SiteKind, string>> = { tannery: 'tannery', smithy: 'smithy', kiln: 'kiln', lab: 'lab' };
+
 /** A workshop's or the trading post's crew and stock. */
 export interface Shop {
-  /** Index into RECIPES, or -1 for the trading post. */
+  /** Index into RECIPES, -1 for the trading post, -2 for a queue workshop. */
   recipe: number;
+  /** Queue workshops: how many more of each craft (index into CRAFTS) the player wants. */
+  queue: number[];
+  /** Queue workshops: materials at the benches, by item. */
+  stock: number[];
+  /** Queue workshops: finished goods waiting to be carried out, by item. */
+  made: number[];
   wanted: number;
   workers: number[];
   /** Raw materials at the benches. */
@@ -224,6 +264,10 @@ export const BUILDINGS: Record<SiteKind, BuildingSpec> = {
   library: { name: 'Library', minW: 3, minH: 3, maxW: 8, maxH: 8, costPerTile: { [Item.Wood]: 1.75, [Item.Stone]: 0.5 }, workPerTile: 22 },
   lab: { name: 'Laboratory', minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 1.25, [Item.Stone]: 1.5 }, workPerTile: 28 },
   jail: { name: 'Jail', minW: 3, minH: 3, maxW: 8, maxH: 8, costPerTile: { [Item.Wood]: 0.75, [Item.Stone]: 2 }, workPerTile: 26 },
+  carpenter: { name: "Carpenter's workshop", minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 1.75, [Item.Stone]: 0.25 }, workPerTile: 20 },
+  tannery: { name: 'Tannery', minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 0.5 }, workPerTile: 20 },
+  smithy: { name: 'Smithy', minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 1, [Item.Stone]: 1.75 }, workPerTile: 28 },
+  kiln: { name: 'Brick kiln', minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 0.75, [Item.Stone]: 2 }, workPerTile: 26 },
 };
 
 /** Extra materials per tile for furnishing a room better. */
@@ -379,6 +423,12 @@ export class Colony {
 
   /** What has been researched, and what is being. */
   readonly research = new Research();
+
+  /** Can this craft be made yet (its research done)? */
+  craftOpen(k: number): boolean {
+    const n = CRAFTS[k].needs;
+    return !n || this.research.unlocked(n);
+  }
 
   constructor(readonly map: TileMap) {
     this.W = map.width;
@@ -887,6 +937,8 @@ export class Colony {
     if (kind === 'fishing') return this.isShore(i) && !this.fishFrozen() ? { item: Item.Fish, amount: 2, seconds: 55, removes: false } : null;
     if (kind === 'farm') return null;
     const f = this.map.feature[i] as Feature;
+    // Bare clay soil in a quarry is dug for clay.
+    if (!f && kind === 'quarry' && this.map.ground[i] === Ground.Clay) return { item: Item.Clay, amount: 3, seconds: 16, removes: false };
     if (!f) return null;
     const ripe = this.season === Season.Summer || this.season === Season.Autumn || this.map.biome.winter < 0.1;
     const grown = this.regrowDay[i] <= this.today;
@@ -906,6 +958,7 @@ export class Colony {
     if (kind === 'quarry') {
       if (f === Feature.Boulder) return { item: Item.Stone, amount: 5, seconds: 20, removes: this.uses[i] >= 2 };
       if (f === Feature.StoneDeposit) return { item: Item.Stone, amount: 4, seconds: 18, removes: false };
+      if (f === Feature.IronDeposit) return { item: Item.Ore, amount: 3, seconds: 26, removes: false };
       return null;
     }
     return null;
@@ -933,7 +986,7 @@ export class Colony {
     for (let y = z.y; y < z.y + z.h; y++) {
       for (let x = z.x; x < z.x + z.w; x++) {
         const i = y * this.W + x;
-        if (this.claimedBy[i] >= 0 || (!this.map.feature[i] && z.kind !== 'fishing')) continue;
+        if (this.claimedBy[i] >= 0 || (!this.map.feature[i] && z.kind !== 'fishing' && !(z.kind === 'quarry' && this.map.ground[i] === Ground.Clay))) continue;
         if (!this.harvestYield(i, z.kind)) continue;
         const d = (x - fromX) ** 2 + (y - fromY) ** 2;
         if (d < bestD) {
@@ -997,8 +1050,18 @@ export class Colony {
     const lay: HouseLayout = plan ?? { door: { x: s.x, y: s.y }, beds: [], hearth: null, table: null };
     let shop: Shop | null = null;
     if (isShopKind(s.kind)) {
-      const recipe = RECIPES.findIndex((rc) => rc.kind === s.kind);
-      shop = { recipe, wanted: s.kind === 'jail' ? 0 : s.kind === 'watch' ? 2 : 1, workers: [], input: 0, output: 0, stations: lay.stations ?? [] };
+      const recipe = isQueueKind(s.kind) ? -2 : RECIPES.findIndex((rc) => rc.kind === s.kind);
+      shop = {
+        recipe,
+        wanted: s.kind === 'jail' ? 0 : s.kind === 'watch' ? 2 : 1,
+        workers: [],
+        input: 0,
+        output: 0,
+        stations: lay.stations ?? [],
+        queue: CRAFTS.map(() => 0),
+        stock: new Array<number>(ITEM_COUNT).fill(0),
+        made: new Array<number>(ITEM_COUNT).fill(0),
+      };
     }
     let pen: Pen | null = null;
     if (s.kind === 'pen') {
@@ -1093,6 +1156,8 @@ export class Colony {
       this.growth[i] = 0;
       this.weeds[i] = 0;
       this.cropVersion++;
+      // Wheat leaves its stalks: straw for beds, bundled and left for the haulers.
+      if (spec.item === Item.Grain) this.drop(i, Item.Straw, Math.max(1, Math.round(amount * 0.5)));
       return { item: spec.item, amount, landChanged: false };
     }
     this.cropVersion++;

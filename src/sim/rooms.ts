@@ -53,7 +53,9 @@ export interface RoomPlan {
 
 export const FURNISH_NAMES = ['Plain', 'Comfortable', 'Fine'];
 /** Rooms that can be furnished better (not storehouses or jails). */
-export const furnishable = (kind: string): boolean => kind === 'house' || kind === 'brewery' || kind === 'weaver' || kind === 'trade' || kind === 'watch' || kind === 'library' || kind === 'lab';
+export const furnishable = (kind: string): boolean =>
+  kind === 'house' || kind === 'brewery' || kind === 'weaver' || kind === 'trade' || kind === 'watch' || kind === 'library' || kind === 'lab' ||
+  kind === 'carpenter' || kind === 'tannery' || kind === 'smithy' || kind === 'kiln';
 /** What a machine is called in each kind of building. */
 export const MACHINE_NAMES: Record<string, [string, string]> = {
   brewery: ['vat', 'vats'],
@@ -63,6 +65,10 @@ export const MACHINE_NAMES: Record<string, [string, string]> = {
   jail: ['cell', 'cells'],
   library: ['desk', 'desks'],
   lab: ['lab table', 'lab tables'],
+  carpenter: ['workbench', 'workbenches'],
+  tannery: ['tanning vat', 'tanning vats'],
+  smithy: ['anvil', 'anvils'],
+  kiln: ['brick mould', 'brick moulds'],
 };
 export const MAX_DOORS = 3;
 
@@ -197,7 +203,7 @@ export function planRoom(c: RoomChoice): RoomPlan {
 
   // ---- the hearth: middle of the wall farthest from the doors ----
   let hearth: RoomPlan['hearth'] = null;
-  const wantsHearth = (kind === 'house' && area >= 12) || kind === 'brewery' || (kind === 'watch' && area >= 12);
+  const wantsHearth = (kind === 'house' && area >= 12) || kind === 'brewery' || kind === 'smithy' || kind === 'kiln' || (kind === 'watch' && area >= 12);
   if (wantsHearth) {
     let best: { x: number; y: number; facing: Facing } | null = null;
     let bestS = -Infinity;

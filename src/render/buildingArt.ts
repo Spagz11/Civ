@@ -585,6 +585,149 @@ function weaponRack(p: Pix, tileX: number, tileY: number, facing: Facing, seed: 
   }
 }
 
+/** A carpenter's bench: thick planks, a vise, a saw and a mallet, shavings below. */
+function workbench(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
+  const W = 26;
+  const put = placer(p, tileX, tileY, facing, W);
+  for (let v = 0; v < 13; v++) {
+    for (let u = 0; u < W; u++) {
+      let c: number;
+      if (u === 0 || u === W - 1 || v === 0 || v === 12) c = OUTLINE;
+      else if (v >= 10) c = u < 3 || u > W - 4 ? 0x3e2a18 : 0x553a22; // front face and legs
+      else {
+        c = v % 3 === 0 ? 0x6a4a2c : 0xa47c4e;
+        if (hash2(u >> 2, v, seed) < 0.2) c = mul(c, 0.9);
+      }
+      put(u, v, c);
+    }
+  }
+  // The vise on the right end.
+  for (let v = 7; v < 14; v++) for (let u = W - 7; u < W - 2; u++) put(u, v, v === 13 || u === W - 7 ? OUTLINE : 0x4a4642);
+  // A saw lying on the top.
+  for (let k = 0; k < 11; k++) {
+    put(3 + k, 3, 0xb8b4a8);
+    put(3 + k, 4, k % 2 ? 0x8a8478 : 0xb8b4a8);
+  }
+  for (let k = 0; k < 3; k++) put(14 + k, 3 + (k > 1 ? 1 : 0), 0x7a4a24);
+  // A mallet.
+  for (let k = 0; k < 6; k++) put(16 + k, 7, 0x8a6440);
+  for (let v = 5; v < 10; v++) for (let u = 13; u < 16; u++) put(u, v, u === 13 || v === 5 || v === 9 ? OUTLINE : 0x9a7048);
+  // Shavings on the floor in front.
+  for (let k = 0; k < 14; k++) {
+    const u = Math.floor(hash2(k, 1, seed) * (W - 4)) + 2;
+    const v = 14 + Math.floor(hash2(k, 2, seed) * 5);
+    put(u, v, hash2(k, 3, seed) < 0.5 ? 0xd8b878 : 0xc09a5a);
+  }
+}
+
+/** A stone tanning pit with brown liquor, and a hide stretched on a frame above it. */
+function tanningVat(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
+  const W = 26;
+  const put = placer(p, tileX, tileY, facing, W);
+  for (let v = 0; v < 18; v++) {
+    for (let u = 0; u < W; u++) {
+      let c: number;
+      const edge = u === 0 || u === W - 1 || v === 0 || v === 17;
+      const rim = u < 3 || u > W - 4 || v < 3 || v > 14;
+      if (edge) c = OUTLINE;
+      else if (rim) c = mul(0x7a746a, 0.85 + hash2(u >> 2, v >> 2, seed) * 0.3);
+      else {
+        c = (u + v) % 5 === 0 ? 0x6a4420 : 0x4a2e14;
+        if (hash2(u, v, seed + 7) < 0.06) c = 0x8a6a3a;
+      }
+      put(u, v, c);
+    }
+  }
+  // A hide hung on a frame across the back of the pit.
+  for (let u = 2; u < W - 2; u++) put(u, 2, 0x5a3e26);
+  for (let v = 3; v < 9; v++) {
+    for (let u = 6; u < W - 6; u++) {
+      const ragged = (u === 6 || u === W - 7) && v % 2 === 0;
+      if (!ragged) put(u, v, v === 8 ? 0x7a5432 : (u + v) % 4 === 0 ? 0xb08458 : 0xc8986a);
+    }
+  }
+}
+
+/** An anvil on a stump, with a hammer and a quenching bucket. */
+function anvil(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
+  const W = 26;
+  const put = placer(p, tileX, tileY, facing, W);
+  // The stump.
+  putOval(put, 11, 11, 7, 6, (_dx, _dy, r) => (r > 0.85 ? OUTLINE : r > 0.65 ? 0x5a3e26 : Math.floor(r * 6) % 2 ? 0x9a7650 : 0x86643e));
+  // The anvil: a waisted block with a horn.
+  for (let v = 6; v < 15; v++) {
+    for (let u = 3; u < 20; u++) {
+      const waist = v > 8 && v < 12 && (u < 8 || u > 15);
+      const horn = u < 7 && (v < 9 || v > 11);
+      if (waist || horn) continue;
+      const edge = u === 3 || u === 19 || v === 6 || v === 14 || (u === 7 && (v < 9 || v > 11)) || (u === 8 && v > 8 && v < 12) || (u === 15 && v > 8 && v < 12);
+      put(u, v, edge ? OUTLINE : v < 9 ? 0x8a8a90 : 0x4a4a52);
+    }
+  }
+  for (let u = 9; u < 18; u++) put(u, 7, 0xb8bcc4); // the lit face
+  // A bucket of water.
+  putOval(put, 22, 17, 3.5, 3.5, (dx, dy, r) => (r > 0.8 ? OUTLINE : r > 0.62 ? 0x6a4a2c : hash2(Math.floor(dx * 5), Math.floor(dy * 5), seed) < 0.2 ? 0x6a8aa8 : 0x3a5a78));
+}
+
+/** A low table for moulding bricks, with rows of them drying alongside. */
+function brickMould(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
+  const W = 26;
+  const put = placer(p, tileX, tileY, facing, W);
+  for (let v = 0; v < 9; v++) for (let u = 0; u < W; u++) put(u, v, u === 0 || u === W - 1 || v === 0 || v === 8 ? OUTLINE : v === 7 ? 0x553a22 : 0x8a6440);
+  // A lump of wet clay and the wooden mould.
+  putOval(put, 7, 4, 4, 2.5, (dx, dy, r) => (r > 0.85 ? 0x4a3020 : dx + dy < 0 ? 0xa86a48 : 0x8a5438));
+  for (let v = 2; v < 7; v++) for (let u = 14; u < 22; u++) put(u, v, u === 14 || u === 21 || v === 2 || v === 6 ? 0x3e2a18 : 0x9a5a3a);
+  // Bricks drying in rows in front.
+  for (let row = 0; row < 2; row++) {
+    for (let k = 0; k < 5; k++) {
+      const u0 = 1 + k * 5;
+      const v0 = 11 + row * 4;
+      const c = hash2(k, row, seed) < 0.5 ? 0xa8603e : 0x9a5434;
+      for (let v = 0; v < 3; v++) for (let u = 0; u < 4; u++) put(u0 + u, v0 + v, v === 2 || u === 3 ? mul(c, 0.7) : c);
+    }
+  }
+}
+
+/** The smith's forge on the hearth: glowing coals and a pair of bellows. */
+function forge(p: Pix, tileX: number, tileY: number, facing: Facing): void {
+  const put = placer(p, tileX, tileY, facing, 26);
+  putOval(put, 13, 5, 6, 3.5, (dx, dy, r) => (r > 0.8 ? 0x2a1c14 : r < 0.4 ? 0xffd070 : (dx * 7 + dy * 3) % 2 > 0 ? 0xe86a18 : 0xb83a10));
+  for (let v = 10; v < 16; v++) for (let u = 19; u < 26; u++) put(u, v, u === 19 || u === 25 || v === 10 || v === 15 ? OUTLINE : v % 2 ? 0x6a4a2c : 0x5a3a20);
+}
+
+/** A domed brick kiln built over the hearth. */
+function kilnDome(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
+  const put = placer(p, tileX, tileY, facing, 26);
+  putOval(put, 13, 7, 12, 8.5, (dx, dy, r) => {
+    if (r > 0.9) return OUTLINE;
+    const row = Math.floor((dy + 1) * 6);
+    const col = Math.floor((dx + 1) * 6 + (row % 2) * 0.5);
+    const mortar = Math.floor((dy + 1) * 24) % 4 === 0;
+    let c = mortar ? 0x4a3026 : mul(0xa05a3a, 0.8 + hash2(col, row, seed) * 0.35);
+    if (dx + dy < -0.6 && !mortar) c = mul(c, 1.15);
+    return c;
+  });
+  // The fire mouth, glowing.
+  for (let v = 9; v < 15; v++) for (let u = 10; u < 17; u++) put(u, v, v === 9 || u === 10 || u === 16 ? OUTLINE : v > 12 ? 0x2a1c14 : hash2(u, v, seed) < 0.5 ? 0xe8822a : 0xb8401a);
+}
+
+/** Sawn planks and logs stacked in a corner. */
+function lumber(p: Pix, x: number, y: number, seed: number): void {
+  for (let k = 0; k < 4; k++) {
+    for (let v = 0; v < 3; v++) for (let u = 0; u < 14; u++) p.set(x + u, y + k * 3 + v, u === 0 || u === 13 || v === 2 ? OUTLINE : mul(0xb08a5c, 0.85 + hash2(k, u >> 3, seed) * 0.3));
+  }
+}
+
+/** Finished bricks in a stack. */
+function brickStack(p: Pix, x: number, y: number, seed: number): void {
+  for (let r = 0; r < 4; r++) {
+    for (let k = 0; k < 3; k++) {
+      const c = hash2(k, r, seed) < 0.5 ? 0xa8603e : 0x8e4e30;
+      for (let v = 0; v < 3; v++) for (let u = 0; u < 4; u++) p.set(x + k * 5 + u + (r % 2) * 2, y + r * 3 + v, v === 2 || u === 3 ? OUTLINE : c);
+    }
+  }
+}
+
 /** A copper brewing kettle over the hearth's fire. */
 function kettle(p: Pix, tileX: number, tileY: number, facing: Facing): void {
   const put = placer(p, tileX, tileY, facing, 26);
@@ -904,7 +1047,7 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
   const W = r.w * T;
   const H = r.h * T;
   const floor = new Pix(W, H);
-  if (kind === 'brewery' || kind === 'jail' || kind === 'store' || kind === 'lab') flagstoneFloor(floor, W, H, seed);
+  if (kind === 'brewery' || kind === 'jail' || kind === 'store' || kind === 'lab' || kind === 'smithy' || kind === 'kiln' || kind === 'tannery') flagstoneFloor(floor, W, H, seed);
   else plankFloor(floor, W, H, rot === 1 || rot === 3, seed);
   // The walls throw a soft shadow onto the floor along their inner side.
   for (let y = 0; y < H; y++) {
@@ -924,6 +1067,8 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
     const [hx, hy] = local(lay.hearth.x, lay.hearth.y);
     hearth(floor, hx, hy, lay.hearth.facing, seed);
     if (kind === 'brewery') kettle(floor, hx, hy, lay.hearth.facing);
+    else if (kind === 'smithy') forge(floor, hx, hy, lay.hearth.facing);
+    else if (kind === 'kiln') kilnDome(floor, hx, hy, lay.hearth.facing, seed);
   }
   for (const st of lay.stations ?? []) {
     const [sx, sy] = local(st.x, st.y);
@@ -933,6 +1078,10 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
     else if (kind === 'watch') weaponRack(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'library') desk(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'lab') labTable(floor, sx, sy, st.facing, seed + sx * 3 + sy);
+    else if (kind === 'carpenter') workbench(floor, sx, sy, st.facing, seed + sx * 3 + sy);
+    else if (kind === 'tannery') tanningVat(floor, sx, sy, st.facing, seed + sx * 3 + sy);
+    else if (kind === 'smithy') anvil(floor, sx, sy, st.facing, seed + sx * 3 + sy);
+    else if (kind === 'kiln') brickMould(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else counter(floor, sx, sy, st.facing, seed);
   }
   for (const q of plan.shelves ?? []) {
@@ -960,6 +1109,8 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
         const ox = fx * T + (fx === 0 ? WT + 1 : fx === r.w - 1 ? T - WT - 15 : 9);
         const oy = fy * T + (fy === 0 ? WT + 1 : fy === r.h - 1 ? T - WT - 15 : 9);
         if (kind === 'weaver') woolPile(floor, ox, oy, fs);
+        else if (kind === 'carpenter') lumber(floor, ox, oy, fs);
+        else if (kind === 'kiln') brickStack(floor, ox, oy, fs);
         else if (kind === 'trade') crates(floor, ox - (fx ? 3 : 0), oy - (fy ? 6 : 0), fs);
         else storageCorner(floor, ox, oy, fs);
         break;

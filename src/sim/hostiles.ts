@@ -616,7 +616,10 @@ export class Hostiles {
     const t = Math.floor(f.y) * W + Math.floor(f.x);
     if (f.lootAmt) this.colony.drop(t, f.loot, f.lootAmt);
     const meat = FOES[f.kind].meat;
-    if (meat) this.colony.drop(t, Item.Meat, meat);
+    if (meat) {
+      this.colony.drop(t, Item.Meat, meat);
+      this.colony.drop(t, Item.Hide, Math.max(1, Math.round(meat / 5)));
+    }
     if (f.kind === FoeKind.Bandit) this.colony.coin += 4 + this.rng.int(0, 8);
     f.hp = 0;
     f.band.slain++;

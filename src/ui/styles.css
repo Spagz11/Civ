@@ -135,7 +135,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .goods-head { background: none; border: none; text-align: left; padding: 4px 6px; color: var(--accent); font-size: 11px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; min-height: 26px; }
 .goods-list { overflow-y: auto; padding: 0 4px 4px; }
 .good { display: flex; align-items: center; gap: 5px; height: 19px; padding: 0 2px; border-top: 1px solid rgba(255,255,255,0.04); }
-.good .n { flex: 1; color: var(--text); }
+.good .n { flex: 1; color: var(--text);; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .good .v { font-weight: 700; font-variant-numeric: tabular-nums; }
 .good.zero { opacity: 0.45; }
 
@@ -178,6 +178,18 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .barrow .pct { width: 32px; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 11px; }
 .meter { height: 5px; background: #0c0a08; border-radius: 2px; overflow: hidden; margin-top: 4px; }
 .meter > div { height: 100%; background: var(--good); }
+.card-sheet.wide { width: min(330px, 46vw); display: flex; flex-direction: column; max-height: calc(100vh - 128px - var(--safe-t) - var(--safe-b)); }
+.card-queue { margin-top: 6px; flex: 1 1 auto; min-height: 70px; overflow-y: auto; border-top: 1px solid var(--hud-edge); -webkit-overflow-scrolling: touch; }
+.qrow { display: flex; align-items: center; gap: 6px; padding: 3px 0; border-bottom: 1px solid rgba(255,255,255,0.05); }
+.qrow .ico { width: 18px; height: 18px; }
+.qrow .qn { flex: 1; min-width: 0; font-size: 12px; line-height: 1.2; }
+.qrow .note { color: var(--muted); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qrow .note.bad { color: #f0a070; }
+.qrow .pm { width: 36px; height: 32px; border: 1px solid var(--hud-edge); background: #241c14; border-radius: 3px; font-size: 17px; font-weight: 700; touch-action: manipulation; }
+.qrow .pm:active { background: #4a3818; }
+.qrow .pm:disabled { opacity: 0.35; }
+.qrow .cnt { min-width: 28px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
+.qrow.locked { opacity: 0.55; }
 .card-btns { display: flex; gap: 4px; margin-top: 7px; flex-wrap: wrap; }
 .btn.small { min-height: 32px; min-width: 36px; padding: 0 10px; font-size: 12px; border-width: 1px; border-radius: 3px; }
 .btn.danger { border-color: #8a3a2a; color: #f0a090; }

@@ -18,7 +18,7 @@ import { fireTextures } from './render/sprites';
 import { ART_SCALE, cartTexture, fireRingTexture, tentTexture } from './render/buildingArt';
 import { TILE } from './render/tileArt';
 import { TerrainRenderer } from './render/terrainRenderer';
-import { BUILDINGS, CROPS, Colony, RECIPES, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isStudyKind, isWalledKind, layoutShop, SHELF_CAPACITY, sitePlan, watchCap, zoneCapacity } from './sim/colony';
+import { BUILDINGS, CRAFTS, CROPS, Colony, RECIPES, SHOP_UNLOCKS, isQueueKind, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isStudyKind, isWalledKind, layoutShop, SHELF_CAPACITY, sitePlan, watchCap, zoneCapacity } from './sim/colony';
 import { BRANCHES, TECHS, type Tech, techById } from './sim/research';
 import { FURNISH_NAMES, MACHINE_NAMES, bedsFor, furnishable, qualityWord } from './sim/rooms';
 import { CaravanRenderer } from './render/caravanRenderer';
@@ -30,13 +30,13 @@ import { personName } from './sim/names';
 import { tileCost } from './sim/pathfinding';
 import { ADULT_AGE, Population } from './sim/population';
 import { DAY_SECONDS, GameClock, Season } from './sim/time';
-import { type CardSpec, Hud, type JobRow, type OrderInfo, type Tool } from './ui/hud';
+import { type CardSpec, Hud, type JobRow, type OrderInfo, type QueueRow, type Tool } from './ui/hud';
 import { toast } from './ui/dom';
 import type { GameSettings } from './ui/startMenu';
 import { Continent } from './world/continent';
 import { generateMap, type TileMap } from './world/mapgen';
 import { RACES } from './world/races';
-import { FEATURE_NAMES, Feature, GROUND_NAMES, isTree, isWalkable } from './world/terrain';
+import { FEATURE_NAMES, Feature, GROUND_NAMES, Ground, isTree, isWalkable } from './world/terrain';
 
 export interface GameHooks {
   onNewGame: () => void;
@@ -161,6 +161,7 @@ export class Game {
         else if (s.kind === 'lab') toast(this.uiRoot, 'The laboratory is finished. Its natural philosopher researches twice as fast as a scholar.', true, 4500);
         else if (s.kind === 'store') toast(this.uiRoot, `The storehouse is finished, with ${b?.plan?.shelves.length ?? 0} shelves. Haulers will fill them first.`, true, 4000);
         else if (s.kind === 'jail') toast(this.uiRoot, `The jail is finished, with ${b?.shop?.stations.length ?? 0} cells.`, true, 4000);
+        else if (b?.shop && b.shop.recipe === -2) toast(this.uiRoot, `The ${BUILDINGS[s.kind].name.toLowerCase()} is finished. Tap it and use + to queue up what to make.`, true, 5000);
         else if (b?.shop) toast(this.uiRoot, `The ${BUILDINGS[s.kind].name.toLowerCase()} is finished. Its worker will start ${RECIPES[b.shop.recipe].verb.toLowerCase()}.`, true, 4500);
         this.pop.assignJobs();
       },
@@ -479,8 +480,11 @@ export class Game {
   // ---------- placing zones and buildings ----------
 
   private setTool(t: Tool | null): void {
-    if (t === 'lab' && !this.colony.research.unlocked('lab')) {
-      toast(this.uiRoot, 'Research Natural philosophy first (Research ▸ Learning) to build a laboratory.');
+    const lock = t ? SHOP_UNLOCKS[t as SiteKind] : undefined;
+    if (lock && !this.colony.research.unlocked(lock)) {
+      const tech = TECHS.find((x) => x.unlocks?.includes(lock));
+      const branch = BRANCHES.find((x) => x.id === tech?.branch)?.name;
+      toast(this.uiRoot, `Research ${tech?.name ?? 'more'} first (Research ▸ ${branch}) to build a ${BUILDINGS[t as SiteKind].name.toLowerCase()}.`);
       t = null;
     }
     this.tool = t;
@@ -577,6 +581,10 @@ export class Game {
       store: 'Storehouse',
       library: 'Library',
       lab: 'Laboratory',
+      carpenter: "Carpenter's workshop",
+      tannery: 'Tannery',
+      smithy: 'Smithy',
+      kiln: 'Brick kiln',
       torch: 'Torch',
       well: 'Well',
       stockpile: 'Stockpile',
@@ -598,13 +606,17 @@ export class Game {
       store: 'Drag out a storehouse, 3×3 to 10×10. Its shelves hold twice what open ground does.',
       library: 'Drag out a library, 3×3 to 8×8. Scholars at its desks make knowledge for research.',
       lab: 'Drag out a laboratory, 3×3 to 7×7. Its natural philosophers research twice as fast as scholars.',
+      carpenter: "Drag out a carpenter's workshop, 3×3 to 7×7. Carpenters make wooden weapons and beds you queue up.",
+      tannery: 'Drag out a tannery, 3×3 to 7×7. Tanners make leather from hides, and leather armour.',
+      smithy: 'Drag out a smithy, 3×3 to 7×7. Smiths smelt iron ore and forge iron weapons and armour.',
+      kiln: 'Drag out a brick kiln, 3×3 to 7×7. Brickmakers fire clay into bricks.',
       torch: 'Tap where the torch should stand. It lights the night.',
       well: 'Tap where the well should go. People drink from it instead of walking to the river.',
       stockpile: 'Drag out an area for storing goods.',
       farm: 'Drag over open, fertile land. Sow in spring, harvest by autumn.',
       logging: 'Drag over forest. Workers fell the trees inside.',
       gathering: 'Drag over berry bushes and fruit trees.',
-      quarry: 'Drag over boulders and stone outcrops.',
+      quarry: 'Drag over boulders, stone outcrops, iron ore or bare clay soil.',
       fishing: 'Drag over a stretch of shore and water.',
       remove: 'Drag over zones, stockpiles or building sites.',
     };
@@ -629,10 +641,10 @@ export class Game {
         const cost = Object.entries(BUILDINGS[t].costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
         const desks = layoutShop(t, r, this.placeRot).stations.length;
         detail = `${size} · ${desks} ${desks === 1 ? MACHINE_NAMES[t][0] : MACHINE_NAMES[t][1]} · ${cost.join(', ')}`;
-      } else if (t === 'trade' || t === 'brewery' || t === 'weaver') {
+      } else if (t === 'trade' || t === 'brewery' || t === 'weaver' || isQueueKind(t)) {
         const cost = Object.entries(BUILDINGS[t].costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
         const benches = layoutShop(t, r, this.placeRot).stations?.length ?? 0;
-        detail = `${size} · ${t === 'trade' ? 'a counter' : `${benches} ${t === 'brewery' ? 'vat' : 'loom'}${benches === 1 ? '' : 's'}`} · ${cost.join(', ')}`;
+        detail = `${size} · ${t === 'trade' ? 'a counter' : `${benches} ${MACHINE_NAMES[t][benches === 1 ? 0 : 1]}`} · ${cost.join(', ')}`;
       } else if (t === 'torch') detail = 'Needs 1 wood';
       else if (t === 'well') detail = 'Needs 8 stone, 3 wood · clean water all year, even when rivers freeze';
       else if (t === 'stockpile') detail = `${size} · holds ${r.w * r.h * 40} goods`;
@@ -640,7 +652,7 @@ export class Game {
       else {
         const n = this.countResources(r, t);
         const cap = Math.max(1, Math.min(30, Math.floor((r.w * r.h) / ZONE_INFO[t].maxPerTiles)));
-        const what = t === 'logging' ? 'trees' : t === 'gathering' ? 'bushes and fruit trees' : t === 'quarry' ? 'stones' : t === 'farm' ? `fields, ${Math.round(this.meanFertility(r) * 100)}% fertile` : 'places to fish';
+        const what = t === 'logging' ? 'trees' : t === 'gathering' ? 'bushes and fruit trees' : t === 'quarry' ? 'stone, ore and clay spots' : t === 'farm' ? `fields, ${Math.round(this.meanFertility(r) * 100)}% fertile` : 'places to fish';
         detail = `${size} · ${n} ${what} · up to ${cap} workers`;
       }
       if (problem && !this.dragFrom) detail = problem;
@@ -683,7 +695,7 @@ export class Game {
         const f = this.map.feature[i] as Feature;
         if (kind === 'logging' && isTree(f)) n++;
         else if (kind === 'gathering' && (f === Feature.BerryBush || f === Feature.FruitTree)) n++;
-        else if (kind === 'quarry' && (f === Feature.Boulder || f === Feature.StoneDeposit)) n++;
+        else if (kind === 'quarry' && (f === Feature.Boulder || f === Feature.StoneDeposit || f === Feature.IronDeposit || (!f && this.map.ground[i] === Ground.Clay))) n++;
         else if (kind === 'farm' && isFarmable(this.map.ground[i])) n++;
         else if (kind === 'fishing' && this.colony.isShore(i)) n++;
       }
@@ -728,7 +740,7 @@ export class Game {
       const s = this.colony.addSite('pen', r, this.placeRot);
       s.species = this.nearestSpecies(r);
       toast(this.uiRoot, `Pen planned for ${SPECIES[s.species].plural.toLowerCase()}. Tap it to pick another animal.`);
-    } else if (t === 'trade' || t === 'brewery' || t === 'weaver' || t === 'watch' || t === 'jail' || t === 'store' || t === 'library' || t === 'lab') {
+    } else if (t === 'trade' || t === 'brewery' || t === 'weaver' || t === 'watch' || t === 'jail' || t === 'store' || t === 'library' || t === 'lab' || isQueueKind(t)) {
       if (t === 'trade' && (this.colony.tradingPost() || this.colony.sites.some((q) => q.kind === 'trade'))) {
         toast(this.uiRoot, 'One trading post is enough: caravans only stop at one.');
         return;
@@ -1180,7 +1192,7 @@ export class Game {
     if (b.kind === 'watch') return watchCap(b);
     if (b.kind === 'jail') return 0;
     if (isStudyKind(b.kind)) return Math.max(1, b.shop.stations.length);
-    return b.shop.recipe < 0 ? 2 : Math.max(1, b.shop.stations.length);
+    return b.shop.recipe === -1 ? 2 : Math.max(1, b.shop.stations.length);
   }
 
   private shopCard(id: number): CardSpec | null {
@@ -1189,7 +1201,7 @@ export class Game {
     const shop = b.shop;
     const workers = shop.workers.filter((w) => this.pop.alive[w]);
     const doing = workers.map((w) => this.pop.describe(w)).filter((d) => d !== 'Sleeping');
-    const crew: [string, string] = [shop.recipe < 0 ? 'Traders' : 'Workers', `${workers.length} of ${shop.wanted} (max ${this.shopCap(id)})${doing.length ? ` · ${doing[0]}` : ''}`];
+    const crew: [string, string] = [shop.recipe === -1 ? 'Traders' : 'Workers', `${workers.length} of ${shop.wanted} (max ${this.shopCap(id)})${doing.length ? ` · ${doing[0]}` : ''}`];
     const workerBtns = [
       { label: '− worker', onclick: () => this.changeWorkers(id, -1) },
       { label: '+ worker', onclick: () => this.changeWorkers(id, 1), kind: 'primary' as const },
@@ -1257,7 +1269,7 @@ export class Game {
         ],
       };
     }
-    if (shop.recipe < 0) {
+    if (shop.recipe === -1) {
       const next = this.caravans.upcoming(this.clock.date.totalDays)[0];
       const here = this.caravans.list.filter((c) => c.state !== CaravanState.Leaving).map((c) => c.town.name);
       const last = this.caravans.reports[0];
@@ -1274,6 +1286,40 @@ export class Game {
           ...this.roomRows(id),
         ],
         buttons: [{ label: 'Trade orders', onclick: () => this.openWorld('trade'), kind: 'primary' }, ...workerBtns.map((x) => ({ ...x, kind: undefined })), ...this.furnishButtons(id)],
+      };
+    }
+    if (shop.recipe === -2) {
+      const c = this.colony;
+      let queued = 0;
+      const queue: QueueRow[] = [];
+      CRAFTS.forEach((cr, k) => {
+        if (cr.kind !== b.kind) return;
+        queued += shop.queue[k];
+        const ins = Object.entries(cr.inputs).map(([it, n]) => `${n} ${ITEM_NAMES[Number(it)].toLowerCase()}`).join(' + ');
+        const missing = Object.entries(cr.inputs).filter(([it, n]) => c.totals[Number(it)] + shop.stock[Number(it)] < (n as number)).map(([it]) => ITEM_NAMES[Number(it)].toLowerCase());
+        const tech = cr.needs ? TECHS.find((x) => x.unlocks?.includes(cr.needs!)) : undefined;
+        queue.push({
+          id: String(k),
+          name: `${ITEM_NAMES[cr.output]}${cr.outAmt > 1 ? ` (${cr.outAmt} a batch)` : ''}`,
+          icon: ITEM_NAMES[cr.output].toLowerCase(),
+          note: `${ins} · ${Math.floor(c.totals[cr.output])} stored`,
+          count: shop.queue[k],
+          locked: c.craftOpen(k) ? undefined : `Research ${tech?.name ?? 'more'} first`,
+          warn: shop.queue[k] > 0 && missing.length ? `Out of ${missing.join(' and ')} · needs ${ins}` : undefined,
+          onChange: (d) => this.changeQueue(id, k, d),
+        });
+      });
+      return {
+        key: `shop${id}-${b.plan?.furnish ?? 0}`,
+        title: BUILDINGS[b.kind].name,
+        titleColor: '#d8b070',
+        rows: [
+          crew,
+          ['Queue', queued ? `${queued} to make` : 'Empty: tap + to queue things up'],
+          ...this.roomRows(id),
+        ],
+        queue,
+        buttons: [...workerBtns, ...this.furnishButtons(id)],
       };
     }
     const rec = RECIPES[shop.recipe];
@@ -1300,6 +1346,15 @@ export class Game {
         ...this.furnishButtons(id),
       ],
     };
+  }
+
+  /** Adds to or takes from a queue workshop's list. */
+  private changeQueue(id: number, k: number, delta: number): void {
+    const b = this.colony.buildingById(id);
+    if (!b?.shop || b.shop.recipe !== -2 || !this.colony.craftOpen(k)) return;
+    b.shop.queue[k] = Math.max(0, Math.min(999, b.shop.queue[k] + delta));
+    if (delta > 0 && !b.shop.workers.length && b.shop.wanted === 0) this.changeWorkers(id, 1);
+    this.refreshCard();
   }
 
   /** Quality and furnishing rows for a finished room. */
@@ -1497,7 +1552,7 @@ export class Game {
     if (shop) {
       const cap = this.shopCap(zoneId);
       const next = Math.max(0, Math.min(cap, shop.wanted + delta));
-      if (delta > 0 && next === shop.wanted) toast(this.uiRoot, shop.recipe < 0 && this.colony.buildingById(zoneId)?.kind === 'trade' ? 'Two traders is plenty.' : 'Every bench is taken. Build it bigger for more workers.');
+      if (delta > 0 && next === shop.wanted) toast(this.uiRoot, shop.recipe === -1 && this.colony.buildingById(zoneId)?.kind === 'trade' ? 'Two traders is plenty.' : 'Every bench is taken. Build it bigger for more workers.');
       else if (delta > 0 && this.pop.laborers() === 0) toast(this.uiRoot, 'Everyone already has a job.');
       shop.wanted = next;
       this.pop.assignJobs();
@@ -1631,7 +1686,13 @@ export class Game {
   }
 
   private researchDone(t: Tech): void {
-    const more = t.unlocks === 'lab' ? ' Laboratories can now be built (Build ▸ Lab).' : t.unlocks === 'fine' ? ' Rooms can now be finely furnished.' : '';
+    const u = t.unlocks ?? [];
+    const more = u.includes('lab') ? ' Laboratories can now be built (Build ▸ Lab).'
+      : u.includes('fine') ? ' Rooms can now be finely furnished.'
+      : u.includes('tannery') ? ' Tanneries can now be built (Build ▸ Workshops).'
+      : u.includes('smithy') ? ' Smithies can now be built (Build ▸ Workshops).'
+      : u.includes('kiln') ? ' Brick kilns can now be built (Build ▸ Workshops).'
+      : '';
     this.alertResearch(`Research finished: ${t.name}. ${t.text}.${more}`);
     this.researchTimer = 0;
     this.refreshCard();
@@ -1736,6 +1797,11 @@ export class Game {
       }
       if (b.kind === 'watch') {
         rows.push({ id: b.id, name: 'Watch house', color: 0x8aa0c0, workers: sh.workers.length, wanted: sh.wanted, capacity: this.shopCap(b.id), note: `Guards · law ${Math.round(this.order.law * 100)}% · ${this.order.wanted()} wanted` });
+        continue;
+      }
+      if (sh.recipe === -2) {
+        const left = CRAFTS.reduce((a, cr, k) => a + (cr.kind === b.kind ? sh.queue[k] : 0), 0);
+        rows.push({ id: b.id, name: BUILDINGS[b.kind].name, color: 0xc89858, workers: sh.workers.length, wanted: sh.wanted, capacity: this.shopCap(b.id), note: left ? `${left} queued` : 'Nothing queued' });
         continue;
       }
       const rec = sh.recipe >= 0 ? RECIPES[sh.recipe] : null;
@@ -1937,7 +2003,11 @@ export class Game {
       const t = this.colony.totals;
       this.hud.setStocks({ population: this.pop.aliveCount, food: this.colony.foodTotal(), wood: t[Item.Wood], stone: t[Item.Stone], coin: this.colony.coin, mood: this.order.average });
       this.hud.setGoods(
-        [Item.Rations, Item.Grain, Item.Vegetables, Item.Meat, Item.Milk, Item.Eggs, Item.Fish, Item.Berries, Item.Fruit, Item.Fodder, Item.Wool, Item.Ale, Item.Cloth, Item.Wood, Item.Stone].map((it) => ({
+        [
+          Item.Rations, Item.Grain, Item.Vegetables, Item.Meat, Item.Milk, Item.Eggs, Item.Fish, Item.Berries, Item.Fruit, Item.Fodder, Item.Wool, Item.Ale, Item.Cloth, Item.Wood, Item.Stone,
+          Item.Straw, Item.Hide, Item.Leather, Item.Ore, Item.Iron, Item.Clay, Item.Bricks, Item.StrawBed, Item.WoolBed,
+          Item.WoodSword, Item.Spear, Item.Bow, Item.IronSword, Item.LeatherArmor, Item.IronArmor,
+        ].map((it) => ({
           key: ITEM_NAMES[it].toLowerCase(),
           name: ITEM_NAMES[it],
           amount: t[it],

@@ -1,5 +1,5 @@
 import { Rng } from '../core/rng';
-import { ITEM_COUNT, ITEM_VALUE, Item, TRADE_GOODS } from '../sim/items';
+import { ARMOURS, ITEM_COUNT, ITEM_VALUE, Item, TRADE_GOODS, WEAPONS } from '../sim/items';
 import { type Continent, Land, landName } from './continent';
 import type { RaceId } from './races';
 
@@ -45,8 +45,8 @@ export interface Town {
 const MAKES: Record<RaceId, Item[]> = {
   human: [Item.Grain, Item.Wool, Item.Milk, Item.Rations],
   elf: [Item.Fruit, Item.Berries, Item.Wood, Item.Vegetables],
-  dwarf: [Item.Stone, Item.Ale],
-  orc: [Item.Meat, Item.Wood, Item.Wool],
+  dwarf: [Item.Stone, Item.Ale, Item.Ore, Item.Iron, Item.Bricks],
+  orc: [Item.Meat, Item.Wood, Item.Wool, Item.Hide, Item.Leather],
   goblin: [Item.Fish, Item.Fodder, Item.Eggs],
   ratkin: [Item.Grain, Item.Vegetables, Item.Fish],
   felari: [Item.Cloth, Item.Fruit, Item.Milk],
@@ -148,6 +148,8 @@ export class Region {
   private stockTarget(t: Town, it: Item): number {
     if (t.makes.includes(it)) return 50 * t.size;
     if (t.wants.includes(it)) return 2;
+    // Arms are scarce: few towns part with them.
+    if (WEAPONS.includes(it) || ARMOURS.includes(it)) return 1.5 * t.size;
     return 12 * t.size;
   }
 

@@ -2,7 +2,7 @@ import { SEASON_NAMES, SPEEDS, Season, formatTimeOfDay, type CalendarDate } from
 import { h, toast } from './dom';
 import { Minimap } from './minimap';
 
-export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'torch' | 'well' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
+export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'torch' | 'well' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
 
 export interface Stocks {
   population: number;
@@ -60,7 +60,23 @@ export interface CardSpec {
   rows?: Array<[string, string | HTMLElement]>;
   bars?: Array<[string, number, string]>;
   buttons?: Array<{ label: string; onclick: () => void; kind?: 'danger' | 'primary' }>;
+  /** A scrolling list of things to make, each with − and + to change how many are queued. */
+  queue?: QueueRow[];
   onClose?: () => void;
+}
+
+export interface QueueRow {
+  id: string;
+  name: string;
+  /** Goods icon key. */
+  icon: string;
+  note: string;
+  count: number;
+  /** Why it can't be made yet (research), or undefined. */
+  locked?: string;
+  /** Short warning, such as missing materials. */
+  warn?: string;
+  onChange: (delta: number) => void;
 }
 
 export interface PeopleInfo {
@@ -147,15 +163,37 @@ const ICONS: Record<string, (cls?: string) => SVGSVGElement> = {
   library: (c) => icon(['aaaaaaaaaa', 'abcdbecdba', 'abcdbecdba', 'aaaaaaaaaa', 'aebcdbdcea', 'aebcdbdcea', 'aaaaaaaaaa', 'acdbebcdba', 'acdbebcdba', 'aaaaaaaaaa'], { a: '#4a3020', b: '#8a3a2e', c: '#3e5a7a', d: '#6a7a3a', e: '#a8884a' }, c),
   lab: (c) => icon(['...aaa....', '....b.....', '....b.....', '...abba...', '..abccba..', '.abccccba.', '.acccdcca.', '.accccdca.', '..aaaaaa..', '..........'], { a: '#3a4a4a', b: '#c8d8d8', c: '#5aa87a', d: '#c8f0d0' }, c),
   well: (c) => icon(['.aaaaaaaa.', '.a......a.', '.a..bb..a.', '.a..c...a.', '.a..d...a.', 'eeeeeeeeee', 'effgggffe.', 'efggggggfe', 'effgggffe.', 'eeeeeeeeee'], { a: '#5a3e26', b: '#8a6440', c: '#c8c0a8', d: '#6a5a48', e: '#5a5650', f: '#9a958a', g: '#3a6a8a' }, c),
+  straw: (c) => icon(['a.b.a.', '.aba.b', 'ab.aba', '.ccccc', 'ab.aba', 'a.b.a.'], { a: '#e0cc80', b: '#b89a48', c: '#8a6a2a' }, c),
+  hides: (c) => icon(['a....a', 'abbbba', '.bccb.', '.bccb.', 'abbbba', 'a....a'], { a: '#7a5432', b: '#b08458', c: '#c8986a' }, c),
+  leather: (c) => icon(['......', 'aaaaab', 'acccab', 'aaaabb', 'dddddd', '......'], { a: '#8a5a30', b: '#5a3a1a', c: '#b07a48', d: '#3e2a1a' }, c),
+  'iron ore': (c) => icon(['......', '..aa..', '.abca.', 'abbbca', 'acbbba', '......'], { a: '#4a4440', b: '#7a706a', c: '#b8784a' }, c),
+  iron: (c) => icon(['......', '..aaab', '.aaabb', 'acccb.', 'dddd..', '......'], { a: '#9a9aa4', b: '#5a5a62', c: '#c8c8d0', d: '#3a3a42' }, c),
+  clay: (c) => icon(['......', '..aa..', '.abba.', 'abbbba', 'aaaaaa', '......'], { a: '#7a4a30', b: '#a86a48' }, c),
+  bricks: (c) => icon(['aaabbb', 'cccccc', 'bbaaab', 'cccccc', 'aaabbb', 'cccccc'], { a: '#a8603e', b: '#8e4e30', c: '#4a3026' }, c),
+  'wooden swords': (c) => icon(['.....a', '....ab', '...ab.', 'c.ab..', '.cb...', 'c.c...'], { a: '#c8a070', b: '#8a6038', c: '#5a3a20' }, c),
+  spears: (c) => icon(['....aa', '....ba', '...c..', '..c...', '.c....', 'c.....'], { a: '#c8c8d0', b: '#8a8a92', c: '#8a6038' }, c),
+  bows: (c) => icon(['.aa...', 'a..b..', 'a...b.', 'a...b.', 'a..b..', '.aa...'], { a: '#8a6038', b: '#e8e0d0' }, c),
+  'iron swords': (c) => icon(['.....a', '....ab', '...ab.', 'c.ab..', '.cb...', 'c.c...'], { a: '#e8e8f0', b: '#9a9aa4', c: '#6a4a2c' }, c),
+  'leather armour': (c) => icon(['a....a', 'aabbaa', '.abba.', '.abba.', '.aaaa.', '......'], { a: '#8a5a30', b: '#b07a48' }, c),
+  'iron armour': (c) => icon(['a....a', 'aabbaa', '.abba.', '.abba.', '.aaaa.', '......'], { a: '#6a6a72', b: '#b8b8c0' }, c),
+  'straw beds': (c) => icon(['......', 'abbbbb', 'abbbbb', 'cccccc', 'c....c', '......'], { a: '#e8e0d0', b: '#d8c070', c: '#6a4a2a' }, c),
+  'wool beds': (c) => icon(['......', 'abbbbb', 'abbbbb', 'cccccc', 'c....c', '......'], { a: '#f0ece0', b: '#7a4034', c: '#4a2e1a' }, c),
+  carpenter: (c) => icon(['..........', '.aaaa.....', '.abba.....', '..cc......', '..cc......', 'dddddddddd', 'deeeeeeeed', 'd.d....d.d', 'd.d....d.d', '..........'], { a: '#5a5a62', b: '#b8b8c0', c: '#8a6038', d: '#4a2e1a', e: '#a47c4e' }, c),
+  tannery: (c) => icon(['..........', '.aaaaaaaa.', '.abbbbbba.', '.abccccba.', '.abccccba.', '.abbbbbba.', 'ddaaaaaadd', 'deeeeeeeed', 'deeeeeeeed', 'dddddddddd'], { a: '#5a3e26', b: '#c8986a', c: '#b08458', d: '#5a5650', e: '#4a2e14' }, c),
+  smithy: (c) => icon(['..........', '......a...', '.....aba..', '..cccccc..', '.cddddddc.', 'ccddddddc.', '...cddc...', '...cddc...', '..eeeeee..', '..eeeeee..'], { a: '#e86a18', b: '#ffd070', c: '#2a2a30', d: '#6a6a72', e: '#6a4a2c' }, c),
+  kiln: (c) => icon(['...aaaa...', '..abbbba..', '.abcbbcba.', '.abbbbbba.', 'abbcbbcbba', 'abbbddbbba', 'abbdeedbba', 'abbdeedbba', 'aaaaaaaaaa', '..........'], { a: '#4a3026', b: '#a05a3a', c: '#7a4028', d: '#2a1c14', e: '#e8822a' }, c),
+  industry: (c) => icon(['.aaaaa....', '.abbba....', '.aaaaa....', '...c......', '...c...d..', '...c..ded.', '...c.deeed', '...cdeeed.', '...ddeed..', '....dd....'], { a: '#3a3a42', b: '#9a9aa4', c: '#8a6038', d: '#5a3e26', e: '#c89a5a' }, c),
   remove: (c) => icon(['aa......aa', 'aaa....aaa', '.aaa..aaa.', '..aaaaaa..', '...aaaa...', '...aaaa...', '..aaaaaa..', '.aaa..aaa.', 'aaa....aaa', 'aa......aa'], { a: '#d8604a' }, c),
 };
 
 /** A pixel icon by name, for other panels. */
 export const goodIcon = (key: string, cls?: string): SVGSVGElement => (ICONS[key] ?? ICONS.food)(cls);
 
-type Entry = { tool: Tool | 'jobs' | 'build' | 'zones' | 'world' | 'order' | 'research'; label: string };
+type SubKind = 'build' | 'industry' | 'zones';
+type Entry = { tool: Tool | 'jobs' | SubKind | 'world' | 'order' | 'research'; label: string };
 const TOOL_LIST: Entry[] = [
   { tool: 'build', label: 'Build' },
+  { tool: 'industry', label: 'Industry' },
   { tool: 'zones', label: 'Zones' },
   { tool: 'stockpile', label: 'Stockpile' },
   { tool: 'jobs', label: 'Jobs' },
@@ -164,13 +202,19 @@ const TOOL_LIST: Entry[] = [
   { tool: 'world', label: 'World' },
   { tool: 'remove', label: 'Remove' },
 ];
-const SUBMENUS: Record<'build' | 'zones', Array<{ tool: Tool; label: string }>> = {
-  build: [
-    { tool: 'house', label: 'House' },
+const SUBMENUS: Record<SubKind, Array<{ tool: Tool; label: string }>> = {
+  industry: [
     { tool: 'pen', label: 'Pen' },
     { tool: 'trade', label: 'Trading' },
     { tool: 'brewery', label: 'Brewery' },
     { tool: 'weaver', label: 'Weaver' },
+    { tool: 'carpenter', label: 'Carpenter' },
+    { tool: 'tannery', label: 'Tannery' },
+    { tool: 'smithy', label: 'Smithy' },
+    { tool: 'kiln', label: 'Kiln' },
+  ],
+  build: [
+    { tool: 'house', label: 'House' },
     { tool: 'watch', label: 'Watch' },
     { tool: 'jail', label: 'Jail' },
     { tool: 'store', label: 'Store' },
@@ -237,7 +281,7 @@ export class Hud {
   private researchSig = '';
   private moodChip!: HTMLElement;
   private sub: HTMLElement | null = null;
-  private subKind: 'build' | 'zones' | null = null;
+  private subKind: SubKind | null = null;
 
   constructor(parent: HTMLElement, mapW: number, mapH: number, private readonly cb: HudCallbacks) {
     this.root = h('div', { class: 'hud' });
@@ -303,7 +347,7 @@ export class Hud {
 
   private pickTool(t: Entry['tool']): void {
     this.toggleMenu(false);
-    if (t === 'build' || t === 'zones') {
+    if (t === 'build' || t === 'zones' || t === 'industry') {
       this.openSub(this.subKind === t ? null : t);
       return;
     }
@@ -330,7 +374,7 @@ export class Hud {
   }
 
   /** A row of tools that pops up above the toolbar. */
-  private openSub(kind: 'build' | 'zones' | null): void {
+  private openSub(kind: SubKind | null): void {
     this.sub?.remove();
     this.sub = null;
     this.subKind = kind;
@@ -351,7 +395,7 @@ export class Hud {
   /** Highlights the active tool. */
   setTool(t: Tool | null): void {
     this.activeTool = t;
-    const parent = t && SUBMENUS.build.some((e) => e.tool === t) ? 'build' : t && SUBMENUS.zones.some((e) => e.tool === t) ? 'zones' : t;
+    const parent = (t && (Object.keys(SUBMENUS) as SubKind[]).find((k) => SUBMENUS[k].some((e) => e.tool === t))) || t;
     for (const [k, b] of this.toolBtns) b.classList.toggle('on', k === parent || k === this.subKind || (k === 'jobs' && !!this.jobsSheet) || (k === 'order' && !!this.orderSheet) || (k === 'research' && !!this.researchSheet));
   }
 
@@ -571,6 +615,8 @@ export class Hud {
     const body = this.cardBody(spec);
     if (this.sheet && this.sheetKey === spec.key) {
       this.sheet.querySelector('.card-body')!.replaceWith(body);
+      const q = this.sheet.querySelector('.card-queue') as HTMLElement | null;
+      if (q && spec.queue) this.updateQueue(q, spec.queue);
       return;
     }
     this.sheet?.remove();
@@ -586,10 +632,66 @@ export class Hud {
       { class: 'card-sheet panel' },
       h('h4', {}, h('span', { style: { color: spec.titleColor ?? '' } }, spec.title), h('button', { class: 'x', onclick: close, 'aria-label': 'Close' }, '×')),
       body,
+      spec.queue ? this.queueList(spec.queue) : null,
       buttons,
     );
+    if (spec.queue) this.sheet.classList.add('wide');
     this.sheetKey = spec.key;
     this.root.append(this.sheet);
+  }
+
+  private queueList(rows: QueueRow[]): HTMLElement {
+    const list = h('div', { class: 'card-queue' });
+    for (const r of rows) {
+      // Press and hold to keep adding (or taking away).
+      const hold = (delta: number): HTMLElement => {
+        const b = h('button', { class: 'pm' }, delta > 0 ? '+' : '−');
+        let t: number | undefined;
+        const stop = (): void => {
+          window.clearTimeout(t);
+          window.clearInterval(t);
+          t = undefined;
+        };
+        b.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          if ((b as HTMLButtonElement).disabled) return;
+          r.onChange(delta);
+          stop();
+          t = window.setTimeout(() => { t = window.setInterval(() => r.onChange(delta), 110); }, 420);
+        });
+        for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, stop);
+        return b;
+      };
+      const minus = hold(-1);
+      const plus = hold(1);
+      const row = h(
+        'div',
+        { class: 'qrow', 'data-q': r.id },
+        goodIcon(r.icon),
+        h('div', { class: 'qn' }, h('div', {}, r.name), h('div', { class: 'note' }, '')),
+        minus,
+        h('span', { class: 'cnt' }, '0'),
+        plus,
+      );
+      list.append(row);
+    }
+    this.updateQueue(list, rows);
+    return list;
+  }
+
+  private updateQueue(list: HTMLElement, rows: QueueRow[]): void {
+    for (const r of rows) {
+      const row = list.querySelector(`[data-q="${r.id}"]`) as HTMLElement | null;
+      if (!row) continue;
+      row.classList.toggle('locked', !!r.locked);
+      row.querySelector('.cnt')!.textContent = r.locked ? '—' : String(r.count);
+      const note = row.querySelector('.note') as HTMLElement;
+      note.textContent = r.locked ?? r.warn ?? r.note;
+      note.classList.toggle('bad', !r.locked && !!r.warn);
+      const [minus, plus] = row.querySelectorAll('.pm') as NodeListOf<HTMLButtonElement>;
+      minus.disabled = !!r.locked || r.count <= 0;
+      plus.disabled = !!r.locked;
+    }
   }
 
   get cardKey(): string {

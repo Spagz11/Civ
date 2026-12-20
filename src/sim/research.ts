@@ -7,7 +7,7 @@ import type { Skill } from '../world/races';
  * something new to build. Knowledge made while nothing is chosen is kept for later.
  */
 
-export type Branch = 'farming' | 'industry' | 'building' | 'society' | 'learning';
+export type Branch = 'farming' | 'industry' | 'building' | 'society' | 'learning' | 'military';
 
 export const BRANCHES: Array<{ id: Branch; name: string; color: string }> = [
   { id: 'farming', name: 'Farming', color: '#8fb35a' },
@@ -15,11 +15,12 @@ export const BRANCHES: Array<{ id: Branch; name: string; color: string }> = [
   { id: 'building', name: 'Building', color: '#a8a39a' },
   { id: 'society', name: 'Society', color: '#d88a8a' },
   { id: 'learning', name: 'Learning', color: '#8ab0e0' },
+  { id: 'military', name: 'Military', color: '#d06a50' },
 ];
 
 /** What finished technologies add up to. Skill entries are extra work speed (0.15 = 15% faster). */
 export interface Effects {
-  skill?: Partial<Record<Skill | 'study', number>>;
+  skill?: Partial<Record<Skill | 'study' | 'drill' | 'combat', number>>;
   /** Extra happiness for everyone, on the 0 to 1 scale. */
   mood?: number;
   /** Extra law. */
@@ -44,8 +45,8 @@ export interface Tech {
   /** One line on what it does, for the panel. */
   text: string;
   effects: Effects;
-  /** What it lets you build or choose. */
-  unlocks?: 'lab' | 'fine';
+  /** What it lets you build, craft or choose. */
+  unlocks?: string[];
 }
 
 export const TECHS: Tech[] = [
@@ -58,10 +59,13 @@ export const TECHS: Tech[] = [
   // Industry
   { id: 'tools', name: 'Better tools', branch: 'industry', tier: 1, cost: 40, needs: [], text: 'Logging, quarrying, foraging and fishing 15% faster', effects: { skill: { logging: 0.15, mining: 0.15, gathering: 0.15, fishing: 0.15 } } },
   { id: 'crafts', name: 'Guild crafts', branch: 'industry', tier: 2, cost: 100, needs: ['tools'], text: 'Workshops work 20% faster', effects: { skill: { crafting: 0.2 } } },
-  { id: 'bloomery', name: 'Bloomery iron', branch: 'industry', tier: 3, cost: 220, needs: ['crafts'], text: 'Iron tools: logging, quarrying, foraging and fishing 20% faster, building 10% faster', effects: { skill: { logging: 0.2, mining: 0.2, gathering: 0.2, fishing: 0.2, building: 0.1 } } },
+  { id: 'tanning', name: 'Tanning', branch: 'industry', tier: 1, cost: 45, needs: [], text: 'Lets you build tanneries: hides into leather, leather into armour', effects: {}, unlocks: ['tannery'] },
+  { id: 'smelting', name: 'Smelting', branch: 'industry', tier: 2, cost: 110, needs: ['tools'], text: 'Lets you build smithies, which smelt iron ore', effects: {}, unlocks: ['smithy'] },
+  { id: 'bloomery', name: 'Bloomery iron', branch: 'industry', tier: 3, cost: 220, needs: ['crafts', 'smelting'], text: 'Iron tools: logging, quarrying, foraging and fishing 20% faster, building 10% faster', effects: { skill: { logging: 0.2, mining: 0.2, gathering: 0.2, fishing: 0.2, building: 0.1 } } },
   // Building
-  { id: 'joinery', name: 'Joinery', branch: 'building', tier: 1, cost: 40, needs: [], text: 'Fine furnishing for rooms; building 10% faster', effects: { skill: { building: 0.1 } }, unlocks: 'fine' },
+  { id: 'joinery', name: 'Joinery', branch: 'building', tier: 1, cost: 40, needs: [], text: 'Fine furnishing for rooms; building 10% faster', effects: { skill: { building: 0.1 } }, unlocks: ['fine'] },
   { id: 'masonry', name: 'Masonry', branch: 'building', tier: 2, cost: 100, needs: ['joinery'], text: 'Building 20% faster; tighter walls burn 30% less firewood', effects: { skill: { building: 0.2 }, firewood: 0.3 } },
+  { id: 'kilns', name: 'Brick kilns', branch: 'building', tier: 2, cost: 90, needs: ['joinery'], text: 'Lets you build brick kilns: clay into bricks', effects: {}, unlocks: ['kiln'] },
   { id: 'architecture', name: 'Architecture', branch: 'building', tier: 3, cost: 220, needs: ['masonry'], text: 'Good homes cheer their residents half as much again', effects: { homes: 0.5 } },
   // Society
   { id: 'music', name: 'Music', branch: 'society', tier: 1, cost: 50, needs: [], text: 'Songs in the evening: everyone a little happier', effects: { mood: 0.03 } },
@@ -71,8 +75,15 @@ export const TECHS: Tech[] = [
   { id: 'theatre', name: 'Theatre', branch: 'society', tier: 3, cost: 200, needs: ['music', 'law'], text: 'Plays and pageants: everyone happier', effects: { mood: 0.04 } },
   // Learning
   { id: 'writing', name: 'Writing', branch: 'learning', tier: 1, cost: 30, needs: [], text: 'Research 20% faster', effects: { skill: { study: 0.2 } } },
-  { id: 'philosophy', name: 'Natural philosophy', branch: 'learning', tier: 2, cost: 120, needs: ['writing'], text: 'Lets you build laboratories, which research twice as fast', effects: {}, unlocks: 'lab' },
+  { id: 'philosophy', name: 'Natural philosophy', branch: 'learning', tier: 2, cost: 120, needs: ['writing'], text: 'Lets you build laboratories, which research twice as fast', effects: {}, unlocks: ['lab'] },
   { id: 'printing', name: 'Printing', branch: 'learning', tier: 3, cost: 250, needs: ['philosophy'], text: 'Research 30% faster', effects: { skill: { study: 0.3 } } },
+  // Military
+  { id: 'spears', name: 'Spears', branch: 'military', tier: 1, cost: 35, needs: [], text: 'Carpenters can make spears', effects: {}, unlocks: ['spear'] },
+  { id: 'archery', name: 'Archery', branch: 'military', tier: 1, cost: 55, needs: [], text: 'Carpenters can make bows', effects: {}, unlocks: ['bow'] },
+  { id: 'drill', name: 'Drill', branch: 'military', tier: 2, cost: 90, needs: ['spears'], text: 'Soldiers train 30% faster', effects: { skill: { drill: 0.3 } } },
+  { id: 'swords', name: 'Swordsmithing', branch: 'military', tier: 3, cost: 180, needs: ['smelting', 'spears'], text: 'Smiths can forge iron swords', effects: {}, unlocks: ['ironSword'] },
+  { id: 'armour', name: 'Armouring', branch: 'military', tier: 3, cost: 220, needs: ['smelting', 'tanning'], text: 'Smiths can forge iron armour', effects: {}, unlocks: ['ironArmor'] },
+  { id: 'tactics', name: 'Tactics', branch: 'military', tier: 4, cost: 300, needs: ['drill', 'swords'], text: 'Soldiers fight 20% harder', effects: { skill: { combat: 0.2 } } },
 ];
 
 export const techById = (id: string): Tech | undefined => TECHS.find((t) => t.id === id);
@@ -176,7 +187,7 @@ export class Research {
   }
 
   /** Work speed multiplier for a skill from everything researched. */
-  skill(s: Skill | 'study'): number {
+  skill(s: Skill | 'study' | 'drill' | 'combat'): number {
     return 1 + (this.sk[s] ?? 0);
   }
 
@@ -184,8 +195,8 @@ export class Research {
     return this.fx[k];
   }
 
-  unlocked(what: 'lab' | 'fine'): boolean {
-    for (const d of this.done) if (techById(d)?.unlocks === what) return true;
+  unlocked(what: string): boolean {
+    for (const d of this.done) if (techById(d)?.unlocks?.includes(what)) return true;
     return false;
   }
 
