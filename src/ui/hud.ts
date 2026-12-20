@@ -2,7 +2,7 @@ import { SEASON_NAMES, SPEEDS, Season, formatTimeOfDay, type CalendarDate } from
 import { h, toast } from './dom';
 import { Minimap } from './minimap';
 
-export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'torch' | 'well' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'barracks' | 'training' | 'bath' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
+export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'torch' | 'well' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'barracks' | 'training' | 'bath' | 'market' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
 
 export interface Stocks {
   population: number;
@@ -76,7 +76,18 @@ export interface QueueRow {
   locked?: string;
   /** Short warning, such as missing materials. */
   warn?: string;
+  /** A small button beside the name, such as a market stall's choice of goods. */
+  pick?: { label: string; onClick: () => void };
   onChange: (delta: number) => void;
+}
+
+/** A choice in a picker overlay. */
+export interface PickOption {
+  icon?: string;
+  label: string;
+  note?: string;
+  active?: boolean;
+  onClick: () => void;
 }
 
 export interface PeopleInfo {
@@ -180,6 +191,7 @@ const ICONS: Record<string, (cls?: string) => SVGSVGElement> = {
   'wool beds': (c) => icon(['......', 'abbbbb', 'abbbbb', 'cccccc', 'c....c', '......'], { a: '#f0ece0', b: '#7a4034', c: '#4a2e1a' }, c),
   army: (c) => icon(['.......a..', '......ab..', '.....ab...', '.cc.ab....', '.cddb.....', '.cdddc....', '.cdddc....', '..cdc.....', '...c......', '..........'], { a: '#e8e8f0', b: '#9a9aa4', c: '#5a3a20', d: '#a03a2a' }, c),
   barracks: (c) => icon(['aaaaaaaaaa', 'abbbbbbbba', 'ab.c.c.cba', 'ab.d.d.dba', 'ab.d.d.dba', 'ab.e.e.eba', 'abbbbbbbba', 'abbbffbbba', 'abbbffbbba', 'aaaaaaaaaa'], { a: '#3a2a1a', b: '#6a4a2c', c: '#c8c8d0', d: '#8a8a92', e: '#5a3a20', f: '#2a1c12' }, c),
+  market: (c) => icon(['..........', '.abababab.', 'abababab.a', '.cccccccc.', '.c......c.', '.dddddddd.', '.deefggd..', '.dddddddd.', '.c......c.', '..........'], { a: '#a83a2e', b: '#d8c8a0', c: '#4a3420', d: '#8a6440', e: '#c8a040', f: '#6a8a3a', g: '#8a3a2e' }, c),
   bath: (c) => icon(['....e.e...', '...e.e....', '....e.e...', '.aaaaaaaa.', 'abcccccdba', 'abcfccccba', 'abccccccba', '.abbbbbba.', '..a....a..', '..........'], { a: '#3a2a1a', b: '#8a6440', c: '#5a8a9c', d: '#d8e4e8', e: '#c8d0d4', f: '#7aa8b8' }, c),
   training: (c) => icon(['a.a.a.a.a.', 'bbbbbbbbbb', 'a..ccc...a', 'a.cdddc..a', 'a..cdc.e.a', 'a...f.eee.', 'a...f..e.a', 'a...f....a', 'bbbbbbbbbb', 'a.a.a.a.a.'], { a: '#5a3e26', b: '#7a5634', c: '#a88a3a', d: '#d8c070', e: '#c83a2a', f: '#5a3e26' }, c),
   carpenter: (c) => icon(['..........', '.aaaa.....', '.abba.....', '..cc......', '..cc......', 'dddddddddd', 'deeeeeeeed', 'd.d....d.d', 'd.d....d.d', '..........'], { a: '#5a5a62', b: '#b8b8c0', c: '#8a6038', d: '#4a2e1a', e: '#a47c4e' }, c),
@@ -217,6 +229,7 @@ const SUBMENUS: Record<SubKind, Array<{ tool: Tool; label: string }>> = {
     { tool: 'tannery', label: 'Tannery' },
     { tool: 'smithy', label: 'Smithy' },
     { tool: 'kiln', label: 'Kiln' },
+    { tool: 'market', label: 'Market' },
   ],
   build: [
     { tool: 'house', label: 'House' },
@@ -685,6 +698,7 @@ export class Hud {
         { class: 'qrow', 'data-q': r.id },
         goodIcon(r.icon),
         h('div', { class: 'qn' }, h('div', { class: 'qname' }, r.name), h('div', { class: 'note' }, '')),
+        r.pick ? h('button', { class: 'btn small qpick', onclick: () => r.pick!.onClick() }, r.pick.label) : null,
         minus,
         h('span', { class: 'cnt' }, '0'),
         plus,
@@ -702,6 +716,8 @@ export class Hud {
       row.classList.toggle('locked', !!r.locked);
       row.querySelector('.qname')!.textContent = r.name;
       row.querySelector('.cnt')!.textContent = r.locked ? '—' : String(r.count);
+      const pick = row.querySelector('.qpick');
+      if (pick && r.pick) pick.textContent = r.pick.label;
       const note = row.querySelector('.note') as HTMLElement;
       note.textContent = r.locked ?? r.warn ?? r.note;
       note.classList.toggle('bad', !r.locked && !!r.warn);
@@ -712,6 +728,30 @@ export class Hud {
   }
 
   private sheetBtns = '';
+  private picker: HTMLElement | null = null;
+
+  /** A list of choices over the card, such as the goods a market stall can deal in. Null closes it. */
+  showPicker(title: string | null, options: PickOption[] = [], extra: PickOption[] = []): void {
+    this.picker?.remove();
+    this.picker = null;
+    if (title === null) return;
+    const btn = (o: PickOption): HTMLElement =>
+      h(
+        'button',
+        { class: `pick-opt${o.active ? ' on' : ''}`, onclick: () => o.onClick() },
+        o.icon ? goodIcon(o.icon) : null,
+        h('span', { class: 'pl' }, o.label),
+        o.note ? h('span', { class: 'pn' }, o.note) : null,
+      );
+    this.picker = h(
+      'div',
+      { class: 'picker panel' },
+      h('h4', {}, h('span', {}, title), h('button', { class: 'x', onclick: () => this.showPicker(null), 'aria-label': 'Close' }, '×')),
+      extra.length ? h('div', { class: 'pick-modes' }, ...extra.map(btn)) : null,
+      h('div', { class: 'pick-grid' }, ...options.map(btn)),
+    );
+    this.root.append(this.picker);
+  }
 
   get cardKey(): string {
     return this.sheetKey;

@@ -18,7 +18,7 @@ import { fireTextures } from './render/sprites';
 import { ART_SCALE, cartTexture, fireRingTexture, tentTexture } from './render/buildingArt';
 import { TILE } from './render/tileArt';
 import { TerrainRenderer } from './render/terrainRenderer';
-import { BATH_FUEL, BATH_FUEL_CAP, BED_NAMES, BUILDINGS, CRAFTS, CROPS, Colony, MATERIAL_NAMES, RECIPES, roomQuality, SHOP_UNLOCKS, isQueueKind, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isStudyKind, isWalledKind, layoutShop, SHELF_CAPACITY, sitePlan, watchCap, zoneCapacity } from './sim/colony';
+import { BATH_FUEL, BATH_FUEL_CAP, STALL_COST, BED_NAMES, BUILDINGS, CRAFTS, CROPS, Colony, MATERIAL_NAMES, RECIPES, roomQuality, SHOP_UNLOCKS, isQueueKind, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isStudyKind, isWalledKind, layoutShop, SHELF_CAPACITY, sitePlan, watchCap, zoneCapacity } from './sim/colony';
 import { BRANCHES, TECHS, type Tech, techById } from './sim/research';
 import { Military, SOLDIERS_PER_RACK, STINT_DAYS, TRAINEES_PER_DUMMY } from './sim/military';
 import { FURNISH_NAMES, MACHINE_NAMES, bedsFor, furnishable, qualityWord } from './sim/rooms';
@@ -26,7 +26,7 @@ import { CaravanRenderer } from './render/caravanRenderer';
 import { Caravans, CaravanState } from './sim/trade';
 import { Region } from './world/region';
 import { WorldPanel } from './ui/worldPanel';
-import { ARMOURS, ITEM_NAMES, Item, WEAPONS } from './sim/items';
+import { ARMOURS, ITEM_NAMES, Item, TRADE_GOODS, WEAPONS, isFood } from './sim/items';
 import { personName } from './sim/names';
 import { tileCost } from './sim/pathfinding';
 import { ADULT_AGE, Population } from './sim/population';
@@ -104,6 +104,10 @@ export class Game {
   private selection: Selection = null;
   /** Editing a selected planned building: which of its parts taps change. */
   private editMode: 'doors' | 'machines' | 'shelves' | null = null;
+  /** The finished market whose stalls taps add or remove, or -1. */
+  private stallEdit = -1;
+  /** Whether the goods picker sets a stall to sell (0) or buy (1). */
+  private pickMode: 0 | 1 = 0;
   private jobsOpen = false;
   readonly military!: Military;
   // Placing
@@ -169,6 +173,7 @@ export class Game {
         else if (s.kind === 'store') toast(this.uiRoot, `The storehouse is finished, with ${b?.plan?.shelves.length ?? 0} shelves. Haulers will fill them first.`, true, 4000);
         else if (s.kind === 'barracks') toast(this.uiRoot, `The barracks is finished, with room for ${(b?.shop?.stations.length ?? 1) * SOLDIERS_PER_RACK} soldiers. Set how many under Army.`, true, 5000);
         else if (s.kind === 'training') toast(this.uiRoot, 'The training grounds are ready. Soldiers drill here, and reservists come in turns.', true, 4500);
+        else if (s.kind === 'market') toast(this.uiRoot, `The market is open with ${b?.stalls.length ?? 0} stalls. Tap it and choose what each stall sells or buys.`, true, 5000);
         else if (s.kind === 'bath') toast(this.uiRoot, `The bathhouse is open, with ${b?.shop?.stations.length ?? 0} tubs. Its attendant fetches firewood to heat the water.`, true, 4500);
         else if (s.kind === 'jail') toast(this.uiRoot, `The jail is finished, with ${b?.shop?.stations.length ?? 0} cells.`, true, 4000);
         else if (b?.shop && b.shop.recipe === -2) toast(this.uiRoot, `The ${BUILDINGS[s.kind].name.toLowerCase()} is finished. Tap it and use + to queue up what to make.`, true, 5000);
@@ -597,6 +602,7 @@ export class Game {
       barracks: 'Barracks',
       training: 'Training grounds',
       bath: 'Bathhouse',
+      market: 'Market',
       carpenter: "Carpenter's workshop",
       tannery: 'Tannery',
       smithy: 'Smithy',
@@ -624,6 +630,7 @@ export class Game {
       lab: 'Drag out a laboratory, 3×3 to 7×7. Its natural philosophers research twice as fast as scholars.',
       barracks: 'Drag out a barracks, 3×3 to 8×8. Each weapon rack houses three full-time soldiers.',
       training: 'Drag out training grounds, 4×4 to 10×10. Soldiers and reservists drill at its dummies.',
+      market: 'Drag out a market square, 4×4 to 14×14. Each stall sells one good to townsfolk and caravans, or buys one from caravans.',
       bath: 'Drag out a bathhouse, 3×3 to 8×8. People bathe in its tubs; its attendants keep the water hot with firewood.',
       carpenter: "Drag out a carpenter's workshop, 3×3 to 7×7. Carpenters make wooden weapons and beds you queue up.",
       tannery: 'Drag out a tannery, 3×3 to 7×7. Tanners make leather from hides, and leather armour.',
@@ -656,7 +663,7 @@ export class Game {
         const cost = Object.entries(BUILDINGS[t].costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
         const cells = layoutShop(t, r, this.placeRot).stations?.length ?? 0;
         detail = `${size} · ${t === 'jail' ? `${cells} cell${cells === 1 ? '' : 's'}` : `up to ${watchCap(r)} guards`} · ${cost.join(', ')}`;
-      } else if (t === 'library' || t === 'lab' || t === 'bath') {
+      } else if (t === 'library' || t === 'lab' || t === 'bath' || t === 'market') {
         const cost = Object.entries(BUILDINGS[t].costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
         const desks = layoutShop(t, r, this.placeRot).stations.length;
         detail = `${size} · ${desks} ${desks === 1 ? MACHINE_NAMES[t][0] : MACHINE_NAMES[t][1]} · ${cost.join(', ')}`;
@@ -763,7 +770,7 @@ export class Game {
       const s = this.colony.addSite('pen', r, this.placeRot);
       s.species = this.nearestSpecies(r);
       toast(this.uiRoot, `Pen planned for ${SPECIES[s.species].plural.toLowerCase()}. Tap it to pick another animal.`);
-    } else if (t === 'trade' || t === 'brewery' || t === 'weaver' || t === 'watch' || t === 'jail' || t === 'store' || t === 'library' || t === 'lab' || isQueueKind(t) || t === 'barracks' || t === 'training' || t === 'bath') {
+    } else if (t === 'trade' || t === 'brewery' || t === 'weaver' || t === 'watch' || t === 'jail' || t === 'store' || t === 'library' || t === 'lab' || isQueueKind(t) || t === 'barracks' || t === 'training' || t === 'bath' || t === 'market') {
       if (t === 'trade' && (this.colony.tradingPost() || this.colony.sites.some((q) => q.kind === 'trade'))) {
         toast(this.uiRoot, 'One trading post is enough: caravans only stop at one.');
         return;
@@ -834,6 +841,7 @@ export class Game {
     const ty = wy / TILE;
     // Editing a planned building's doors, machines or shelves: taps inside it change the plan.
     if (this.editTap(tx, ty)) return;
+    if (this.stallTap(tx, ty)) return;
     // People first: a tap near someone opens their card.
     const radius = Math.max(0.6, 10 / (this.camera.zoom * TILE));
     const foe = this.pickFoe(tx, ty, radius);
@@ -885,6 +893,8 @@ export class Game {
   }
 
   private select(sel: Selection): void {
+    if (this.stallEdit >= 0 && !(sel?.kind === 'building' && sel.id === this.stallEdit)) this.stallEdit = -1;
+    this.hud.showPicker(null);
     if (this.editMode && !(sel?.kind === 'site' && this.selection?.kind === 'site' && sel.id === this.selection.id)) {
       this.editMode = null;
       this.colonyArt.editMode = null;
@@ -1290,6 +1300,49 @@ export class Game {
         ],
       };
     }
+    if (b.kind === 'market') {
+      const queue: QueueRow[] = b.stalls.map((st, k) => {
+        const keeper = this.colony.stallKeeper(b, k);
+        const who = keeper >= 0 ? personName(this.pop.raceId(keeper), this.pop.seed[keeper]).split(' ')[0] : '';
+        const name = st.item ? `${k + 1}. ${st.mode === 0 ? 'Selling' : 'Buying'} ${ITEM_NAMES[st.item].toLowerCase()}` : `${k + 1}. Empty stall`;
+        const note = !st.item
+          ? 'Tap Goods to choose what it deals in'
+          : st.mode === 0
+            ? `${Math.floor(st.stock)} of ${st.keep} on the counter · ${this.colony.stallPrice(st.item).toFixed(1)}c each${who ? ` · ${who}` : ''}`
+            : `${Math.floor(st.stock)} bought, waiting to store · buys up to ${st.keep}${who ? ` · ${who}` : ''}`;
+        return {
+          id: `stall${k}`,
+          name,
+          icon: st.item ? ITEM_NAMES[st.item].toLowerCase() : 'market',
+          note,
+          warn: st.item && keeper < 0 ? 'No stallholder: needs a free worker' : st.item && st.mode === 0 && isFood(st.item) === false && this.colony.totals[st.item] < 1 && st.stock < 1 ? 'None in the stores' : undefined,
+          count: st.keep,
+          pick: { label: 'Goods', onClick: () => this.openStallPicker(id, k) },
+          onChange: (d: number) => {
+            st.keep = Math.max(0, Math.min(st.mode === 1 ? 40 : 60, st.keep + d * 5));
+            this.refreshCard();
+          },
+        };
+      });
+      const open = b.stalls.filter((q) => q.item).length;
+      return {
+        key: `market${id}-${b.stalls.map((q) => `${q.item}.${q.mode}`).join(',')}-${this.stallEdit === id ? 'e' : ''}`,
+        title: 'Market',
+        titleColor: '#d8a050',
+        rows: [
+          ['Stalls', `${b.stalls.length} · ${open} open · ${workers.length} stallholder${workers.length === 1 ? '' : 's'}${doing.length ? ` · ${doing[0]}` : ''}`],
+          ['Trade', 'Townsfolk buy from sell stalls; caravans buy from them too and sell into buy stalls'],
+          ['Takings', `${Math.round(this.colony.marketTakings)} coin so far`],
+          ...(this.stallEdit === id ? [['Editing', `Tap the market's edge to add a stall (${STALL_COST} wood) or tap a stall to take it down`] as [string, string]] : []),
+        ],
+        queue,
+        buttons: [
+          this.stallEdit === id
+            ? { label: 'Done', onclick: () => { this.stallEdit = -1; this.refreshCard(); }, kind: 'primary' as const }
+            : { label: 'Add / remove stalls', onclick: () => { this.stallEdit = id; this.refreshCard(); }, kind: 'primary' as const },
+        ],
+      };
+    }
     if (b.kind === 'bath') {
       const tubs = shop.stations.length;
       return {
@@ -1551,6 +1604,55 @@ export class Game {
   }
 
   /** A tap inside the selected planned building while editing it. True if handled. */
+  /** Adding or taking away a stall at a finished market: a tap on its edge. */
+  private stallTap(tx: number, ty: number): boolean {
+    if (this.stallEdit < 0) return false;
+    const b = this.colony.buildingById(this.stallEdit);
+    if (!b) {
+      this.stallEdit = -1;
+      return false;
+    }
+    const x = Math.floor(tx);
+    const y = Math.floor(ty);
+    if (x < b.x || y < b.y || x >= b.x + b.w || y >= b.y + b.h) return false;
+    const res = this.colony.editStall(b, x, y);
+    if (typeof res === 'string') toast(this.uiRoot, res);
+    else {
+      this.pop.restalled(b, res);
+      this.pop.assignJobs();
+      toast(this.uiRoot, b.plan!.stations.length > res.length ? `Stall built for ${STALL_COST} wood.` : 'Stall taken down; its goods go back to the stores.');
+    }
+    this.refreshCard();
+    return true;
+  }
+
+  /** The goods a market stall can deal in. */
+  private openStallPicker(id: number, k: number): void {
+    const b = this.colony.buildingById(id);
+    const st = b?.stalls[k];
+    if (!b || !st) return;
+    const set = (item: number): void => {
+      this.colony.setStall(b, k, item, this.pickMode);
+      this.pop.assignJobs();
+      this.hud.showPicker(null);
+      this.refreshCard();
+    };
+    const t = this.region.towns[0];
+    const goods = TRADE_GOODS.map((it) => ({
+      icon: ITEM_NAMES[it].toLowerCase(),
+      label: ITEM_NAMES[it],
+      note: this.pickMode === 0 ? `${Math.floor(this.colony.totals[it])} here` : t ? `~${this.region.ask(t, it, 1).toFixed(1)}c` : '',
+      active: st.item === it && st.mode === this.pickMode,
+      onClick: () => set(it),
+    }));
+    const modes = [
+      { label: 'Sell from the stores', active: this.pickMode === 0, onClick: () => { this.pickMode = 0; this.openStallPicker(id, k); } },
+      { label: 'Buy from caravans', active: this.pickMode === 1, onClick: () => { this.pickMode = 1; this.openStallPicker(id, k); } },
+      { label: 'Empty', active: !st.item, onClick: () => set(0) },
+    ];
+    this.hud.showPicker(`Stall ${k + 1}: what to ${this.pickMode === 0 ? 'sell' : 'buy'}`, goods, modes);
+  }
+
   private editTap(tx: number, ty: number): boolean {
     const m = this.editMode;
     if (!m || this.selection?.kind !== 'site') return false;
@@ -1901,6 +2003,10 @@ export class Game {
     for (const b of this.colony.shops()) {
       const sh = b.shop!;
       if (b.kind === 'jail' || b.kind === 'barracks' || b.kind === 'training') continue;
+      if (b.kind === 'market') {
+        rows.push({ id: b.id, name: 'Market', color: 0xd8a050, workers: sh.workers.length, wanted: sh.wanted, capacity: sh.wanted, note: `Stallholders · one for each stall with goods` });
+        continue;
+      }
       if (isStudyKind(b.kind)) {
         const cur = this.colony.research.current;
         rows.push({ id: b.id, name: BUILDINGS[b.kind].name, color: 0x8ab0e0, workers: sh.workers.length, wanted: sh.wanted, capacity: this.shopCap(b.id), note: `${b.kind === 'lab' ? 'Philosophers' : 'Scholars'} · ${cur ? techById(cur)!.name : 'nothing chosen to research'}` });

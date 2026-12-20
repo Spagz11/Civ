@@ -1,14 +1,14 @@
 import { Research } from './research';
 import type { TileMap } from '../world/mapgen';
 import { Feature, Ground, isTree } from '../world/terrain';
-import { FOODS, ITEM_COUNT, ITEM_NAMES, Item, TILE_CAPACITY, isFood } from './items';
+import { FOODS, ITEM_COUNT, ITEM_NAMES, ITEM_VALUE, Item, TILE_CAPACITY, isFood } from './items';
 import { type Door, MACHINE_NAMES, MAX_DOORS, type RoomPlan, defaultDoor, doorProblem, furnishable, inside, maxMachines, outside, planRoom, wallOf } from './rooms';
 import { DAY_SECONDS, Season } from './time';
 
 export type ZoneKind = 'logging' | 'gathering' | 'quarry' | 'farm' | 'fishing';
-export type SiteKind = 'house' | 'torch' | 'well' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'barracks' | 'training' | 'bath';
+export type SiteKind = 'house' | 'torch' | 'well' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'barracks' | 'training' | 'bath' | 'market';
 /** Buildings with workers inside: workshops and the trading post. */
-export const SHOP_KINDS: readonly SiteKind[] = ['trade', 'brewery', 'weaver', 'watch', 'jail', 'library', 'lab', 'carpenter', 'tannery', 'smithy', 'kiln', 'barracks', 'training', 'bath'];
+export const SHOP_KINDS: readonly SiteKind[] = ['trade', 'brewery', 'weaver', 'watch', 'jail', 'library', 'lab', 'carpenter', 'tannery', 'smithy', 'kiln', 'barracks', 'training', 'bath', 'market'];
 /** Workshops that make what the player queues up, from a list. */
 export type QueueKind = 'carpenter' | 'tannery' | 'smithy' | 'kiln';
 export const QUEUE_KINDS: readonly QueueKind[] = ['carpenter', 'tannery', 'smithy', 'kiln'];
@@ -235,6 +235,8 @@ export interface Building extends Rect {
   doors: Door[];
   /** What the walls are made of: 0 timber, 1 stone, 2 brick. */
   material: number;
+  /** Markets: a stall per station, in the same order. */
+  stalls: Stall[];
 }
 
 /** How fine a room is, counting its walls: stone and brick add to the furnishing and space. */
@@ -290,8 +292,32 @@ export const BUILDINGS: Record<SiteKind, BuildingSpec> = {
   barracks: { name: 'Barracks', minW: 3, minH: 3, maxW: 8, maxH: 8, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 1 }, workPerTile: 22 },
   training: { name: 'Training grounds', minW: 4, minH: 4, maxW: 10, maxH: 10, costPerTile: { [Item.Wood]: 0.6 }, workPerTile: 8 },
   kiln: { name: 'Brick kiln', minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 0.75, [Item.Stone]: 2 }, workPerTile: 26 },
+  market: { name: 'Market', minW: 4, minH: 4, maxW: 14, maxH: 14, costPerTile: { [Item.Wood]: 0.4, [Item.Stone]: 0.5 }, workPerTile: 7 },
   bath: { name: 'Bathhouse', minW: 3, minH: 3, maxW: 8, maxH: 8, costPerTile: { [Item.Wood]: 1, [Item.Stone]: 1.5 }, workPerTile: 24 },
 };
+
+/** A market's shop recipe: its stallholders keep the stalls they are given. */
+export const MARKET_RECIPE = -4;
+/** Wood for putting up a stall on a market that stands. */
+export const STALL_COST = 4;
+/** What townsfolk pay for one of a good at a stall, as a share of its value. */
+export const STALL_PRICE = 0.5;
+
+/** One market stall: what it deals in, whether it sells to people and caravans or buys from caravans, and its goods. */
+export interface Stall {
+  /** The good (an item), or 0 while it stands empty. */
+  item: number;
+  /** 0 sells, 1 buys from caravans. */
+  mode: 0 | 1;
+  /** Selling: how many to keep on the counter. Buying: how many to buy at most per caravan. */
+  keep: number;
+  /** Goods on the counter. */
+  stock: number;
+}
+
+export function newStall(): Stall {
+  return { item: 0, mode: 0, keep: 20, stock: 0 };
+}
 
 /** A bathhouse's shop recipe. Attendants keep its fire fed; each bath burns a little wood. */
 export const BATH_RECIPE = -3;
@@ -441,6 +467,8 @@ export class Colony {
   today = 0;
   /** The treasury. */
   coin = 200;
+  /** Coin taken at market stalls from townsfolk and caravans, all time. */
+  marketTakings = 0;
   /** Standing orders for caravans, per item. */
   readonly trade: TradeRule[] = Array.from({ length: ITEM_COUNT }, () => ({ sell: -1, buy: -1 }));
   /** People get a cup of ale each evening while it lasts. */
@@ -934,6 +962,146 @@ export class Colony {
     return this.buildings.find((b) => b.kind === 'trade');
   }
 
+  markets(): Building[] {
+    return this.buildings.filter((b) => b.kind === 'market');
+  }
+
+  /** The market caravans come to: the one with the most stalls in business. */
+  market(): Building | undefined {
+    let best: Building | undefined;
+    let n = -1;
+    for (const b of this.buildings) {
+      if (b.kind !== 'market') continue;
+      const k = b.stalls.filter((q) => q.item).length;
+      if (k > n) {
+        n = k;
+        best = b;
+      }
+    }
+    return best;
+  }
+
+  /** The stall each stallholder keeps: the k-th worker keeps the k-th stall that has goods. */
+  stallOf(b: Building, worker: number): number {
+    const k = b.shop?.workers.indexOf(worker) ?? -1;
+    if (k < 0) return -1;
+    let n = 0;
+    for (let j = 0; j < b.stalls.length; j++) {
+      if (!b.stalls[j].item) continue;
+      if (n === k) return j;
+      n++;
+    }
+    return -1;
+  }
+
+  /** The stallholder of a stall, or -1 if it has none. */
+  stallKeeper(b: Building, stall: number): number {
+    if (!b.stalls[stall]?.item || !b.shop) return -1;
+    let n = 0;
+    for (let j = 0; j < stall; j++) if (b.stalls[j].item) n++;
+    return b.shop.workers[n] ?? -1;
+  }
+
+  /** Stallholders wanted: one for every stall with goods. */
+  refreshStalls(b: Building): void {
+    if (b.shop) b.shop.wanted = b.stalls.filter((q) => q.item).length;
+    this.version++;
+  }
+
+  /** Changes what a stall deals in. */
+  setStall(b: Building, k: number, item: number, mode: 0 | 1): void {
+    const st = b.stalls[k];
+    if (!st) return;
+    if (st.item !== item || st.mode !== mode) {
+      // Goods left on the counter go back to the stores.
+      if (st.stock >= 1 && st.item) this.drop(this.stallStand(b, k), st.item, Math.floor(st.stock));
+      st.stock = 0;
+    }
+    st.item = item;
+    st.mode = mode;
+    if (mode === 1 && st.keep > 40) st.keep = 40;
+    this.refreshStalls(b);
+  }
+
+  /** The tile a stall's keeper stands on. */
+  stallStand(b: Building, k: number): number {
+    const st = b.shop?.stations[k];
+    return st ? st.standY * this.W + st.standX : b.door.y * this.W + b.door.x;
+  }
+
+  /** The tile customers stand on, in front of the counter. */
+  stallFront(b: Building, k: number): number {
+    const st = b.shop!.stations[k];
+    const fx = st.standX + (st.standX - st.x);
+    const fy = st.standY + (st.standY - st.y);
+    if (fx > b.x && fy > b.y && fx < b.x + b.w - 1 && fy < b.y + b.h - 1 && !b.shop!.stations.some((q) => q.x === fx && q.y === fy)) return fy * this.W + fx;
+    return st.standY * this.W + st.standX;
+  }
+
+  /** The nearest stall, within a walk, that is open (its keeper awake) and passes a test. */
+  findStall(fromX: number, fromY: number, test: (st: Stall) => boolean, open: (keeper: number) => boolean, range = 70): { b: Building; k: number } | null {
+    let best: { b: Building; k: number } | null = null;
+    let bestD = range;
+    for (const b of this.buildings) {
+      if (b.kind !== 'market' || !b.shop) continue;
+      const d = Math.hypot(b.x + b.w / 2 - fromX, b.y + b.h / 2 - fromY);
+      if (d >= bestD) continue;
+      // Any open stall of this market that passes, chosen at random so customers spread out.
+      const ok: number[] = [];
+      b.stalls.forEach((st, k) => {
+        if (st.item && test(st)) {
+          const w = this.stallKeeper(b, k);
+          if (w >= 0 && open(w)) ok.push(k);
+        }
+      });
+      if (!ok.length) continue;
+      bestD = d;
+      best = { b, k: ok[Math.floor(Math.random() * ok.length)] };
+    }
+    return best;
+  }
+
+  /**
+   * Puts up or takes down a stall on the edge of a standing market. Returns why not, or the stations
+   * as they were (so the way through can be redrawn).
+   */
+  editStall(b: Building, x: number, y: number): string | Station[] {
+    if (b.kind !== 'market' || !b.plan || !b.shop) return 'Not a market';
+    const old = b.plan.stations;
+    const k = old.findIndex((q) => q.x === x && q.y === y);
+    const machines = old.map((q) => ({ x: q.x, y: q.y }));
+    if (k >= 0) {
+      if (old.length <= 1) return 'A market needs at least one stall';
+      machines.splice(k, 1);
+    } else {
+      if (wallOf(b, x, y) === -1) return 'Stalls stand along the edge, not in a corner';
+      if (b.doors.some((d) => Math.abs(d.x - x) + Math.abs(d.y - y) <= 1)) return 'Too close to a gateway';
+      const max = maxMachines('market', b);
+      if (old.length >= max) return `Room for ${max} stalls at this size`;
+      if (this.totals[Item.Wood] < STALL_COST) return `A stall needs ${STALL_COST} wood`;
+      machines.push({ x, y });
+    }
+    const plan = planRoom({ kind: 'market', x: b.x, y: b.y, w: b.w, h: b.h, rot: b.rot, doors: b.doors, machines, shelves: null, furnish: 0 });
+    if (k < 0 && plan.stations.length <= old.length) return 'No room to stand in front of it';
+    if (k < 0) this.consume(Item.Wood, STALL_COST);
+    // Each stall keeps its goods and settings where it stands; a removed stall's goods go to the stores.
+    const byPos = new Map(old.map((q, j) => [q.y * this.W + q.x, b.stalls[j]]));
+    if (k >= 0) {
+      const gone = b.stalls[k];
+      if (gone?.item && gone.stock >= 1) this.drop(this.stallStand(b, k), gone.item, Math.floor(gone.stock));
+    }
+    b.plan = plan;
+    b.shop.stations = plan.stations;
+    b.stalls = plan.stations.map((q) => byPos.get(q.y * this.W + q.x) ?? newStall());
+    this.refreshStalls(b);
+    return old;
+  }
+
+  /** What townsfolk pay for one of a good at a stall. */
+  stallPrice(item: number): number {
+    return Math.max(0.5, (ITEM_VALUE[item] ?? 1) * STALL_PRICE);
+  }
+
   // ---------- goods ----------
 
   /** Space left on a stockpile tile for an item, counting promised deliveries. */
@@ -1182,10 +1350,10 @@ export class Colony {
     const lay: HouseLayout = plan ?? { door: { x: s.x, y: s.y }, beds: [], hearth: null, table: null };
     let shop: Shop | null = null;
     if (isShopKind(s.kind)) {
-      const recipe = isQueueKind(s.kind) ? -2 : s.kind === 'bath' ? BATH_RECIPE : RECIPES.findIndex((rc) => rc.kind === s.kind);
+      const recipe = isQueueKind(s.kind) ? -2 : s.kind === 'bath' ? BATH_RECIPE : s.kind === 'market' ? MARKET_RECIPE : RECIPES.findIndex((rc) => rc.kind === s.kind);
       shop = {
         recipe,
-        wanted: s.kind === 'jail' || s.kind === 'barracks' || s.kind === 'training' ? 0 : s.kind === 'watch' ? 2 : 1,
+        wanted: s.kind === 'jail' || s.kind === 'barracks' || s.kind === 'training' || s.kind === 'market' ? 0 : s.kind === 'watch' ? 2 : 1,
         workers: [],
         input: 0,
         output: 0,
@@ -1202,7 +1370,8 @@ export class Colony {
       lay.door = pl.gate;
       pen = { species: s.species ?? 0, keep: 6, wanted: 1, workers: [], feed: 0, products: 0, hungryDays: 0, fed: true, gate: pl.gate, trough: pl.trough };
     }
-    const b: Building = { id: s.id, kind: s.kind, x: s.x, y: s.y, w: s.w, h: s.h, rot: s.rot, beds: lay.beds, door: lay.door, hearth: lay.hearth, table: lay.table, heated: false, pen, shop, plan, doors: plan?.doors ?? [], material: 0 };
+    const b: Building = { id: s.id, kind: s.kind, x: s.x, y: s.y, w: s.w, h: s.h, rot: s.rot, beds: lay.beds, door: lay.door, hearth: lay.hearth, table: lay.table, heated: false, pen, shop, plan, doors: plan?.doors ?? [], material: 0, stalls: [] };
+    if (s.kind === 'market') b.stalls = (plan?.stations ?? []).map(() => newStall());
     this.buildings.push(b);
     this.paint(this.buildingAt, s, b.id);
     if (plan && s.kind === 'store') {

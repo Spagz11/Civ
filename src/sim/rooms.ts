@@ -72,6 +72,7 @@ export const MACHINE_NAMES: Record<string, [string, string]> = {
   barracks: ['weapon rack', 'weapon racks'],
   training: ['training dummy', 'training dummies'],
   bath: ['tub', 'tubs'],
+  market: ['stall', 'stalls'],
 };
 export const MAX_DOORS = 3;
 
@@ -121,6 +122,8 @@ export function maxMachines(kind: string, r: Rect): number {
   if (kind === 'trade') return 1;
   if (kind === 'jail') return Math.max(1, Math.floor(area / 3));
   if (kind === 'watch') return Math.max(1, Math.min(4, Math.floor(area / 5)));
+  // Stalls go round the edge of a market, a tile apart.
+  if (kind === 'market') return Math.max(1, Math.min(24, Math.floor((r.w + r.h - 4) * 0.9)));
   return Math.max(1, Math.min(6, Math.floor(area / 4)));
 }
 
@@ -130,6 +133,7 @@ function autoMachines(kind: string, r: Rect): number {
   if (kind === 'trade') return 1;
   if (kind === 'jail') return Math.max(1, Math.floor(area / 3));
   if (kind === 'watch') return Math.max(1, Math.min(3, Math.floor(area / 6)));
+  if (kind === 'market') return Math.max(2, Math.min(6, Math.floor((r.w + r.h) / 4)));
   return Math.max(1, Math.min(4, Math.floor(area / 5)));
 }
 
@@ -311,7 +315,7 @@ export function planRoom(c: RoomChoice): RoomPlan {
   };
   const freeCorners = corners.filter((p) => free(p.x, p.y) && nearDoor(p.x, p.y) > 1);
   const freeWalls = (): typeof edges => edges.filter((p) => free(p.x, p.y) && nearDoor(p.x, p.y) > 1).sort((a, b) => nearDoor(b.x, b.y) - nearDoor(a.x, a.y));
-  if (kind !== 'store' && kind !== 'jail') {
+  if (kind !== 'store' && kind !== 'jail' && kind !== 'market') {
     // Fine rooms put a plant or two in the corners; the rest hold storage.
     freeCorners.forEach((p, k) => put(furnish >= 2 && k < 2 ? 'plant' : 'storage', p.x, p.y));
     // A library lines its free walls with bookcases; a laboratory keeps jars and books on a few.

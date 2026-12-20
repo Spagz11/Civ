@@ -103,7 +103,7 @@ export class Caravans {
     const first = this.lastDay < 0;
     this.lastDay = day;
     if (!first) this.region.newDay();
-    const post = this.colony.tradingPost();
+    const post = this.hub();
     if (!post) return;
     for (const t of this.region.towns) {
       if (t.relation <= -40) {
@@ -111,7 +111,7 @@ export class Caravans {
         continue;
       }
       if (t.nextVisit < 0) {
-        // Word of the new trading post travels: the first caravans set out.
+        // Word of the new trading post or market travels: the first caravans set out.
         t.nextVisit = day + 1 + t.days + this.rng.int(0, 5);
         continue;
       }
@@ -125,6 +125,11 @@ export class Caravans {
       const gap = 4 + t.days * 2 + this.rng.int(0, 4) - Math.floor(Math.max(0, t.relation) / 25);
       t.nextVisit = day + Math.max(3, gap);
     }
+  }
+
+  /** Where caravans go: the busiest market if there is one, else the trading post. */
+  private hub(): Building | undefined {
+    return this.colony.market() ?? this.colony.tradingPost();
   }
 
   private spawn(t: Town, post: Building): void {
@@ -168,7 +173,7 @@ export class Caravans {
       members.push({ mule, race, look: this.rng.int(0, 4), x: px[0], y: py[0], dir: 0, anim: 0, moving: true });
     }
     this.list.push({ id: this.nextId++, town: t, state: CaravanState.Arriving, px, py, len, s: 0, timer: 0, members, report: null });
-    this.events.onNews?.(`A caravan from ${t.name} is on the road to the trading post.`, false);
+    this.events.onNews?.(`A caravan from ${t.name} is on the road to the ${post.kind === 'market' ? 'market' : 'trading post'}.`, false);
   }
 
   /** A walkable tile at the map edge in a direction from the settlement. */
@@ -262,12 +267,12 @@ export class Caravans {
 
   private arrive(c: Caravan): void {
     const post = this.colony.tradingPost();
-    if (!post) {
-      this.events.onNews?.(`The caravan from ${c.town.name} found no trading post and turned back.`, true);
+    if (!post && !this.colony.markets().length) {
+      this.events.onNews?.(`The caravan from ${c.town.name} found no trading post or market and turned back.`, true);
       c.timer = 5;
       return;
     }
-    if (this.traderSkill() <= 0) {
+    if (post && !this.colony.markets().length && this.traderSkill() <= 0) {
       this.events.onNews?.(`The caravan from ${c.town.name} found nobody minding the trading post. Give it a trader in Jobs.`, true);
       c.timer = 20;
       return;
@@ -286,7 +291,12 @@ export class Caravans {
         .map((l) => `${l.n} ${ITEM_NAMES[l.item].toLowerCase()}`)
         .join(', ') + (ls.length > 3 ? '…' : '');
     if (!r.sold.length && !r.bought.length) {
-      this.events.onNews?.(`Merchants from ${r.town.name} found nothing to trade. Set what to sell and buy under World ▸ Trade.`, true);
+      this.events.onNews?.(
+        this.colony.tradingPost()
+          ? `Merchants from ${r.town.name} found nothing to trade. Set what to sell and buy under World ▸ Trade, or stock the market stalls.`
+          : `Merchants from ${r.town.name} found nothing at the market stalls. Give each stall a good to sell or buy, and a stallholder.`,
+        true,
+      );
       return;
     }
     const parts: string[] = [];
@@ -295,9 +305,14 @@ export class Caravans {
     this.events.onNews?.(`Trade with ${r.town.name}: ${parts.join('; ')}.`, false);
   }
 
-  /** Carries out the standing orders with one town. Bought goods are left at the post's door. */
+  /**
+   * Carries out the standing orders with one town (if a trader minds the post; bought goods are
+   * left at the post's door), then deals at every manned market stall: merchants buy what sell
+   * stalls hold and sell into buy stalls up to what each wants on its counter.
+   */
   trade(t: Town): TradeReport {
     const c = this.colony;
+    const orders = !!c.tradingPost() && this.traderSkill() > 0;
     const skill = Math.max(1, this.traderSkill());
     const cap = 40 + 50 * t.size; // units each way a caravan can carry
     const report: TradeReport = { town: t, day: c.today, sold: [], bought: [], earned: 0, spent: 0 };
@@ -310,7 +325,7 @@ export class Caravans {
     const sells = [...TRADE_GOODS].sort((a, b) => this.region.bid(t, b, skill) - this.region.bid(t, a, skill));
     for (const it of sells) {
       const rule = c.trade[it];
-      if (rule.sell < 0) continue;
+      if (!orders || rule.sell < 0) continue;
       const price = this.region.bid(t, it, skill);
       let n = Math.min(Math.floor(c.totals[it] - rule.sell), cap - carried, Math.floor(t.coin / price));
       if (n <= 0) continue;
@@ -330,7 +345,7 @@ export class Caravans {
     const buys = [...TRADE_GOODS].sort((a, b) => this.region.ask(t, a, skill) - this.region.ask(t, b, skill));
     for (const it of buys) {
       const rule = c.trade[it];
-      if (rule.buy < 0) continue;
+      if (!orders || rule.buy < 0) continue;
       const price = this.region.ask(t, it, skill);
       const n = Math.min(Math.ceil(rule.buy - c.totals[it]), Math.floor(t.stock[it]), cap - bought, Math.floor(c.coin / price));
       if (n <= 0) continue;
@@ -343,6 +358,47 @@ export class Caravans {
       bought += n;
       report.bought.push({ item: it, n, coin });
       report.spent += coin;
+    }
+    // The market: each stall is its own shop, dealt with at its counter.
+    const add = (ls: TradeLine[], item: Item, n: number, coin: number): void => {
+      const l = ls.find((q) => q.item === item);
+      if (l) {
+        l.n += n;
+        l.coin += coin;
+      } else ls.push({ item, n, coin });
+    };
+    for (const b of c.markets()) {
+      b.stalls.forEach((st, k) => {
+        if (!st.item || c.stallKeeper(b, k) < 0 || !TRADE_GOODS.includes(st.item)) return;
+        if (st.mode === 0) {
+          const price = this.region.bid(t, st.item, 1);
+          const n = Math.min(Math.floor(st.stock), cap - carried, Math.floor(t.coin / price));
+          if (n <= 0) return;
+          const coin = n * price;
+          st.stock -= n;
+          c.coin += coin;
+          c.marketTakings += coin;
+          t.coin -= coin;
+          t.stock[st.item] += n * 0.5;
+          t.mult[st.item] = Math.max(t.base[st.item] * 0.4, t.mult[st.item] * (1 - n / (130 * t.size)));
+          carried += n;
+          add(report.sold, st.item, n, coin);
+          report.earned += coin;
+        } else {
+          const price = this.region.ask(t, st.item, 1);
+          const n = Math.min(Math.ceil(st.keep - st.stock), Math.floor(t.stock[st.item]), cap - bought, Math.floor(c.coin / price));
+          if (n <= 0) return;
+          const coin = n * price;
+          st.stock += n;
+          c.coin -= coin;
+          t.coin += coin;
+          t.stock[st.item] -= n;
+          t.mult[st.item] = Math.min(t.base[st.item] * 2.2, t.mult[st.item] * (1 + n / (160 * t.size)));
+          bought += n;
+          add(report.bought, st.item, n, coin);
+          report.spent += coin;
+        }
+      });
     }
     // Trade builds friendship.
     const volume = report.earned + report.spent;

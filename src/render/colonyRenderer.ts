@@ -162,8 +162,8 @@ export class ColonyRenderer {
     walls.scale.set(1 / ART_SCALE);
     this.floors.addChild(floor);
     this.wallLayer.addChild(walls);
-    // A training yard's fence is low: it casts no wall shadow.
-    const v: HouseView = { key: '', floor, walls, lights: [], segs: r.kind === 'training' ? [] : wallSegments(r, lay.doors, r.rot) };
+    // A training yard's or market's fence is low: it casts no wall shadow.
+    const v: HouseView = { key: '', floor, walls, lights: [], segs: r.kind === 'training' || r.kind === 'market' ? [] : wallSegments(r, lay.doors, r.rot) };
     if (site) {
       // Under construction: the floor appears as work goes on; walls rise faintly.
       const mask = new Graphics();

@@ -456,6 +456,71 @@ function tub(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number)
   for (let v = 15; v < 21; v++) for (let u = 18; u < 23; u++) put(u, v, v === 20 || u === 22 ? 0xa89c84 : (u + v) % 3 === 0 ? 0xd8ccb0 : 0xe8dcc0);
 }
 
+/** A market stall: a counter of planks with baskets of wares on it, under a striped awning on poles. */
+function stall(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
+  const W = 30;
+  const put = placer(p, tileX, tileY, facing, W);
+  const stripes = [
+    [0xa83a2e, 0xd8c8a0],
+    [0x3e5a8a, 0xd8d0b8],
+    [0x4a7a3a, 0xd8c890],
+    [0xb07a2a, 0x6a3a2a],
+    [0x7a3a6a, 0xd8c8b0],
+  ][Math.floor(hash2(tileX, tileY, seed) * 5)];
+  // Shadow cast forward by the awning.
+  for (let v = 12; v < 21; v++) for (let u = 1; u < W - 1; u++) put(u, v, mul(0x7a7060, 0.7));
+  // The counter: planks along the front, darker edge, legs.
+  for (let v = 10; v < 16; v++) {
+    for (let u = 2; u < W - 2; u++) {
+      const edge = v === 15 || u === 2 || u === W - 3;
+      put(u, v, edge ? OUTLINE : (v - 10) % 3 === 2 ? 0x5a3e26 : mul(0x8a6440, 0.95 + hash2(u >> 3, v, seed) * 0.1));
+    }
+  }
+  // Baskets and crates of wares on the counter.
+  const ware = [0xc8a040, 0x8a3a2e, 0x6a8a3a, 0xa87a4a, 0xd8c8a0];
+  for (let k = 0; k < 4; k++) {
+    const cx = 6 + k * 6;
+    const col = ware[Math.floor(hash2(k, tileX + tileY, seed + 5) * ware.length)];
+    putOval(put, cx, 12, 2.4, 1.8, (dx, dy, r) => (r > 0.85 ? 0x4a3a22 : hash2(Math.floor(dx * 5), Math.floor(dy * 5), seed + k) < 0.35 ? mul(col, 1.2) : dy < 0 ? col : mul(col, 0.8)));
+  }
+  // The awning over the back, striped, with a scalloped front edge.
+  for (let v = 0; v < 9; v++) {
+    for (let u = 0; u < W; u++) {
+      const band = Math.floor(u / 4) % 2;
+      let c = stripes[band];
+      if (v === 8) c = u % 4 < 2 ? mul(c, 0.7) : -2;
+      else if (v === 0 || u === 0 || u === W - 1) c = OUTLINE;
+      else c = mul(c, v < 3 ? 1.1 : v > 6 ? 0.85 : 1);
+      if (c !== -2) put(u, v, c);
+    }
+  }
+  // Poles at the front corners.
+  for (let v = 8; v < 17; v++) {
+    put(1, v, 0x4a3420);
+    put(W - 2, v, 0x4a3420);
+  }
+}
+
+/** Cobbles for a market square, set in sand. */
+function cobbleFloor(p: Pix, w: number, h: number, seed: number): void {
+  const S = 6;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const row = Math.floor(y / S);
+      const sx = x + (row % 2) * 3;
+      const cx = Math.floor(sx / S);
+      const u = sx % S;
+      const v = y % S;
+      const tone = 0.85 + hash2(cx, row, seed) * 0.25;
+      let c = mul(hash2(cx, row, seed + 1) < 0.5 ? 0x8a8478 : 0x7e786a, tone);
+      if (u === 0 || v === 0) c = mul(0x9a8a62, 0.8 + hash2(x, y, seed) * 0.1); // sand joints
+      else if (u === 1 || v === 1) c = mul(c, 1.12);
+      else if (u === S - 1 || v === S - 1) c = mul(c, 0.85);
+      p.set(x, y, c);
+    }
+  }
+}
+
 /** Pale tiles for a bathhouse, laid square, with dark grout. */
 function tileFloor(p: Pix, w: number, h: number, seed: number): void {
   const S = 8;
@@ -956,7 +1021,7 @@ function drawWalls(p: Pix, r: Rect, lay: HouseLayout, rot: Rotation, seed: numbe
   // Jails are walled in stone, rebuilt rooms in stone or brick; everything else in logs.
   const brick = material >= 2;
   const stone = !brick && (kind === 'jail' || material === 1);
-  if (kind === 'training') {
+  if (kind === 'training' || kind === 'market') {
     drawFence(p, r, segs);
     return;
   }
@@ -1204,10 +1269,11 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
   const floor = new Pix(W, H);
   if (kind === 'training') sandFloor(floor, W, H, seed);
   else if (kind === 'bath') tileFloor(floor, W, H, seed);
+  else if (kind === 'market') cobbleFloor(floor, W, H, seed);
   else if (kind === 'brewery' || kind === 'jail' || kind === 'store' || kind === 'lab' || kind === 'smithy' || kind === 'kiln' || kind === 'tannery') flagstoneFloor(floor, W, H, seed);
   else plankFloor(floor, W, H, rot === 1 || rot === 3, seed);
   // The walls throw a soft shadow onto the floor along their inner side (a fence hardly does).
-  if (kind !== 'training') for (let y = 0; y < H; y++) {
+  if (kind !== 'training' && kind !== 'market') for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       const e = Math.min(x, y, W - 1 - x, H - 1 - y) - WT;
       if (e < 6) floor.shade(x, y, 0.58 + Math.max(0, e) * 0.07);
@@ -1243,6 +1309,7 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
     else if (kind === 'smithy') anvil(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'kiln') brickMould(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'bath') tub(floor, sx, sy, st.facing, seed + sx * 3 + sy);
+    else if (kind === 'market') stall(floor, sx, sy, st.facing, seed + sx * 7 + sy * 3);
     else counter(floor, sx, sy, st.facing, seed);
   }
   for (const q of plan.shelves ?? []) {

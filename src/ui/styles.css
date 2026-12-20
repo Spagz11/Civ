@@ -170,7 +170,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
   background: var(--hud); border: 1px solid var(--hud-edge); border-radius: 4px; box-shadow: 0 3px 10px rgba(0,0,0,0.5);
 }
 .card-sheet h4 { margin: 0 0 4px; font-size: 13px; display: flex; justify-content: space-between; align-items: center; }
-.card-sheet .x, .jobs-sheet .x { min-height: 30px; min-width: 30px; padding: 0; border: none; background: none; color: var(--muted); font-size: 18px; }
+.card-sheet .x, .jobs-sheet .x, .picker .x { min-height: 30px; min-width: 30px; padding: 0; border: none; background: none; color: var(--muted); font-size: 18px; }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-size: 12px; align-items: center; }
 .kv .k { color: var(--muted); }
 .barrow { display: flex; align-items: center; gap: 6px; }
@@ -367,3 +367,16 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .r-tech.done .r-tc { color: #8fc25a; }
 .r-tech.current { background: rgba(138,176,224,0.2); border-color: #8ab0e0; box-shadow: 0 0 0 1px #8ab0e0 inset; }
 .r-tech.locked { opacity: 0.5; }
+
+/* Picker over a card: the goods a market stall deals in. */
+.qrow .qpick { padding: 4px 8px; min-width: 46px; font-size: 11px; }
+.picker { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(560px, 86vw); max-height: 84vh; display: flex; flex-direction: column; z-index: 40; padding: 8px 10px; }
+.picker h4 { display: flex; justify-content: space-between; align-items: center; margin: 0 0 6px; }
+.pick-modes { display: flex; gap: 6px; margin-bottom: 6px; }
+.pick-modes .pick-opt { flex: 1; justify-content: center; }
+.pick-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 4px; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.pick-opt { display: flex; align-items: center; gap: 5px; padding: 6px; min-height: 34px; border: 1px solid var(--hud-edge); background: #241c14; border-radius: 3px; font-size: 12px; text-align: left; touch-action: manipulation; }
+.pick-opt.on { background: #5a4218; border-color: #d8b878; }
+.pick-opt .ico { width: 18px; height: 18px; flex: none; }
+.pick-opt .pl { flex: 1; }
+.pick-opt .pn { color: var(--muted); font-size: 10.5px; }

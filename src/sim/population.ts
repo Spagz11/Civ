@@ -4,7 +4,7 @@ import { RACE_IDS } from '../render/peopleArt';
 import type { TileMap } from '../world/mapgen';
 import { type Skill, TRAITS, skillOf } from '../world/races';
 import { AnimalState, type Animals, SPECIES } from './animals';
-import { BATH_FUEL, BATH_FUEL_CAP, BATH_RECIPE, type Building, type Colony, CRAFTS, roomQuality, CRAFT_JOBS, CROPS, RECIPES, SHOP_INPUT_CAP, type Site, TROUGH_CAP, type Zone, ZONE_INFO, isStudyKind } from './colony';
+import { BATH_FUEL, BATH_FUEL_CAP, BATH_RECIPE, type Building, type Colony, CRAFTS, MARKET_RECIPE, roomQuality, CRAFT_JOBS, CROPS, RECIPES, SHOP_INPUT_CAP, type Site, TROUGH_CAP, type Zone, ZONE_INFO, isStudyKind } from './colony';
 import { CARRY, FEEDS, ITEM_NAMES, Item, isFood } from './items';
 import { DRILL_GAIN, DRILL_SECONDS, type Military, STRENGTH } from './military';
 import { PathFinder, buildCostGrid, tileCost } from './pathfinding';
@@ -27,6 +27,8 @@ export enum Activity {
   Drinking = 9,
   /** In a tub at the bathhouse, or washing at a well or the water's edge. */
   Bathing = 10,
+  /** Buying something at a market stall. */
+  Shopping = 11,
 }
 
 /** Why a person is walking somewhere. */
@@ -42,6 +44,8 @@ export enum Goal {
   Drink = 6,
   /** Going to the bathhouse, a well or the water to wash. */
   Wash = 7,
+  /** Going to a market stall to eat or buy something. */
+  Shop = 8,
 }
 
 /** The step of a job a person is on. */
@@ -116,6 +120,10 @@ const BATH_TIME = 30;
 const WASH_TIME = 12;
 /** How clean each way of washing leaves you: the river, the well, a bath. */
 const WASHED = [0, 0.85, 0.75, 1, 1];
+/** Seconds spent haggling at a stall. */
+const SHOP_TIME = 9;
+/** Market stalls a hungry person will walk to rather than eat from the stores. */
+const MARKET_MEAL_RANGE = 45;
 const ENERGY_DRAIN = 1 / (0.62 * DAY_SECONDS);
 const ENERGY_GAIN = 1 / (0.34 * DAY_SECONDS);
 /** How fast sleep restores, by bed: the floor, straw, wool. */
@@ -175,6 +183,13 @@ export class Population {
   readonly washKind: Uint8Array;
   /** The bathhouse they are going to or bathing in, or -1 for a well or the water's edge. */
   readonly washSite: Int32Array;
+  /** The day they last bought something at the market (not food), what it was, and whether their last meal was from a stall. */
+  readonly shopDay: Float32Array;
+  readonly shopItem: Uint8Array;
+  readonly marketMeal: Uint8Array;
+  /** The market and stall they are walking to. */
+  readonly shopAt: Int32Array;
+  readonly shopStall: Int16Array;
   /** Queue workshops: the craft (index into CRAFTS) a worker is making, or -1. */
   readonly craftJob: Int16Array;
   /** What each person sleeps on: 0 a bedroll or the floor, 1 straw, 2 wool. Refreshed every few seconds. */
@@ -278,6 +293,11 @@ export class Population {
     this.hygiene = f32();
     this.washKind = new Uint8Array(capacity);
     this.washSite = new Int32Array(capacity).fill(-1);
+    this.shopDay = new Float32Array(capacity).fill(-9);
+    this.shopItem = new Uint8Array(capacity);
+    this.marketMeal = new Uint8Array(capacity);
+    this.shopAt = new Int32Array(capacity).fill(-1);
+    this.shopStall = new Int16Array(capacity).fill(-1);
     this.craftJob = new Int16Array(capacity).fill(-1);
     this.bedTier = new Uint8Array(capacity);
     this.mil = new Uint8Array(capacity);
@@ -368,6 +388,11 @@ export class Population {
     this.hygiene[id] = r.range(0.6, 1);
     this.washKind[id] = 0;
     this.washSite[id] = -1;
+    this.shopDay[id] = -9;
+    this.shopItem[id] = 0;
+    this.marketMeal[id] = 0;
+    this.shopAt[id] = -1;
+    this.shopStall[id] = -1;
     this.craftJob[id] = -1;
     this.mil[id] = 0;
     this.drill[id] = 0;
@@ -409,6 +434,12 @@ export class Population {
     if (g === Goal.Food) return 'Going to eat';
     if (g === Goal.Drink) return this.wellWater[id] ? 'Going to the well' : 'Going for a drink';
     if (a === Activity.Drinking) return 'Drinking';
+    if (g === Goal.Shop) return 'Going to the market';
+    if (a === Activity.Shopping) {
+      const b = this.colony.buildingById(this.shopAt[id]);
+      const st = b?.stalls[this.shopStall[id]];
+      return st?.item ? `Buying ${ITEM_NAMES[st.item].toLowerCase()}` : 'At the market';
+    }
     if (g === Goal.Wash) return this.washSite[id] >= 0 ? 'Going to the bathhouse' : this.wellWater[id] ? 'Going to wash at the well' : 'Going to wash in the river';
     if (a === Activity.Bathing) return this.washSite[id] >= 0 ? 'Bathing' : this.wellWater[id] ? 'Washing at the well' : 'Washing in the cold water';
     if (g === Goal.Bed) return 'Going to bed';
@@ -428,6 +459,11 @@ export class Population {
         if (b && isStudyKind(b.kind)) return b.kind === 'lab' ? 'Experimenting' : 'Studying';
         if (b?.kind === 'training') return this.weapon[id] === Item.Bow ? 'Shooting at the butts' : 'Drilling';
         if (b?.kind === 'bath') return 'Stoking the boiler';
+        if (b?.kind === 'market') {
+          const k = this.colony.stallOf(b, id);
+          const st = k >= 0 ? b.stalls[k] : null;
+          return st ? (st.mode === 0 ? `Selling ${ITEM_NAMES[st.item].toLowerCase()}` : `Buying ${ITEM_NAMES[st.item].toLowerCase()} from caravans`) : 'Minding a stall';
+        }
       }
       if (this.task[id] >= Task.HerdCollect && this.task[id] <= Task.HerdSlaughter) {
         const b = this.colony.buildingById(this.taskSite[id]);
@@ -448,6 +484,7 @@ export class Population {
         }
       }
       if (this.task[id] === Task.CraftFetch && this.colony.buildingById(this.taskSite[id])?.kind === 'bath') return 'Fetching firewood';
+      if ((this.task[id] === Task.CraftFetch || this.task[id] === Task.CraftStock) && this.colony.buildingById(this.taskSite[id])?.kind === 'market') return 'Stocking the stall';
       const carry = this.carryAmt[id] ? ` (${this.carryAmt[id]} ${ITEM_NAMES[this.carryItem[id]].toLowerCase()})` : '';
       return TASK_TEXT[this.task[id]] + carry;
     }
@@ -475,6 +512,7 @@ export class Population {
     if (b?.kind === 'library') return 'Scholar';
     if (b?.kind === 'lab') return 'Natural philosopher';
     if (b?.kind === 'bath') return 'Bath attendant';
+    if (b?.kind === 'market') return 'Stallholder';
     if (b?.shop) return b.shop.recipe >= 0 ? RECIPES[b.shop.recipe].job : (CRAFT_JOBS[b.kind] ?? 'Trader');
     return 'Laborer';
   }
@@ -649,6 +687,10 @@ export class Population {
             this.rest(i, this.rng.range(2, 6));
           }
           break;
+        case Activity.Shopping:
+          this.timer[i] -= dt;
+          if (this.timer[i] <= 0) this.finishShopping(i);
+          break;
         case Activity.Bathing:
           this.timer[i] -= dt;
           if (this.timer[i] <= 0) this.finishWash(i);
@@ -775,7 +817,8 @@ export class Population {
     const W = this.map.width;
     // 0. Criminals, prisoners, rioters, guards on a chase and people leaving answer to the law first.
     if (this.orderHook?.decide(i)) return;
-    // 1. Eat.
+    // 1. Eat: at a market food stall if one is open near by, else from the stores.
+    if (this.hunger[i] >= EAT_AT && !this.freeFood && this.planShopping(i, true)) return;
     if (this.hunger[i] >= EAT_AT && this.hasFood()) {
       if (this.freeFood) {
         this.startMeal(i, -1);
@@ -805,6 +848,8 @@ export class Population {
     }
     // 1c. Wash: at the bathhouse if there is one with a free tub, else at a well or the water's edge.
     if (this.hygiene[i] < WASH_AT && !this.alarm && !night && this.planWash(i)) return;
+    // 1d. Now and then, in free time, a trip to the market to buy something.
+    if (!night && !this.alarm && this.colony.today - this.shopDay[i] >= 1 && this.rng.chance(0.05) && !this.isChild(i) && this.planShopping(i, false)) return;
     // 2. Fight, if called to arms; hide, if not.
     if (this.alarm && (!this.mustShelter(i) || (this.dangerNear?.(i) ?? true))) {
       if (!this.mustShelter(i) && this.findFoe) {
@@ -1080,6 +1125,7 @@ export class Population {
     }
     if (shop.recipe === -2) return this.planQueue(i, b);
     if (shop.recipe === BATH_RECIPE) return this.planBath(i, b);
+    if (shop.recipe === MARKET_RECIPE) return this.planStall(i, b);
     const rec = RECIPES[shop.recipe];
     // 1. Carry finished goods to storage when there is a load, or when work has stopped.
     if ((shop.output >= CARRY || (shop.output >= 1 && shop.input < rec.inAmt)) && !this.penBusy(b, Task.CraftCollect, i)) {
@@ -1114,6 +1160,46 @@ export class Population {
     this.task[i] = Task.None;
     this.taskSite[i] = -1;
     return false;
+  }
+
+  /** A stallholder: keeps the counter stocked (selling), clears it into storage (buying), and minds the stall. */
+  private planStall(i: number, b: Building): boolean {
+    const c = this.colony;
+    const k = c.stallOf(b, i);
+    const st = k >= 0 ? b.stalls[k] : null;
+    if (!st || !b.shop) {
+      this.taskSite[i] = -1;
+      return false;
+    }
+    this.craftJob[i] = k;
+    const stand = c.stallStand(b, k);
+    if (st.mode === 0 && st.stock <= st.keep - Math.min(4, st.keep)) {
+      // Food on the counter is food out of the stores: leave the town two days' worth.
+      const spare = isFood(st.item) ? c.foodTotal() - this.aliveCount * 2 : Infinity;
+      const src = c.findItem(this.x[i], this.y[i], (t) => t === st.item, true);
+      const from = src >= 0 ? src : c.findItem(this.x[i], this.y[i], (t) => t === st.item, false);
+      if (from >= 0) {
+        const n = Math.min(CARRY, Math.ceil(st.keep - st.stock), c.itemAmt[from] - c.outgoing[from], Math.floor(spare));
+        if (n >= 1) {
+          c.reservePickup(from, n);
+          this.reserved[i] = n;
+          this.taskTile[i] = from;
+          this.carryItem[i] = st.item;
+          this.task[i] = Task.CraftFetch;
+          this.request(i, from, Goal.Work);
+          return true;
+        }
+      }
+    }
+    if (st.mode === 1 && st.stock >= 1) {
+      // Bought from a caravan: into storage it goes.
+      this.task[i] = Task.CraftCollect;
+      this.request(i, stand, Goal.Work);
+      return true;
+    }
+    this.task[i] = Task.CraftWork;
+    this.request(i, stand, Goal.Work);
+    return true;
   }
 
   /** A bath attendant: keeps firewood by the boiler and the water hot. */
@@ -1432,6 +1518,37 @@ export class Population {
         if (this.task[i] === Task.Trade) {
           this.activity[i] = Activity.Working;
           this.timer[i] = 40;
+          return;
+        }
+        if (shop.recipe === MARKET_RECIPE) {
+          const st = b.stalls[this.craftJob[i]];
+          if (this.task[i] === Task.CraftStock) {
+            if (st && st.item === this.carryItem[i]) st.stock += this.carryAmt[i];
+            else if (this.carryAmt[i]) {
+              c.drop(this.tileOf(i), this.carryItem[i], this.carryAmt[i]);
+            }
+            this.carryAmt[i] = 0;
+            this.carryItem[i] = Item.None;
+            this.task[i] = Task.None;
+            this.rest(i, 0.5);
+            return;
+          }
+          if (this.task[i] === Task.CraftCollect) {
+            const n = st ? Math.min(Math.floor(st.stock), CARRY * 2) : 0;
+            this.task[i] = Task.None;
+            if (st && n > 0) {
+              st.stock -= n;
+              this.carryItem[i] = st.item;
+              this.carryAmt[i] = n;
+              if (this.continueCarry(i)) return;
+            }
+            this.rest(i, 0.5);
+            return;
+          }
+          // Mind the stall: call out the wares, chat with customers.
+          if (st) this.faceTile(i, b.shop.stations[this.craftJob[i]].y * this.map.width + b.shop.stations[this.craftJob[i]].x);
+          this.activity[i] = Activity.Working;
+          this.timer[i] = 30 * this.rng.range(0.8, 1.2);
           return;
         }
         if (this.task[i] === Task.CraftStock) {
@@ -1764,6 +1881,12 @@ export class Population {
       c.releasePickup(t, this.reserved[i]);
       this.reserved[i] = 0;
     }
+    if (t === -2) {
+      // A meal bought at a stall: already paid for and filling.
+      this.taskTile[i] = -1;
+      return;
+    }
+    this.marketMeal[i] = 0;
     let ate = false;
     if (t >= 0 && isFood(c.itemType[t]) && c.take(t, 1)) ate = true;
     else if (this.freeFood) ate = true;
@@ -1873,6 +1996,14 @@ export class Population {
       this.startWash(i);
       return;
     }
+    if (goal === Goal.Shop) {
+      this.activity[i] = Activity.Shopping;
+      this.timer[i] = SHOP_TIME * this.rng.range(0.7, 1.3);
+      const b = this.colony.buildingById(this.shopAt[i]);
+      const st = b?.shop?.stations[this.shopStall[i]];
+      if (st) this.faceTile(i, st.standY * this.map.width + st.standX);
+      return;
+    }
     if (goal === Goal.Order) {
       this.orderHook?.arrive(i);
       return;
@@ -1970,6 +2101,65 @@ export class Population {
     this.hygiene[i] = Math.max(this.hygiene[i], WASHED[kind]);
     this.washSite[i] = -1;
     this.rest(i, this.rng.range(1, 3));
+  }
+
+  /** After stalls are added to or taken from a market: free the old stall tiles, block the new ones, and send stallholders back to choose again. */
+  restalled(b: Building, old: { x: number; y: number }[]): void {
+    const W = this.map.width;
+    for (const st of old) this.finder.cost[st.y * W + st.x] = tileCost(this.map.ground[st.y * W + st.x], this.map.feature[st.y * W + st.x]);
+    for (const st of b.plan?.stations ?? []) this.finder.cost[st.y * W + st.x] = 0;
+    for (let i = 0; i < this.capacity; i++) {
+      if (!this.alive[i]) continue;
+      if (this.taskSite[i] === b.id && this.activity[i] !== Activity.Sleeping) this.abandon(i);
+      if (this.shopAt[i] === b.id && this.activity[i] !== Activity.Shopping) {
+        this.shopAt[i] = -1;
+        this.abandon(i);
+      }
+    }
+  }
+
+  /** Heads for an open market stall: one selling food when hungry, else any other good. */
+  private planShopping(i: number, food: boolean): boolean {
+    const c = this.colony;
+    if (!c.markets().length) return false;
+    const awake = (w: number): boolean => !!this.alive[w] && this.activity[w] !== Activity.Sleeping && this.job[w] >= 0;
+    const want = (st: { item: number; mode: number; stock: number }): boolean => st.mode === 0 && st.stock >= 1 && (food ? isFood(st.item) : !isFood(st.item));
+    const hit = c.findStall(this.x[i], this.y[i], want, awake, food ? MARKET_MEAL_RANGE : 70);
+    if (!hit) return false;
+    this.releaseReservation(i);
+    this.shopAt[i] = hit.b.id;
+    this.shopStall[i] = hit.k;
+    this.task[i] = Task.None;
+    this.request(i, c.stallFront(hit.b, hit.k), Goal.Shop);
+    return true;
+  }
+
+  /** Pays for one of the stall's goods: food is eaten there and then; anything else is taken home. */
+  private finishShopping(i: number): void {
+    const c = this.colony;
+    const b = c.buildingById(this.shopAt[i]);
+    const st = b?.stalls[this.shopStall[i]];
+    this.shopAt[i] = -1;
+    this.shopStall[i] = -1;
+    if (!b || !st || !st.item || st.mode !== 0 || st.stock < 1) {
+      this.rest(i, 1);
+      return;
+    }
+    st.stock -= 1;
+    c.coin += c.stallPrice(st.item);
+    c.marketTakings += c.stallPrice(st.item);
+    if (isFood(st.item)) {
+      this.hunger[i] = Math.max(0, this.hunger[i] - MEAL);
+      this.marketMeal[i] = 1;
+      // Sit and eat it.
+      this.activity[i] = Activity.Eating;
+      this.taskTile[i] = -2;
+      this.timer[i] = EAT_TIME * this.rng.range(0.6, 0.9);
+      return;
+    }
+    this.shopDay[i] = c.today;
+    this.shopItem[i] = st.item;
+    this.rest(i, this.rng.range(2, 5));
   }
 
   /** Recounts who is using each bathhouse (anyone who changed plans on the way no longer counts). */
