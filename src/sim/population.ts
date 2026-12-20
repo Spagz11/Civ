@@ -1,9 +1,10 @@
+import { STUDY_POINTS, STUDY_SECONDS } from './research';
 import { Rng, hash2 } from '../core/rng';
 import { RACE_IDS } from '../render/peopleArt';
 import type { TileMap } from '../world/mapgen';
 import { type Skill, TRAITS, skillOf } from '../world/races';
 import { AnimalState, type Animals, SPECIES } from './animals';
-import { type Building, type Colony, CROPS, RECIPES, SHOP_INPUT_CAP, type Site, TROUGH_CAP, type Zone, ZONE_INFO } from './colony';
+import { type Building, type Colony, CROPS, RECIPES, SHOP_INPUT_CAP, type Site, TROUGH_CAP, type Zone, ZONE_INFO, isStudyKind } from './colony';
 import { CARRY, FEEDS, ITEM_NAMES, Item, isFood } from './items';
 import { PathFinder, buildCostGrid, tileCost } from './pathfinding';
 import { DAY_SECONDS, SUNRISE, SUNSET } from './time';
@@ -344,6 +345,7 @@ export class Population {
       if (this.task[id] === Task.CraftWork) {
         const b = this.colony.buildingById(this.taskSite[id]);
         if (b?.shop && b.shop.recipe >= 0) return RECIPES[b.shop.recipe].verb;
+        if (b && isStudyKind(b.kind)) return b.kind === 'lab' ? 'Experimenting' : 'Studying';
       }
       if (this.task[id] >= Task.HerdCollect && this.task[id] <= Task.HerdSlaughter) {
         const b = this.colony.buildingById(this.taskSite[id]);
@@ -380,6 +382,8 @@ export class Population {
     const b = this.job[id] >= 0 ? this.colony.buildingById(this.job[id]) : undefined;
     if (b?.pen) return `Herder (${SPECIES[b.pen.species].plural.toLowerCase()})`;
     if (b?.kind === 'watch') return 'Guard';
+    if (b?.kind === 'library') return 'Scholar';
+    if (b?.kind === 'lab') return 'Natural philosopher';
     if (b?.shop) return b.shop.recipe >= 0 ? RECIPES[b.shop.recipe].job : 'Trader';
     return 'Laborer';
   }
@@ -450,7 +454,7 @@ export class Population {
   /** How fast this person does a kind of work. */
   skill(id: number, s: Skill): number {
     // Happy people work harder: 80% when miserable, 110% when delighted.
-    return skillOf(RACE_IDS[this.race[id]], s) * (0.8 + 0.3 * this.mood[id]) * (this.sick[id] > 0 ? 0.6 : 1);
+    return skillOf(RACE_IDS[this.race[id]], s) * (0.8 + 0.3 * this.mood[id]) * (this.sick[id] > 0 ? 0.6 : 1) * this.colony.research.skill(s);
   }
 
   pick(x: number, y: number, radius = 0.7): number {
@@ -488,7 +492,7 @@ export class Population {
       const act = this.activity[i];
       const child = this.age[i] < ADULT_AGE;
       this.age[i] += (AGE_PER_DAY * dt) / DAY_SECONDS;
-      this.hunger[i] = Math.min(1, this.hunger[i] + HUNGER_RATE * dt * APPETITE[this.race[i]] * (child ? 0.6 : 1));
+      this.hunger[i] = Math.min(1, this.hunger[i] + HUNGER_RATE * dt * APPETITE[this.race[i]] * (child ? 0.6 : 1) * (1 - this.colony.research.bonus('food')));
       if (act === Activity.Sleeping) this.energy[i] = Math.min(1, this.energy[i] + ENERGY_GAIN * dt);
       else this.energy[i] = Math.max(0, this.energy[i] - ENERGY_DRAIN * dt);
       if (c.cold) {
@@ -917,6 +921,11 @@ export class Population {
     const c = this.colony;
     const shop = b.shop!;
     this.taskSite[i] = b.id;
+    if (isStudyKind(b.kind)) {
+      this.task[i] = Task.CraftWork;
+      this.request(i, this.shopStand(i, b), Goal.Work);
+      return true;
+    }
     if (shop.recipe < 0) {
       this.task[i] = Task.Trade;
       this.request(i, this.shopStand(i, b), Goal.Work);
@@ -1185,6 +1194,12 @@ export class Population {
           this.rest(i, 0.5);
           return;
         }
+        if (isStudyKind(b.kind)) {
+          // Reading and copying at the desk, or experiments at the bench.
+          this.activity[i] = Activity.Working;
+          this.timer[i] = (STUDY_SECONDS * this.rng.range(0.9, 1.1)) / (this.skill(i, 'study') * (0.9 + 0.25 * (b.plan?.quality ?? 0.4)));
+          return;
+        }
         const rec = RECIPES[shop.recipe];
         if (this.task[i] === Task.CraftCollect) {
           const n = Math.min(Math.floor(shop.output), CARRY * 2);
@@ -1256,6 +1271,7 @@ export class Population {
     if (this.task[i] === Task.CraftWork || this.task[i] === Task.Trade) {
       const b = c.buildingById(this.taskSite[i]);
       if (this.task[i] === Task.CraftWork && b?.shop && b.shop.recipe >= 0) b.shop.output += RECIPES[b.shop.recipe].outAmt;
+      else if (this.task[i] === Task.CraftWork && b && isStudyKind(b.kind)) c.research.add(STUDY_POINTS * (b.kind === 'lab' ? 2 : 1));
       this.task[i] = Task.None;
       this.rest(i, 0.5);
       return;

@@ -204,7 +204,7 @@ export class Order {
     else if (p.house[i] >= 0) {
       // A home's quality: its space, furnishing and hearth. Felari and elves care most.
       const q = c.buildingById(p.house[i])?.plan?.quality ?? 0.4;
-      add(q < 0.3 ? 'Lives in a bare, cramped house' : q < 0.5 ? 'Sleeps in a house' : q < 0.7 ? 'Lives in a comfortable house' : 'Lives in a fine house', (0.02 + 0.14 * q) * t.comfort);
+      add(q < 0.3 ? 'Lives in a bare, cramped house' : q < 0.5 ? 'Sleeps in a house' : q < 0.7 ? 'Lives in a comfortable house' : 'Lives in a fine house', (0.02 + 0.14 * q) * t.comfort * (1 + c.research.bonus('homes')));
     }
     else add('Sleeps rough on a bedroll', -0.08);
     if (p.warmth[i] < 0.5) add('Cold', -0.12);
@@ -223,6 +223,7 @@ export class Order {
     if (this.hangGloom > 0.005) add('Hangings', -Math.min(0.1, this.hangGloom));
     if (this.shame[r] > 0.005) add(`Their kin punished harshly`, -Math.min(0.15, this.shame[r]));
     if (this.festivalDays > 0) add('Festival', 0.15);
+    add('Music and plays', c.research.bonus('mood'));
     return Math.max(0, Math.min(1, sum));
   }
 
@@ -383,7 +384,7 @@ export class Order {
 
   private lawTarget(): number {
     const a = Math.max(1, this.adults);
-    return Math.max(0, Math.min(1, 0.3 + 0.5 * this.coverage() + Math.min(0.2, this.deterrence * 0.03) - Math.min(0.3, (this.wanted() * 1.5) / a) - Math.min(0.15, (this.unpunished * 0.6) / Math.sqrt(a))));
+    return Math.max(0, Math.min(1, 0.3 + this.colony.research.bonus('law') + 0.5 * this.coverage() + Math.min(0.2, this.deterrence * 0.03) - Math.min(0.3, (this.wanted() * 1.5) / a) - Math.min(0.15, (this.unpunished * 0.6) / Math.sqrt(a))));
   }
 
   private updateLaw(): void {

@@ -9,7 +9,7 @@ dwarves, orcs, goblins, ratkin and the cat-folk Felari.
 
 ## Status
 
-Milestones 1 to 10 are done:
+Milestones 1 to 11 are done:
 
 - Start menu: starting race, bandit raids on or off, difficulty, world seed
 - **The continent:** each world seed grows a continent of about a hundred named provinces, with
@@ -111,6 +111,17 @@ Milestones 1 to 10 are done:
     and machines. Finer rooms cost more wood, stone and cloth and hold fewer beds, but they make for
     happier residents and faster workshops. A finished room can be furnished finer later from its card.
   - Every room has a **quality**, from Bare to Splendid, shown on its card.
+- **Research:** build a **library** and give it scholars. At their desks they turn their hours into
+  knowledge, which flows into whatever you have chosen in the **Research** panel. Elves and dwarves
+  make the best scholars, orcs and goblins the worst, and finer rooms study faster. Knowledge made
+  while nothing is chosen is saved up for later.
+  - 19 technologies in five branches: **Farming** (crop rotation, husbandry, irrigation, preserving,
+    calendars), **Industry** (better tools, guild crafts, bloomery iron), **Building** (joinery,
+    masonry, architecture), **Society** (music, written law, herbal medicine, coinage, theatre) and
+    **Learning** (writing, natural philosophy, printing).
+  - Each one makes some work faster, cheers the town, strengthens the law, eases sickness, saves food
+    or firewood. Some open up something new: **Joinery** allows Fine furnishing, and **Natural
+    philosophy** lets you build a **laboratory**, whose philosophers research twice as fast.
 - **Winter** in cold lands: each house burns firewood every day, the camp fire too; people who sleep
   cold lose warmth and then health
 - People eat from the stockpiles, sleep in a house bed if they have one (otherwise on a bedroll
@@ -118,6 +129,9 @@ Milestones 1 to 10 are done:
 - Dark, compact interface: stat chips, speed controls, a minimap you can tap to jump, a goods list,
   and an icon toolbar. While placing, one finger drags out the area and two fingers pan and zoom.
 
+![The Research panel](docs/screenshots/m11-panel.png)
+![A library: desks, bookcases and a rug](docs/screenshots/m11-library.png)
+![A laboratory with flasks and retorts](docs/screenshots/m11-lab.png)
 ![Placing doors and shelves in a planned storehouse](docs/screenshots/m10-shelves.png)
 ![A storehouse with goods on its shelves](docs/screenshots/m10-store.png)
 ![A finely furnished house: rug, table and chairs, hearth, plants and hangings](docs/screenshots/m10-fine.png)
@@ -137,7 +151,7 @@ Milestones 1 to 10 are done:
 ![Houses, pens of sheep and cows, and the camp](docs/screenshots/m5-pens.png)
 ![Wheat, vegetables and clover](docs/screenshots/m5-crops.png)
 
-Next: milestone 11.
+Next: milestone 12.
 
 ## Develop
 
@@ -157,6 +171,6 @@ Testing aids: add `?day=47.5` to the URL to start on a given day (47 is winter, 
 | `src/world/` | Map generation, biomes, terrain and feature types, races, the continent (provinces, rivers, towns) and the region of towns you trade with |
 | `src/core/` | Random numbers, noise, and the color grade every texture passes through |
 | `src/render/` | Pixel-art generators (terrain, plants, people, animals), chunked terrain renderer, building art, people renderer, colony renderer (zones, fields, goods, blueprints, houses), light map, moving shadows, camera |
-| `src/sim/` | Game clock, people and their work, the colony (zones, crops, stockpiles, goods, construction), animals and pens, room planning (doors, machines, shelves, furniture), workshops, caravans and trade, sickness, wolves, bears and bandits, happiness, crime, guards and punishment, births and immigration, pathfinding, names |
+| `src/sim/` | Game clock, people and their work, the colony (zones, crops, stockpiles, goods, construction), animals and pens, room planning (doors, machines, shelves, furniture), research and technologies, workshops, caravans and trade, sickness, wolves, bears and bandits, happiness, crime, guards and punishment, births and immigration, pathfinding, names |
 | `src/ui/` | Start menu, site picker on the continent, in-game HUD, minimap, the World panel (region map and trade orders), styles |
 | `src/game.ts` | One running settlement: ties map, clock, camera and interface together |

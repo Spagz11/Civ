@@ -1,3 +1,4 @@
+import { Research } from './research';
 import type { TileMap } from '../world/mapgen';
 import { Feature, Ground, isTree } from '../world/terrain';
 import { FOODS, ITEM_COUNT, ITEM_NAMES, Item, TILE_CAPACITY, isFood } from './items';
@@ -5,9 +6,11 @@ import { type Door, MACHINE_NAMES, MAX_DOORS, type RoomPlan, defaultDoor, doorPr
 import { DAY_SECONDS, Season } from './time';
 
 export type ZoneKind = 'logging' | 'gathering' | 'quarry' | 'farm' | 'fishing';
-export type SiteKind = 'house' | 'torch' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store';
+export type SiteKind = 'house' | 'torch' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab';
 /** Buildings with workers inside: workshops and the trading post. */
-export const SHOP_KINDS: readonly SiteKind[] = ['trade', 'brewery', 'weaver', 'watch', 'jail'];
+export const SHOP_KINDS: readonly SiteKind[] = ['trade', 'brewery', 'weaver', 'watch', 'jail', 'library', 'lab'];
+/** Where scholars make knowledge. */
+export const isStudyKind = (k: string): boolean => k === 'library' || k === 'lab';
 export const isShopKind = (k: string): boolean => (SHOP_KINDS as readonly string[]).includes(k);
 /** Buildings with walls, a door, and a plan that can be stretched and turned. */
 export const isRoomKind = (k: string): boolean => k === 'house' || k === 'pen' || k === 'store' || isShopKind(k);
@@ -215,6 +218,8 @@ export const BUILDINGS: Record<SiteKind, BuildingSpec> = {
   weaver: { name: "Weaver's hall", minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 1.75 }, workPerTile: 20 },
   store: { name: 'Storehouse', minW: 3, minH: 3, maxW: 10, maxH: 10, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 0.5 }, workPerTile: 16 },
   watch: { name: 'Watch house', minW: 3, minH: 3, maxW: 6, maxH: 6, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 1 }, workPerTile: 22 },
+  library: { name: 'Library', minW: 3, minH: 3, maxW: 8, maxH: 8, costPerTile: { [Item.Wood]: 1.75, [Item.Stone]: 0.5 }, workPerTile: 22 },
+  lab: { name: 'Laboratory', minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 1.25, [Item.Stone]: 1.5 }, workPerTile: 28 },
   jail: { name: 'Jail', minW: 3, minH: 3, maxW: 8, maxH: 8, costPerTile: { [Item.Wood]: 0.75, [Item.Stone]: 2 }, workPerTile: 26 },
 };
 
@@ -368,6 +373,9 @@ export class Colony {
   merry = false;
   /** Warm cloth for everyone this winter: the cold bites less. */
   clothed = false;
+
+  /** What has been researched, and what is being. */
+  readonly research = new Research();
 
   constructor(readonly map: TileMap) {
     this.W = map.width;
@@ -1225,7 +1233,7 @@ export class Colony {
       this.campHeated = false;
       return null;
     }
-    const perHouse = Math.ceil(1 + biome.winter * 2);
+    const perHouse = Math.max(1, Math.round((1 + biome.winter * 2) * (1 - this.research.bonus('firewood'))));
     let burned = 0;
     let short = 0;
     for (const b of this.buildings) {

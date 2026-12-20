@@ -130,7 +130,7 @@ export class Disease {
       // The worst comes in the middle of the illness.
       const s = p.sick[i];
       k *= s < 0.2 ? 0.5 : s > 0.75 ? 0.4 : 1.3;
-      p.health[i] -= k * day;
+      p.health[i] -= k * day * (1 - p.colony.research.bonus('medicine'));
       if (p.health[i] <= 0) {
         this.deaths++;
         p.kill(i, `died of the ${this.name}`);

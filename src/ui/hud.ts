@@ -2,7 +2,7 @@ import { SEASON_NAMES, SPEEDS, Season, formatTimeOfDay, type CalendarDate } from
 import { h, toast } from './dom';
 import { Minimap } from './minimap';
 
-export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'torch' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
+export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'torch' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
 
 export interface Stocks {
   population: number;
@@ -29,6 +29,18 @@ export interface OrderInfo {
   punishment: number;
   punishments: Array<{ name: string; text: string }>;
   festival: { label: string; enabled: boolean };
+}
+
+/** The Research panel's contents. */
+export interface ResearchInfo {
+  summary: string;
+  current: { name: string; progress: number; cost: number; eta: string } | null;
+  banked: number;
+  branches: Array<{
+    name: string;
+    color: string;
+    techs: Array<{ id: string; name: string; tier: number; cost: number; text: string; state: 'done' | 'current' | 'open' | 'locked'; needs: string }>;
+  }>;
 }
 
 export interface GoodsRow {
@@ -131,19 +143,23 @@ const ICONS: Record<string, (cls?: string) => SVGSVGElement> = {
   watch: (c) => icon(['....aa....', '...abba...', '..abbbba..', '.abbbbbba.', 'cccccccccc', '.d.eeee.d.', '.dfe..efd.', '.dfe..efd.', '.d.eeee.d.', 'dddddddddd'], { a: '#3a2a1a', b: '#6a6a72', c: '#4a2e1a', d: '#8a8478', e: '#b8b8c0', f: '#a03a2a' }, c),
   store: (c) => icon(['aaaaaaaaaa', 'a.b.bc.b.a', 'addddddd.a', 'a.e.bb.f.a', 'addddddd.a', 'a.c.f.ee.a', 'addddddd.a', 'a.bb.c.f.a', 'addddddd.a', 'aaaaaaaaaa'], { a: '#3a2a1a', b: '#c8a060', c: '#8a5a32', d: '#7a5634', e: '#a8a39a', f: '#6a8a4a' }, c),
   jail: (c) => icon(['aaaaaaaaaa', 'abcbcbcbca', 'abcbcbcbca', 'abcbcbcbca', 'abcbcbcbca', 'abcbcbcbca', 'abcbcbcbca', 'abcbcbcbca', 'abcbcbcbca', 'aaaaaaaaaa'], { a: '#5a5650', b: '#2a2622', c: '#9a958a' }, c),
+  research: (c) => icon(['..........', '.aaa..aaa.', 'abbbaabbba', 'abccabccba', 'abbbabbbba', 'abccabccba', 'abbbabbbba', 'aaaaaaaaaa', '....dd....', '..........'], { a: '#5a3a22', b: '#e8dcc0', c: '#8a7a64', d: '#8a3a2e' }, c),
+  library: (c) => icon(['aaaaaaaaaa', 'abcdbecdba', 'abcdbecdba', 'aaaaaaaaaa', 'aebcdbdcea', 'aebcdbdcea', 'aaaaaaaaaa', 'acdbebcdba', 'acdbebcdba', 'aaaaaaaaaa'], { a: '#4a3020', b: '#8a3a2e', c: '#3e5a7a', d: '#6a7a3a', e: '#a8884a' }, c),
+  lab: (c) => icon(['...aaa....', '....b.....', '....b.....', '...abba...', '..abccba..', '.abccccba.', '.acccdcca.', '.accccdca.', '..aaaaaa..', '..........'], { a: '#3a4a4a', b: '#c8d8d8', c: '#5aa87a', d: '#c8f0d0' }, c),
   remove: (c) => icon(['aa......aa', 'aaa....aaa', '.aaa..aaa.', '..aaaaaa..', '...aaaa...', '...aaaa...', '..aaaaaa..', '.aaa..aaa.', 'aaa....aaa', 'aa......aa'], { a: '#d8604a' }, c),
 };
 
 /** A pixel icon by name, for other panels. */
 export const goodIcon = (key: string, cls?: string): SVGSVGElement => (ICONS[key] ?? ICONS.food)(cls);
 
-type Entry = { tool: Tool | 'jobs' | 'build' | 'zones' | 'world' | 'order'; label: string };
+type Entry = { tool: Tool | 'jobs' | 'build' | 'zones' | 'world' | 'order' | 'research'; label: string };
 const TOOL_LIST: Entry[] = [
   { tool: 'build', label: 'Build' },
   { tool: 'zones', label: 'Zones' },
   { tool: 'stockpile', label: 'Stockpile' },
   { tool: 'jobs', label: 'Jobs' },
   { tool: 'order', label: 'Order' },
+  { tool: 'research', label: 'Research' },
   { tool: 'world', label: 'World' },
   { tool: 'remove', label: 'Remove' },
 ];
@@ -157,6 +173,8 @@ const SUBMENUS: Record<'build' | 'zones', Array<{ tool: Tool; label: string }>> 
     { tool: 'watch', label: 'Watch' },
     { tool: 'jail', label: 'Jail' },
     { tool: 'store', label: 'Store' },
+    { tool: 'library', label: 'Library' },
+    { tool: 'lab', label: 'Lab' },
     { tool: 'torch', label: 'Torch' },
   ],
   zones: [
@@ -181,6 +199,8 @@ export interface HudCallbacks {
   onThreat: () => void;
   /** Open or close the Happiness & law panel. */
   onOrder: (open: boolean) => void;
+  /** Open or close the Research panel. */
+  onResearch: (open: boolean) => void;
 }
 
 /**
@@ -211,6 +231,8 @@ export class Hud {
   private jobsSheet: HTMLElement | null = null;
   private jobsIds = '';
   private orderSheet: HTMLElement | null = null;
+  private researchSheet: HTMLElement | null = null;
+  private researchSig = '';
   private moodChip!: HTMLElement;
   private sub: HTMLElement | null = null;
   private subKind: 'build' | 'zones' | null = null;
@@ -292,6 +314,10 @@ export class Hud {
       this.cb.onOrder(!this.orderSheet);
       return;
     }
+    if (t === 'research') {
+      this.cb.onResearch(!this.researchSheet);
+      return;
+    }
     if (t === 'world') {
       this.cb.onTool(null);
       this.cb.onWorld();
@@ -324,7 +350,7 @@ export class Hud {
   setTool(t: Tool | null): void {
     this.activeTool = t;
     const parent = t && SUBMENUS.build.some((e) => e.tool === t) ? 'build' : t && SUBMENUS.zones.some((e) => e.tool === t) ? 'zones' : t;
-    for (const [k, b] of this.toolBtns) b.classList.toggle('on', k === parent || k === this.subKind || (k === 'jobs' && !!this.jobsSheet) || (k === 'order' && !!this.orderSheet));
+    for (const [k, b] of this.toolBtns) b.classList.toggle('on', k === parent || k === this.subKind || (k === 'jobs' && !!this.jobsSheet) || (k === 'order' && !!this.orderSheet) || (k === 'research' && !!this.researchSheet));
   }
 
   /** The bar shown while placing: what, how big, what it costs, and confirm/cancel. */
@@ -445,6 +471,58 @@ export class Hud {
     this.root.append(this.orderSheet);
     fill();
     this.setTool(this.activeTool);
+  }
+
+  // ---------- research ----------
+
+  /** Opens, refreshes or closes (null) the Research panel. onPick(id) chooses what to research. */
+  showResearch(info: ResearchInfo | null, onPick?: (id: string) => void): void {
+    if (!info) {
+      this.researchSheet?.remove();
+      this.researchSheet = null;
+      this.researchSig = '';
+      this.setTool(this.activeTool);
+      return;
+    }
+    if (!this.researchSheet) {
+      this.researchSheet = h(
+        'div',
+        { class: 'research-sheet panel' },
+        h('h4', {}, 'Research', h('button', { class: 'x', onclick: () => this.cb.onResearch(false), 'aria-label': 'Close' }, '×')),
+        h('div', { class: 'r-top' }, h('div', { class: 'r-cur' }, h('span', { class: 'r-name' }), h('span', { class: 'r-eta' }), h('div', { class: 'meter' }, h('div', {}))), h('div', { class: 'note r-sum' })),
+        h('div', { class: 'r-tree' }),
+      );
+      this.root.append(this.researchSheet);
+      this.setTool(this.activeTool);
+    }
+    const el = this.researchSheet;
+    const q = (sel: string): HTMLElement => el.querySelector(sel) as HTMLElement;
+    const cur = info.current;
+    q('.r-name').textContent = cur ? `Researching ${cur.name}` : 'Nothing being researched: tap a technology below';
+    q('.r-eta').textContent = cur ? `${Math.floor(cur.progress)} / ${cur.cost}${cur.eta ? ` · ${cur.eta}` : ''}` : info.banked >= 1 ? `${Math.floor(info.banked)} knowledge saved up` : '';
+    q('.r-cur .meter div').style.width = `${cur ? Math.round(Math.min(1, cur.progress / cur.cost) * 100) : 0}%`;
+    q('.r-sum').textContent = info.summary;
+    const sig = info.branches.map((b) => b.techs.map((t) => t.state[0]).join('')).join('|');
+    if (sig === this.researchSig) return;
+    this.researchSig = sig;
+    q('.r-tree').replaceChildren(
+      ...info.branches.map((b) =>
+        h(
+          'div',
+          { class: 'r-col' },
+          h('div', { class: 'r-branch', style: { color: b.color } }, b.name),
+          ...b.techs.map((t) =>
+            h(
+              'button',
+              { class: `r-tech ${t.state}`, style: { borderLeftColor: b.color }, onclick: () => onPick?.(t.id) },
+              h('div', { class: 'r-t1' }, h('span', { class: 'r-tn' }, t.name), h('span', { class: 'r-tc' }, t.state === 'done' ? '✓' : `${t.cost}`)),
+              h('div', { class: 'r-tx' }, t.text),
+              t.state === 'locked' && t.needs ? h('div', { class: 'r-needs' }, `Needs ${t.needs}`) : null,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   setGoods(rows: GoodsRow[]): void {

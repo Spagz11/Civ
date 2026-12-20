@@ -14,7 +14,7 @@ export interface Door {
   rot: Rotation;
 }
 
-export type FurnKind = 'storage' | 'chest' | 'cupboard' | 'chair' | 'plant' | 'tapestry' | 'candles' | 'worktable' | 'barrels' | 'bench';
+export type FurnKind = 'storage' | 'chest' | 'cupboard' | 'chair' | 'plant' | 'tapestry' | 'candles' | 'worktable' | 'barrels' | 'bench' | 'bookcase';
 
 /** A piece of furniture or decoration, placed automatically. facing: the wall it backs onto. */
 export interface Furn {
@@ -53,7 +53,7 @@ export interface RoomPlan {
 
 export const FURNISH_NAMES = ['Plain', 'Comfortable', 'Fine'];
 /** Rooms that can be furnished better (not storehouses or jails). */
-export const furnishable = (kind: string): boolean => kind === 'house' || kind === 'brewery' || kind === 'weaver' || kind === 'trade' || kind === 'watch';
+export const furnishable = (kind: string): boolean => kind === 'house' || kind === 'brewery' || kind === 'weaver' || kind === 'trade' || kind === 'watch' || kind === 'library' || kind === 'lab';
 /** What a machine is called in each kind of building. */
 export const MACHINE_NAMES: Record<string, [string, string]> = {
   brewery: ['vat', 'vats'],
@@ -61,6 +61,8 @@ export const MACHINE_NAMES: Record<string, [string, string]> = {
   trade: ['counter', 'counters'],
   watch: ['weapon rack', 'weapon racks'],
   jail: ['cell', 'cells'],
+  library: ['desk', 'desks'],
+  lab: ['lab table', 'lab tables'],
 };
 export const MAX_DOORS = 3;
 
@@ -303,6 +305,12 @@ export function planRoom(c: RoomChoice): RoomPlan {
   if (kind !== 'store' && kind !== 'jail') {
     // Fine rooms put a plant or two in the corners; the rest hold storage.
     freeCorners.forEach((p, k) => put(furnish >= 2 && k < 2 ? 'plant' : 'storage', p.x, p.y));
+    // A library lines its free walls with bookcases; a laboratory keeps jars and books on a few.
+    if (kind === 'library' || kind === 'lab') {
+      const w = freeWalls();
+      const n = kind === 'library' ? Math.ceil(w.length * 0.6) : Math.min(2, w.length);
+      for (const p of w.slice(0, n)) put('bookcase', p.x, p.y, p.facing);
+    }
     if (table && furnish >= 1) {
       for (const [x, y] of [[table.x - 1, table.y], [table.x + table.w, table.y]]) if (free(x, y)) put('chair', x, y);
     }

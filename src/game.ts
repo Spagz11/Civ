@@ -17,7 +17,8 @@ import { fireTextures } from './render/sprites';
 import { ART_SCALE, cartTexture, fireRingTexture, tentTexture } from './render/buildingArt';
 import { TILE } from './render/tileArt';
 import { TerrainRenderer } from './render/terrainRenderer';
-import { BUILDINGS, CROPS, Colony, RECIPES, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isWalledKind, layoutShop, SHELF_CAPACITY, sitePlan, watchCap, zoneCapacity } from './sim/colony';
+import { BUILDINGS, CROPS, Colony, RECIPES, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isStudyKind, isWalledKind, layoutShop, SHELF_CAPACITY, sitePlan, watchCap, zoneCapacity } from './sim/colony';
+import { BRANCHES, TECHS, type Tech, techById } from './sim/research';
 import { FURNISH_NAMES, MACHINE_NAMES, bedsFor, furnishable, qualityWord } from './sim/rooms';
 import { CaravanRenderer } from './render/caravanRenderer';
 import { Caravans, CaravanState } from './sim/trade';
@@ -63,6 +64,9 @@ export class Game {
   readonly society: Society;
   readonly order: Order;
   private orderOpen = false;
+  private researchOpen = false;
+  private researchTimer = 0;
+  private researchDay = -1;
   private readonly animalArt: AnimalRenderer;
   readonly region: Region;
   readonly caravans: Caravans;
@@ -149,6 +153,8 @@ export class Game {
         else if (b?.pen) toast(this.uiRoot, `The pen is finished. Its herder will go out and catch wild ${SPECIES[b.pen.species].plural.toLowerCase()}.`, true, 4500);
         else if (s.kind === 'trade') toast(this.uiRoot, 'The trading post is open. Word will spread, and caravans will come. Set what to buy and sell under World ▸ Trade.', true, 5500);
         else if (s.kind === 'watch') toast(this.uiRoot, 'The watch house is manned. Its guards patrol the streets and catch criminals. Add guards in Jobs.', true, 5000);
+        else if (s.kind === 'library') toast(this.uiRoot, `The library is finished, with ${b?.shop?.stations.length ?? 0} desks. Its scholar makes knowledge: choose what to research under Research.`, true, 5000);
+        else if (s.kind === 'lab') toast(this.uiRoot, 'The laboratory is finished. Its natural philosopher researches twice as fast as a scholar.', true, 4500);
         else if (s.kind === 'store') toast(this.uiRoot, `The storehouse is finished, with ${b?.plan?.shelves.length ?? 0} shelves. Haulers will fill them first.`, true, 4000);
         else if (s.kind === 'jail') toast(this.uiRoot, `The jail is finished, with ${b?.shop?.stations.length ?? 0} cells.`, true, 4000);
         else if (b?.shop) toast(this.uiRoot, `The ${BUILDINGS[s.kind].name.toLowerCase()} is finished. Its worker will start ${RECIPES[b.shop.recipe].verb.toLowerCase()}.`, true, 4500);
@@ -218,6 +224,10 @@ export class Game {
             this.orderOpen = false;
             this.refreshOrder();
           }
+          if (this.researchOpen) {
+            this.researchOpen = false;
+            this.refreshResearch();
+          }
         }
         this.refreshJobs();
       },
@@ -229,6 +239,10 @@ export class Game {
         this.orderOpen = open;
         if (open) {
           this.setTool(null);
+          if (this.researchOpen) {
+            this.researchOpen = false;
+            this.refreshResearch();
+          }
           if (this.jobsOpen) {
             this.jobsOpen = false;
             this.refreshJobs();
@@ -236,8 +250,10 @@ export class Game {
         }
         this.refreshOrder();
       },
+      onResearch: (open) => this.setResearchOpen(open),
     });
     this.hud.setSpeed(this.clock.speed);
+    this.colony.research.onDone = (t) => this.researchDone(t);
     if (stress) {
       this.fpsEl = document.createElement('div');
       this.fpsEl.className = 'chip';
@@ -436,6 +452,10 @@ export class Game {
   // ---------- placing zones and buildings ----------
 
   private setTool(t: Tool | null): void {
+    if (t === 'lab' && !this.colony.research.unlocked('lab')) {
+      toast(this.uiRoot, 'Research Natural philosophy first (Research ▸ Learning) to build a laboratory.');
+      t = null;
+    }
     this.tool = t;
     this.pending = null;
     this.dragFrom = null;
@@ -447,6 +467,10 @@ export class Game {
       if (this.jobsOpen) {
         this.jobsOpen = false;
         this.hud.showJobs(null);
+      }
+      if (this.researchOpen) {
+        this.researchOpen = false;
+        this.hud.showResearch(null);
       }
       this.updatePlaceBar();
     } else this.hud.setPlacing(null);
@@ -524,6 +548,8 @@ export class Game {
       watch: 'Watch house',
       jail: 'Jail',
       store: 'Storehouse',
+      library: 'Library',
+      lab: 'Laboratory',
       torch: 'Torch',
       stockpile: 'Stockpile',
       farm: 'Farm',
@@ -542,6 +568,8 @@ export class Game {
       watch: 'Drag out a watch house, 3×3 to 6×6. Its guards patrol and catch criminals.',
       jail: 'Drag out a jail, 3×3 to 8×8. Caught criminals serve their time in its cells.',
       store: 'Drag out a storehouse, 3×3 to 10×10. Its shelves hold twice what open ground does.',
+      library: 'Drag out a library, 3×3 to 8×8. Scholars at its desks make knowledge for research.',
+      lab: 'Drag out a laboratory, 3×3 to 7×7. Its natural philosophers research twice as fast as scholars.',
       torch: 'Tap where the torch should stand. It lights the night.',
       stockpile: 'Drag out an area for storing goods.',
       farm: 'Drag over open, fertile land. Sow in spring, harvest by autumn.',
@@ -568,6 +596,10 @@ export class Game {
         const cost = Object.entries(BUILDINGS[t].costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
         const cells = layoutShop(t, r, this.placeRot).stations?.length ?? 0;
         detail = `${size} · ${t === 'jail' ? `${cells} cell${cells === 1 ? '' : 's'}` : `up to ${watchCap(r)} guards`} · ${cost.join(', ')}`;
+      } else if (t === 'library' || t === 'lab') {
+        const cost = Object.entries(BUILDINGS[t].costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
+        const desks = layoutShop(t, r, this.placeRot).stations.length;
+        detail = `${size} · ${desks} ${desks === 1 ? MACHINE_NAMES[t][0] : MACHINE_NAMES[t][1]} · ${cost.join(', ')}`;
       } else if (t === 'trade' || t === 'brewery' || t === 'weaver') {
         const cost = Object.entries(BUILDINGS[t].costPerTile).map(([k, v]) => `${Math.ceil((v as number) * r.w * r.h)} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
         const benches = layoutShop(t, r, this.placeRot).stations?.length ?? 0;
@@ -666,7 +698,7 @@ export class Game {
       const s = this.colony.addSite('pen', r, this.placeRot);
       s.species = this.nearestSpecies(r);
       toast(this.uiRoot, `Pen planned for ${SPECIES[s.species].plural.toLowerCase()}. Tap it to pick another animal.`);
-    } else if (t === 'trade' || t === 'brewery' || t === 'weaver' || t === 'watch' || t === 'jail' || t === 'store') {
+    } else if (t === 'trade' || t === 'brewery' || t === 'weaver' || t === 'watch' || t === 'jail' || t === 'store' || t === 'library' || t === 'lab') {
       if (t === 'trade' && (this.colony.tradingPost() || this.colony.sites.some((q) => q.kind === 'trade'))) {
         toast(this.uiRoot, 'One trading post is enough: caravans only stop at one.');
         return;
@@ -1099,6 +1131,7 @@ export class Game {
     if (!b?.shop) return 0;
     if (b.kind === 'watch') return watchCap(b);
     if (b.kind === 'jail') return 0;
+    if (isStudyKind(b.kind)) return Math.max(1, b.shop.stations.length);
     return b.shop.recipe < 0 ? 2 : Math.max(1, b.shop.stations.length);
   }
 
@@ -1131,6 +1164,28 @@ export class Game {
           { label: '− guard', onclick: () => this.changeWorkers(id, -1) },
           { label: '+ guard', onclick: () => this.changeWorkers(id, 1), kind: 'primary' },
           { label: 'Order', onclick: () => { this.select(null); this.orderOpen = true; this.refreshOrder(); } },
+          ...this.furnishButtons(id),
+        ],
+      };
+    }
+    if (isStudyKind(b.kind)) {
+      const r = this.colony.research;
+      const cur = r.current ? techById(r.current) : null;
+      return {
+        key: `shop${id}-${b.plan?.furnish ?? 0}`,
+        title: BUILDINGS[b.kind].name,
+        titleColor: '#8ab0e0',
+        rows: [
+          [b.kind === 'lab' ? 'Philosophers' : 'Scholars', `${workers.length} of ${shop.wanted} (max ${this.shopCap(id)})${doing.length ? ` · ${doing[0]}` : ''}`],
+          ['Knowledge', `${r.rate.toFixed(1)} a day in all${b.kind === 'lab' ? ' · a lab makes twice a library\'s' : ''}`],
+          ['Researching', cur ? `${cur.name}: ${Math.floor(r.progress)} of ${cur.cost}` : 'Nothing: choose in Research'],
+          ...this.roomRows(id),
+        ],
+        bars: cur ? [['Progress', r.progress / cur.cost, '#8ab0e0']] : [],
+        buttons: [
+          { label: b.kind === 'lab' ? '− philosopher' : '− scholar', onclick: () => this.changeWorkers(id, -1) },
+          { label: b.kind === 'lab' ? '+ philosopher' : '+ scholar', onclick: () => this.changeWorkers(id, 1), kind: 'primary' },
+          { label: 'Research', onclick: () => { this.select(null); this.setResearchOpen(true); } },
           ...this.furnishButtons(id),
         ],
       };
@@ -1204,7 +1259,7 @@ export class Game {
     const b = this.colony.buildingById(id);
     if (!b?.plan) return [];
     const q = b.plan.quality;
-    const rows: Array<[string, string]> = [['Quality', `${qualityWord(q)} (${Math.round(q * 100)}%)${b.kind === 'house' ? ': residents are happier in finer homes' : ': finer workshops work faster'}`]];
+    const rows: Array<[string, string]> = [['Quality', `${qualityWord(q)} (${Math.round(q * 100)}%)${b.kind === 'house' ? ': residents are happier in finer homes' : isStudyKind(b.kind) ? ': finer rooms study faster' : ': finer workshops work faster'}`]];
     if (furnishable(b.kind)) rows.push(['Furnishing', FURNISH_NAMES[b.plan.furnish]]);
     return rows;
   }
@@ -1212,7 +1267,7 @@ export class Game {
   /** A button to furnish a finished room one step finer (paid from the stores). */
   private furnishButtons(id: number): Array<{ label: string; onclick: () => void }> {
     const b = this.colony.buildingById(id);
-    if (!b?.plan || !furnishable(b.kind) || b.plan.furnish >= 2) return [];
+    if (!b?.plan || !furnishable(b.kind) || b.plan.furnish >= (this.colony.research.unlocked('fine') ? 2 : 1)) return [];
     return [{ label: `Furnish: ${FURNISH_NAMES[b.plan.furnish + 1]}`, onclick: () => this.furnishBuilding(id) }];
   }
 
@@ -1275,7 +1330,9 @@ export class Game {
   }
 
   private cycleSiteFurnish(s: Site): void {
-    this.colony.setFurnish(s, (s.furnish + 1) % 3);
+    const top = this.colony.research.unlocked('fine') ? 3 : 2;
+    if (s.furnish === 1 && top === 2) toast(this.uiRoot, 'Fine furnishing needs Joinery (Research ▸ Building).');
+    this.colony.setFurnish(s, (s.furnish + 1) % top);
     this.refreshCard();
   }
 
@@ -1392,7 +1449,7 @@ export class Game {
     if (shop) {
       const cap = this.shopCap(zoneId);
       const next = Math.max(0, Math.min(cap, shop.wanted + delta));
-      if (delta > 0 && next === shop.wanted) toast(this.uiRoot, shop.recipe < 0 ? 'Two traders is plenty.' : 'Every bench is taken. Build it bigger for more workers.');
+      if (delta > 0 && next === shop.wanted) toast(this.uiRoot, shop.recipe < 0 && this.colony.buildingById(zoneId)?.kind === 'trade' ? 'Two traders is plenty.' : 'Every bench is taken. Build it bigger for more workers.');
       else if (delta > 0 && this.pop.laborers() === 0) toast(this.uiRoot, 'Everyone already has a job.');
       shop.wanted = next;
       this.pop.assignJobs();
@@ -1438,6 +1495,89 @@ export class Game {
     const law = this.order.status(id);
     if (law) rows.push(['Law', law]);
     return rows;
+  }
+
+  private setResearchOpen(open: boolean): void {
+    this.researchOpen = open;
+    if (open) {
+      this.setTool(null);
+      if (this.jobsOpen) {
+        this.jobsOpen = false;
+        this.refreshJobs();
+      }
+      if (this.orderOpen) {
+        this.orderOpen = false;
+        this.refreshOrder();
+      }
+    }
+    this.refreshResearch();
+  }
+
+  /** The Research panel. */
+  private refreshResearch(): void {
+    if (!this.researchOpen) {
+      this.hud.showResearch(null);
+      return;
+    }
+    const r = this.colony.research;
+    let scholars = 0;
+    let desks = 0;
+    let places = 0;
+    for (const b of this.colony.shops()) {
+      if (!isStudyKind(b.kind)) continue;
+      places++;
+      desks += b.shop!.stations.length;
+      scholars += b.shop!.workers.filter((w) => this.pop.alive[w]).length;
+    }
+    const cur = r.current ? techById(r.current)! : null;
+    const eta = r.eta();
+    const summary = places
+      ? `${scholars} scholar${scholars === 1 ? '' : 's'} at ${desks} desk${desks === 1 ? '' : 's'} · ${r.rate.toFixed(1)} knowledge a day · ${r.done.size} of ${TECHS.length} known. Elves and dwarves make the best scholars; finer rooms study faster.`
+      : 'No library yet. Build one (Build ▸ Library) and give it scholars to make knowledge.';
+    this.hud.showResearch(
+      {
+        summary,
+        current: cur ? { name: cur.name, progress: r.progress, cost: cur.cost, eta: eta === null ? '' : eta < 1 ? 'under a day' : `about ${Math.ceil(eta)} day${Math.ceil(eta) === 1 ? '' : 's'}` } : null,
+        banked: r.banked,
+        branches: BRANCHES.map((br) => ({
+          name: br.name,
+          color: br.color,
+          techs: TECHS.filter((t) => t.branch === br.id)
+            .sort((a, b) => a.tier - b.tier)
+            .map((t) => ({
+              id: t.id,
+              name: t.name,
+              tier: t.tier,
+              cost: t.cost,
+              text: t.text,
+              state: r.done.has(t.id) ? ('done' as const) : r.current === t.id ? ('current' as const) : r.available(t) ? ('open' as const) : ('locked' as const),
+              needs: t.needs.filter((n) => !r.done.has(n)).map((n) => techById(n)!.name).join(', '),
+            })),
+        })),
+      },
+      (id) => this.pickResearch(id),
+    );
+  }
+
+  private pickResearch(id: string): void {
+    const r = this.colony.research;
+    if (r.current === id) return;
+    const why = r.choose(id);
+    if (why) toast(this.uiRoot, why);
+    else if (r.current === id) toast(this.uiRoot, `Now researching ${techById(id)!.name}.${this.colony.shops().some((b) => isStudyKind(b.kind)) ? '' : ' Build a library to make knowledge.'}`);
+    this.researchTimer = 0;
+    this.refreshResearch();
+  }
+
+  private researchDone(t: Tech): void {
+    const more = t.unlocks === 'lab' ? ' Laboratories can now be built (Build ▸ Lab).' : t.unlocks === 'fine' ? ' Rooms can now be finely furnished.' : '';
+    this.alertResearch(`Research finished: ${t.name}. ${t.text}.${more}`);
+    this.researchTimer = 0;
+    this.refreshCard();
+  }
+
+  private alertResearch(text: string): void {
+    toast(this.uiRoot, `${text} Tap to choose the next.`, true, 6000, () => this.setResearchOpen(true));
   }
 
   /** The Happiness & law panel. */
@@ -1528,6 +1668,11 @@ export class Game {
     for (const b of this.colony.shops()) {
       const sh = b.shop!;
       if (b.kind === 'jail') continue;
+      if (isStudyKind(b.kind)) {
+        const cur = this.colony.research.current;
+        rows.push({ id: b.id, name: BUILDINGS[b.kind].name, color: 0x8ab0e0, workers: sh.workers.length, wanted: sh.wanted, capacity: this.shopCap(b.id), note: `${b.kind === 'lab' ? 'Philosophers' : 'Scholars'} · ${cur ? techById(cur)!.name : 'nothing chosen to research'}` });
+        continue;
+      }
       if (b.kind === 'watch') {
         rows.push({ id: b.id, name: 'Watch house', color: 0x8aa0c0, workers: sh.workers.length, wanted: sh.wanted, capacity: this.shopCap(b.id), note: `Guards · law ${Math.round(this.order.law * 100)}% · ${this.order.wanted()} wanted` });
         continue;
@@ -1677,6 +1822,10 @@ export class Game {
     this.hostiles.newDay(date.totalDays);
     this.order.newDay(date.totalDays);
     const upkeep = this.colony.newDay(date.totalDays, this.pop.aliveCount);
+    if (date.totalDays !== this.researchDay) {
+      if (this.researchDay >= 0) this.colony.research.daily();
+      this.researchDay = date.totalDays;
+    }
     if (this.colony.merry !== this.wasMerry) {
       this.wasMerry = this.colony.merry;
       if (this.colony.merry) toast(this.uiRoot, 'Ale was served last night. Spirits are high: everyone works a little faster.', true, 4000);
@@ -1726,6 +1875,11 @@ export class Game {
       this.hud.setThreat(this.pop.drafted, this.pop.alarm, this.threatText());
       this.refreshCard();
       if (this.jobsOpen) this.refreshJobs();
+    }
+    this.researchTimer -= dt;
+    if (this.researchOpen && this.researchTimer <= 0) {
+      this.researchTimer = 0.6;
+      this.refreshResearch();
     }
     this.orderTimer -= dt;
     if (this.orderOpen && this.orderTimer <= 0) {

@@ -491,6 +491,81 @@ function cell(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number
   put(Math.floor(W / 2) + 1, D - 2, 0xc8a050);
 }
 
+/** A writing desk against the wall: an open book, an inkwell and a candle, with a stool. */
+function desk(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
+  const W = 24;
+  const D = 11;
+  const put = placer(p, tileX, tileY, facing, W);
+  for (let v = 0; v < D; v++) {
+    for (let u = 0; u < W; u++) {
+      let c = u === 0 || u === W - 1 || v === 0 || v === D - 1 ? OUTLINE : v === D - 2 ? 0x4a3020 : 0x6e4a2c;
+      if (c !== OUTLINE && hash2(u >> 2, v, seed) < 0.12) c = mul(c, 0.9);
+      put(u, v, c);
+    }
+  }
+  // The open book: two cream pages with lines of writing.
+  for (let v = 3; v < 9; v++) {
+    for (let u = 7; u < 18; u++) {
+      const spine = u === 12;
+      const line = v > 3 && v < 8 && v % 2 === 0 && u !== 8 && u !== 16 && !spine && hash2(u, v, seed) < 0.7;
+      put(u, v, u === 7 || u === 17 || v === 3 || v === 8 ? 0x5a3a22 : spine ? 0xa8987a : line ? 0x6a5a4a : 0xe8dcc0);
+    }
+  }
+  // Inkwell and quill.
+  put(3, 3, OUTLINE); put(4, 3, OUTLINE); put(3, 4, 0x1a1a2a); put(4, 4, 0x1a1a2a);
+  for (let k = 0; k < 4; k++) put(4 + k, 2 - (k >> 1), 0xe8e4d8);
+  // A candle.
+  put(20, 3, 0xf0d080); put(20, 4, 0xe8dcc0); put(20, 5, 0xe8dcc0); put(21, 5, 0x8a7a5a);
+  // The stool in front.
+  for (let v = 13; v < 19; v++) for (let u = 9; u < 15; u++) put(u, v, u === 9 || u === 14 || v === 13 || v === 18 ? OUTLINE : v === 14 ? 0x9a7450 : 0x7a5634);
+}
+
+/** A laboratory bench: flasks, a retort over a small flame, a mortar. */
+function labTable(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
+  const W = 28;
+  const D = 12;
+  const put = placer(p, tileX, tileY, facing, W);
+  for (let v = 0; v < D; v++) {
+    for (let u = 0; u < W; u++) {
+      let c = u === 0 || u === W - 1 || v === 0 || v === D - 1 ? OUTLINE : v === D - 2 ? 0x3e3a36 : 0x6a625a;
+      if (c !== OUTLINE && hash2(u >> 1, v >> 1, seed) < 0.15) c = mul(c, 0.88);
+      put(u, v, c);
+    }
+  }
+  const glass = [0x5aa87a, 0x5a8ac8, 0xd8a040, 0xa85a9a];
+  for (let k = 0; k < 3; k++) {
+    const c = glass[Math.floor(hash2(k, tileX * 3 + tileY, seed) * glass.length)];
+    const cu = 4 + k * 5;
+    putOval(put, cu, 6, 2.2, 2.2, (dx, dy, r) => (r > 0.8 ? OUTLINE : dx + dy < -0.5 ? 0xe8f0f0 : c));
+    put(cu, 3, OUTLINE);
+    put(cu, 2, 0xc8d8d8);
+  }
+  // The retort: a round flask with a long neck, over a flame.
+  putOval(put, 21, 5, 2.8, 2.8, (dx, dy, r) => (r > 0.8 ? OUTLINE : dx + dy < -0.5 ? 0xf0e8d0 : 0xb86a3a));
+  for (let k = 0; k < 4; k++) put(23 + (k >> 1), 3 - k, 0xa8b8b8);
+  put(21, 9, 0xf0a030); put(21, 8, 0xf8d878);
+}
+
+/** A tall bookcase against the wall, its shelves packed with spines. */
+function bookcase(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
+  const W = 26;
+  const D = 8;
+  const put = placer(p, tileX, tileY, facing, W);
+  const spines = [0x8a3a2e, 0x3e5a7a, 0x6a7a3a, 0x7a5a2a, 0x5a3a5a, 0xa8884a, 0x2e4a3a];
+  for (let v = 0; v < D; v++) {
+    for (let u = 0; u < W; u++) {
+      let c: number;
+      if (u === 0 || u === W - 1 || v === 0 || v === D - 1) c = OUTLINE;
+      else if (u === 1 || u === W - 2 || v === 1) c = 0x5a3e26;
+      else {
+        const col = spines[Math.floor(hash2(u, v >> 2, seed) * spines.length)];
+        c = v === 4 ? 0x3a2614 : hash2(u, (v >> 2) + 7, seed) < 0.12 ? 0x2a1a10 : v === 2 || v === 5 ? mul(col, 1.2) : col;
+      }
+      put(u, v, c);
+    }
+  }
+}
+
 /** A rack of spears and shields against the watch house wall. */
 function weaponRack(p: Pix, tileX: number, tileY: number, facing: Facing, seed: number): void {
   const W = 28;
@@ -829,7 +904,7 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
   const W = r.w * T;
   const H = r.h * T;
   const floor = new Pix(W, H);
-  if (kind === 'brewery' || kind === 'jail' || kind === 'store') flagstoneFloor(floor, W, H, seed);
+  if (kind === 'brewery' || kind === 'jail' || kind === 'store' || kind === 'lab') flagstoneFloor(floor, W, H, seed);
   else plankFloor(floor, W, H, rot === 1 || rot === 3, seed);
   // The walls throw a soft shadow onto the floor along their inner side.
   for (let y = 0; y < H; y++) {
@@ -856,6 +931,8 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
     else if (kind === 'weaver') loom(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'jail') cell(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else if (kind === 'watch') weaponRack(floor, sx, sy, st.facing, seed + sx * 3 + sy);
+    else if (kind === 'library') desk(floor, sx, sy, st.facing, seed + sx * 3 + sy);
+    else if (kind === 'lab') labTable(floor, sx, sy, st.facing, seed + sx * 3 + sy);
     else counter(floor, sx, sy, st.facing, seed);
   }
   for (const q of plan.shelves ?? []) {
@@ -915,6 +992,9 @@ export function houseTextures(r: Rect, lay: HouseLayout, rot: Rotation, seed: nu
         break;
       case 'bench':
         bench(floor, fx, fy);
+        break;
+      case 'bookcase':
+        bookcase(floor, fx, fy, f.facing, fs);
         break;
     }
   }
