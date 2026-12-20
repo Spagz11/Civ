@@ -18,7 +18,7 @@ import { fireTextures } from './render/sprites';
 import { ART_SCALE, cartTexture, fireRingTexture, tentTexture } from './render/buildingArt';
 import { TILE } from './render/tileArt';
 import { TerrainRenderer } from './render/terrainRenderer';
-import { BATH_FUEL, BATH_FUEL_CAP, CELLAR_CAP, KITCHEN_CAP, STALL_COST, BED_NAMES, BUILDINGS, CRAFTS, CROPS, Colony, MATERIAL_NAMES, RECIPES, roomQuality, SHOP_UNLOCKS, isQueueKind, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isStudyKind, isWalledKind, layoutShop, SHELF_CAPACITY, sitePlan, watchCap, zoneCapacity } from './sim/colony';
+import { BATH_FUEL, BATH_FUEL_CAP, CELLAR_CAP, KITCHEN_CAP, STALL_COST, BED_NAMES, BUILDINGS, CRAFTS, CROPS, Colony, MATERIAL_NAMES, RECIPES, roomQuality, SHOP_UNLOCKS, isQueueKind, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isStudyKind, isPropKind, isDecorKind, DECOR, isWalledKind, layoutShop, SHELF_CAPACITY, sitePlan, watchCap, zoneCapacity } from './sim/colony';
 import { BRANCHES, TECHS, type Tech, techById } from './sim/research';
 import { Military, SOLDIERS_PER_RACK, STINT_DAYS, TRAINEES_PER_DUMMY } from './sim/military';
 import { FURNISH_NAMES, MACHINE_NAMES, bedsFor, furnishable, qualityWord } from './sim/rooms';
@@ -578,8 +578,8 @@ export class Game {
       return;
     }
     if (!this.dragFrom) return;
-    if (this.tool === 'torch' || this.tool === 'well') {
-      // Torches and wells are a single tile: follow the finger.
+    if (this.tool && isPropKind(this.tool)) {
+      // Torches, wells and decorations are a single tile: follow the finger.
       this.pending = { x: tx, y: ty, w: 1, h: 1 };
     } else if (this.tool === 'road' || this.tool === 'paved') {
       // A road runs in a straight line from where the finger started; a wide drag paves a square.
@@ -613,7 +613,7 @@ export class Game {
   private showPending(): void {
     const r = this.pending;
     const t = this.tool;
-    const kind = t === 'pen' ? 'pen' : t && (isRoomKind(t) || t === 'torch' || t === 'well') ? 'house' : t === 'stockpile' ? 'stockpile' : t === 'remove' ? 'remove' : 'zone';
+    const kind = t === 'pen' ? 'pen' : t && (isRoomKind(t) || isPropKind(t)) ? 'house' : t === 'stockpile' ? 'stockpile' : t === 'remove' ? 'remove' : 'zone';
     const color = t && t in ZONE_INFO ? ZONE_INFO[t as ZoneKind].color : 0xffffff;
     this.colonyArt.showPreview(r, !this.placementProblem(), kind, color, this.placeRot);
     this.updatePlaceBar();
@@ -629,7 +629,7 @@ export class Game {
       if (r.w < spec.minW || r.h < spec.minH) return `At least ${spec.minW}×${spec.minH}`;
       return this.colony.checkArea(r, 'building', this.placeRot);
     }
-    if (this.tool === 'torch' || this.tool === 'well') return this.colony.checkArea(r, 'building');
+    if (isPropKind(this.tool)) return this.colony.checkArea(r, 'building');
     if (this.tool === 'road' || this.tool === 'paved') return this.roadTiles(r) ? null : 'Roads go on open land, not water, rock or buildings';
     if (this.tool === 'stockpile') return this.colony.checkArea(r, 'stockpile');
     if (r.w * r.h < 4) return 'Too small';
@@ -670,6 +670,9 @@ export class Game {
       kiln: 'Brick kiln',
       torch: 'Torch',
       well: 'Well',
+      flowers: 'Flower bed',
+      statue: 'Statue',
+      fountain: 'Fountain',
       road: 'Dirt road',
       paved: 'Stone road',
       stockpile: 'Stockpile',
@@ -705,6 +708,9 @@ export class Game {
       kiln: 'Drag out a brick kiln, 3×3 to 7×7. Brickmakers fire clay into bricks.',
       torch: 'Tap where the torch should stand. It lights the night.',
       well: 'Tap where the well should go. People drink from it instead of walking to the river.',
+      flowers: 'Tap to plant a flower bed. Homes nearby feel more pleasant; people can walk over it.',
+      statue: 'Tap where a statue should stand. It brightens the street for homes all around.',
+      fountain: 'Tap where a fountain should go. The finest street ornament, and people drink from it like a well.',
       road: 'Drag a line for a road, or a wide drag for a square. Free; builders lay it. Walking on it is 25% faster.',
       paved: 'Drag a line for a paved road, or a square. 1 stone a tile. Walking on it is 50% faster.',
       stockpile: 'Drag out an area for storing goods.',
@@ -746,6 +752,11 @@ export class Game {
         detail = `${size} · ${t === 'trade' ? 'a counter' : `${benches} ${MACHINE_NAMES[t][benches === 1 ? 0 : 1]}`} · ${cost.join(', ')}`;
       } else if (t === 'torch') detail = 'Needs 1 wood';
       else if (t === 'well') detail = 'Needs 8 stone, 3 wood · clean water all year, even when rivers freeze';
+      else if (isDecorKind(t)) {
+        const cost = Object.entries(BUILDINGS[t].costPerTile).map(([k, v]) => `${v} ${ITEM_NAMES[Number(k)].toLowerCase()}`);
+        const now = this.colony.beautyAt(r.x + 0.5, r.y + 0.5);
+        detail = `${cost.join(', ')} · beauty +${DECOR[t].beauty} within ${DECOR[t].range} tiles${now >= 0.5 ? ` (here now: ${now.toFixed(1)})` : ''}`;
+      }
       else if (t === 'stockpile') detail = `${size} · holds ${r.w * r.h * 40} goods`;
       else if (t === 'road' || t === 'paved') {
         const n = this.roadTiles(r);
@@ -889,8 +900,8 @@ export class Game {
       }
       this.colony.addSite(t, r, this.placeRot);
       toast(this.uiRoot, `${BUILDINGS[t].name} planned. Tap it to stretch its corners or turn it before building starts.`);
-    } else if (t === 'torch') {
-      this.colony.addSite('torch', r);
+    } else if (t === 'torch' || isDecorKind(t)) {
+      this.colony.addSite(t, r);
     } else if (t === 'well') {
       this.colony.addSite('well', r);
       toast(this.uiRoot, 'Well planned. People drink from the nearest well or river; wells keep flowing when rivers freeze.');
@@ -1245,6 +1256,18 @@ export class Game {
       const b = c.buildingById(id);
       if (!b) return null;
       if (b.kind === 'torch') return { key: `building${id}`, title: 'Torch', rows: [['Light', 'Burns from dusk until dawn']] };
+      if (isDecorKind(b.kind)) {
+        const d = DECOR[b.kind];
+        let homes = 0;
+        for (const h of c.buildings) if (h.kind === 'house' && Math.hypot(h.x + h.w / 2 - b.x - 0.5, h.y + h.h / 2 - b.y - 0.5) < d.range) homes++;
+        const rows: Array<[string, string]> = [
+          ['Beauty', `+${d.beauty}, fading out to ${d.range} tiles`],
+          ['Homes nearby', homes ? `${homes}` : 'None yet: build houses close by'],
+        ];
+        if (b.kind === 'flowers') rows.push(['Season', this.season === Season.Winter ? 'Bare in winter: a third as pretty' : 'In bloom']);
+        if (b.kind === 'fountain') rows.push(['Water', 'People drink here like at a well']);
+        return { key: `building${id}`, title: BUILDINGS[b.kind].name, rows };
+      }
       if (b.kind === 'well') {
         let near = 0;
         for (let i = 0; i < p.count; i++) if (p.alive[i] && Math.hypot(p.x[i] - b.x, p.y[i] - b.y) < 20) near++;
@@ -1810,6 +1833,19 @@ export class Game {
   }
 
   /** Once a day: tell the player if much food went bad, and how to stop it. */
+  /** Services already called for, so each is announced once as the town grows into it. */
+  private needsTold = new Set<string>();
+
+  /** Tells the player when the town has grown big enough to expect a service it lacks. */
+  private reportNeeds(): void {
+    for (const sv of this.order.services()) {
+      if (!sv.due || sv.have || this.needsTold.has(sv.name)) continue;
+      this.needsTold.add(sv.name);
+      toast(this.uiRoot, `A town of ${this.pop.aliveCount} expects ${/^[aeiou]/.test(sv.name) ? 'an' : 'a'} ${sv.name}. Without one, people grow unhappy. See City and Order ▸ What the town expects.`, true, 5500);
+      return;
+    }
+  }
+
   private reportSpoilage(): void {
     const c = this.colony;
     const food = [...c.spoiledYesterday.entries()].filter(([it, n]) => n > 0 && isFood(it)).sort((a, b) => b[1] - a[1]);
@@ -2201,6 +2237,7 @@ export class Game {
       summary: parts.join(' · '),
       riot: o.riot ? `Riot! ${o.riot.size} rioters, ${o.riot.smashed} goods smashed so far.` : null,
       factors: o.townFactors(),
+      services: o.services(),
       races,
       punishment: o.punishment,
       punishments: PUNISH_INFO,
@@ -2509,6 +2546,7 @@ export class Game {
         this.colony.research.daily();
         this.military.daily();
         this.reportSpoilage();
+        this.reportNeeds();
       }
       this.researchDay = date.totalDays;
     }

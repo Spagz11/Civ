@@ -3,7 +3,8 @@ import { hash2 } from '../core/rng';
 import { type Building, type Colony, type Rect, type Site, ZONE_INFO, isWalledKind, layoutHouse, layoutPen, sitePlan } from '../sim/colony';
 import { type RoomPlan, wallOf } from '../sim/rooms';
 import { Item } from '../sim/items';
-import { ART_SCALE, cropTextures, flameTextures, houseTextures, penTextures, torchTexture, wallSegments, wellTexture, type WallSeg } from './buildingArt';
+import { Season } from '../sim/time';
+import { ART_SCALE, cropTextures, flameTextures, flowerBedTexture, fountainTexture, statueTexture, houseTextures, penTextures, torchTexture, wallSegments, wellTexture, type WallSeg } from './buildingArt';
 import { goodsArt } from './colonyArt';
 import type { Light, LightEngine } from './lighting';
 import { TILE } from './tileArt';
@@ -43,6 +44,11 @@ export class ColonyRenderer {
   private readonly views = new Map<number, HouseView>();
   private readonly flames: Texture[];
   private readonly torchTex: Texture;
+  /** Decorations, shared by every copy; flower beds have a winter look. */
+  private readonly decorTex: Record<string, Texture>;
+  private readonly bareFlowers: Texture;
+  /** Whether flower beds are drawn bare, to notice when the season turns. */
+  private winterLook = false;
   private readonly wellTex: Texture;
   private version = -1;
   private cropVersion = -1;
@@ -67,12 +73,16 @@ export class ColonyRenderer {
     this.crops = cropTextures();
     this.flames = flameTextures();
     this.torchTex = torchTexture();
+    this.decorTex = { flowers: flowerBedTexture(false), statue: statueTexture(), fountain: fountainTexture() };
+    this.bareFlowers = flowerBedTexture(true);
     this.wellTex = wellTexture();
   }
 
   update(dt: number, view: { x: number; y: number; w: number; h: number }, zoom: number, lit: boolean): void {
-    if (this.version !== this.colony.version) {
+    const winter = this.colony.season === Season.Winter;
+    if (this.version !== this.colony.version || winter !== this.winterLook) {
       this.version = this.colony.version;
+      this.winterLook = winter;
       this.drawAreas();
       this.syncBuildings();
       this.siteTimer = 0;
@@ -139,11 +149,11 @@ export class ColonyRenderer {
     const add = (id: number, r: Rect & { kind: string; rot: Building['rot'] }, site: Site | null, b: Building | null): void => {
       live.add(id);
       const sig = site && isWalledKind(site.kind) ? sitePlan(site).sig : `${b?.plan?.sig ?? ''}m${b?.material ?? 0}b${b?.beds.map((q) => q.tier).join('') ?? ''}`;
-      const key = `${r.kind}${r.x},${r.y},${r.w},${r.h},${r.rot},${site ? 's' : 'b'}${sig}`;
+      const key = `${r.kind}${r.kind === 'flowers' && this.winterLook ? 'w' : ''}${r.x},${r.y},${r.w},${r.h},${r.rot},${site ? 's' : 'b'}${sig}`;
       const old = this.views.get(id);
       if (old && old.key === key) return;
       if (old) this.dropView(id);
-      const v = r.kind === 'torch' ? this.makeTorch(r, !!site) : r.kind === 'well' ? this.makeWell(r, !!site) : r.kind === 'pen' ? this.makePen(id, r, site) : this.makeHouse(id, r, site, b);
+      const v = r.kind === 'torch' ? this.makeTorch(r, !!site) : r.kind === 'well' ? this.makeWell(r, !!site) : r.kind in this.decorTex ? this.makeDecor(r, !!site) : r.kind === 'pen' ? this.makePen(id, r, site) : this.makeHouse(id, r, site, b);
       v.key = key;
       this.views.set(id, v);
     };
@@ -156,6 +166,8 @@ export class ColonyRenderer {
       const b = c.buildingById(id);
       if (b) this.wallSegs.push(...v.segs);
       if (b?.kind === 'torch') this.props.push({ x: (b.x + 0.5) * TILE, y: (b.y + 0.5) * TILE + 2, height: 1.1, radius: 1.5 });
+      if (b?.kind === 'statue') this.props.push({ x: (b.x + 0.5) * TILE, y: (b.y + 0.5) * TILE, height: 1.4, radius: 3 });
+      if (b?.kind === 'fountain') this.props.push({ x: (b.x + 0.5) * TILE, y: (b.y + 0.5) * TILE, height: 0.5, radius: 5 });
       if (b?.kind === 'well') this.props.push({ x: (b.x + 0.5) * TILE, y: (b.y + 0.5) * TILE, height: 0.7, radius: 4 });
     }
   }
@@ -241,6 +253,16 @@ export class ColonyRenderer {
     return v;
   }
 
+  private makeDecor(r: Rect & { kind: string }, planned: boolean): HouseView {
+    const floor = new Sprite(r.kind === 'flowers' && this.winterLook ? this.bareFlowers : this.decorTex[r.kind]);
+    floor.position.set(r.x * TILE, r.y * TILE);
+    floor.scale.set(1 / ART_SCALE);
+    floor.alpha = planned ? 0.35 : 1;
+    const walls = new Sprite();
+    this.wallLayer.addChild(floor, walls);
+    return { key: '', floor, walls, lights: [], segs: [] };
+  }
+
   private makeWell(r: Rect, planned: boolean): HouseView {
     const floor = new Sprite(this.wellTex);
     floor.position.set(r.x * TILE, r.y * TILE);
@@ -251,10 +273,14 @@ export class ColonyRenderer {
     return { key: '', floor, walls, lights: [], segs: [] };
   }
 
+  private isSharedDecor(t: Texture): boolean {
+    return t === this.bareFlowers || Object.values(this.decorTex).includes(t);
+  }
+
   private dropView(id: number): void {
     const v = this.views.get(id);
     if (!v) return;
-    const own = (sp: Sprite): void => (sp.texture && sp.texture !== this.torchTex && sp.texture !== this.wellTex && sp.texture.label !== 'EMPTY' ? sp.destroy({ texture: true, textureSource: true }) : sp.destroy());
+    const own = (sp: Sprite): void => (sp.texture && sp.texture !== this.torchTex && sp.texture !== this.wellTex && !this.isSharedDecor(sp.texture) && sp.texture.label !== 'EMPTY' ? sp.destroy({ texture: true, textureSource: true }) : sp.destroy());
     own(v.floor);
     own(v.walls);
     v.mask?.destroy();
@@ -280,7 +306,7 @@ export class ColonyRenderer {
       }
       const p = c.siteProgress(s);
       const v = this.views.get(s.id);
-      if (s.kind === 'torch' || s.kind === 'well') {
+      if (s.kind === 'torch' || s.kind === 'well' || s.kind in this.decorTex) {
         g.rect(r.x + 2, r.y + 2, r.w - 4, r.h - 4).stroke({ width: 1, color: BLUEPRINT, alpha: 0.9 });
         continue;
       }

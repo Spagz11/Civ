@@ -343,6 +343,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .o-f .fv { width: 26px; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
 .o-f.pos .fv { color: #8fc25a; }
 .o-f.neg .fv { color: #e07a5a; }
+.o-f.later { opacity: 0.55; }
+.o-f.later .fv { color: #c8b890; font-weight: 400; }
 .o-race { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 1.5; }
 .o-race .sw { width: 9px; height: 9px; border-radius: 2px; flex: none; }
 .o-race .rn { white-space: nowrap; }

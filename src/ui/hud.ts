@@ -2,7 +2,7 @@ import { SEASON_NAMES, SPEEDS, Season, formatTimeOfDay, type CalendarDate } from
 import { h, toast } from './dom';
 import { Minimap } from './minimap';
 
-export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'torch' | 'well' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'barracks' | 'training' | 'bath' | 'market' | 'eatery' | 'tavern' | 'hospital' | 'grave' | 'road' | 'paved' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
+export type Tool = 'house' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'torch' | 'well' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'barracks' | 'training' | 'bath' | 'market' | 'eatery' | 'tavern' | 'hospital' | 'grave' | 'flowers' | 'statue' | 'fountain' | 'road' | 'paved' | 'stockpile' | 'farm' | 'logging' | 'gathering' | 'quarry' | 'fishing' | 'remove';
 
 export interface Stocks {
   population: number;
@@ -29,6 +29,8 @@ export interface OrderInfo {
   punishment: number;
   punishments: Array<{ name: string; text: string }>;
   festival: { label: string; enabled: boolean };
+  /** Services the town expects as it grows. */
+  services: Array<{ name: string; at: number; have: boolean; due: boolean }>;
 }
 
 /** The Research panel's contents. */
@@ -173,6 +175,9 @@ const ICONS: Record<string, (cls?: string) => SVGSVGElement> = {
   research: (c) => icon(['..........', '.aaa..aaa.', 'abbbaabbba', 'abccabccba', 'abbbabbbba', 'abccabccba', 'abbbabbbba', 'aaaaaaaaaa', '....dd....', '..........'], { a: '#5a3a22', b: '#e8dcc0', c: '#8a7a64', d: '#8a3a2e' }, c),
   library: (c) => icon(['aaaaaaaaaa', 'abcdbecdba', 'abcdbecdba', 'aaaaaaaaaa', 'aebcdbdcea', 'aebcdbdcea', 'aaaaaaaaaa', 'acdbebcdba', 'acdbebcdba', 'aaaaaaaaaa'], { a: '#4a3020', b: '#8a3a2e', c: '#3e5a7a', d: '#6a7a3a', e: '#a8884a' }, c),
   lab: (c) => icon(['...aaa....', '....b.....', '....b.....', '...abba...', '..abccba..', '.abccccba.', '.acccdcca.', '.accccdca.', '..aaaaaa..', '..........'], { a: '#3a4a4a', b: '#c8d8d8', c: '#5aa87a', d: '#c8f0d0' }, c),
+  flowers: (c) => icon(['..........', '.a....b...', 'aca..bdb..', '.a.e..b.a.', '..e.e.eaca', '.ee.ee.ea.', '..eee.ee..', 'ffffffffff', 'fggfgggfgf', 'ffffffffff'], { a: '#d84a5a', b: '#e8c040', c: '#fff0b0', d: '#a85a20', e: '#4a8a3a', f: '#5a3e26', g: '#3a2a1a' }, c),
+  statue: (c) => icon(['....aa....', '...abba...', '...abba...', '..aabbaa..', '.ab.bb.ba.', '...abba...', '...ab.a...', '..aaaaaa..', '.acccccca.', '.aaaaaaaa.'], { a: '#3a3634', b: '#c8c4b8', c: '#8a857c' }, c),
+  fountain: (c) => icon(['....b.....', '...bcb....', '..b.c.b...', '.aaaaaaaa.', 'adddcdddda', 'addeceedda', 'adddddddda', '.aaaaaaaa.', '..ffffff..', '..........'], { a: '#5a5650', b: '#a8d8f0', c: '#e8f4ff', d: '#3a6a8a', e: '#5a8aa8', f: '#2a2624' }, c),
   well: (c) => icon(['.aaaaaaaa.', '.a......a.', '.a..bb..a.', '.a..c...a.', '.a..d...a.', 'eeeeeeeeee', 'effgggffe.', 'efggggggfe', 'effgggffe.', 'eeeeeeeeee'], { a: '#5a3e26', b: '#8a6440', c: '#c8c0a8', d: '#6a5a48', e: '#5a5650', f: '#9a958a', g: '#3a6a8a' }, c),
   straw: (c) => icon(['a.b.a.', '.aba.b', 'ab.aba', '.ccccc', 'ab.aba', 'a.b.a.'], { a: '#e0cc80', b: '#b89a48', c: '#8a6a2a' }, c),
   hides: (c) => icon(['a....a', 'abbbba', '.bccb.', '.bccb.', 'abbbba', 'a....a'], { a: '#7a5432', b: '#b08458', c: '#c8986a' }, c),
@@ -247,6 +252,9 @@ const SUBMENUS: Record<SubKind, Array<{ tool: Tool; label: string }>> = {
     { tool: 'grave', label: 'Graveyard' },
     { tool: 'well', label: 'Well' },
     { tool: 'market', label: 'Market' },
+    { tool: 'flowers', label: 'Flowers' },
+    { tool: 'statue', label: 'Statue' },
+    { tool: 'fountain', label: 'Fountain' },
   ],
   build: [
     { tool: 'store', label: 'Warehouse' },
@@ -524,6 +532,12 @@ export class Hud {
           h('div', { class: 'o-race' }, h('span', { class: 'sw', style: { background: r.color } }), h('span', { class: 'rn' }, `${r.name} · ${r.count}`), h('span', { class: 'rnote' }, r.note), h('span', { class: 'rm', style: { color: r.moodColor } }, pct(r.mood))),
         ),
       );
+      const a = (w: string): string => (/^[aeiou]/.test(w) ? `An ${w}` : `A ${w}`);
+      q('.o-svc').replaceChildren(
+        ...info.services.map((sv) =>
+          h('div', { class: `o-f ${sv.have ? 'pos' : sv.due ? 'neg' : 'later'}` }, h('span', { class: 'fv' }, sv.have ? '✓' : sv.due ? '✗' : `${sv.at}`), h('span', {}, sv.have ? a(sv.name) : sv.due ? `No ${sv.name}: expected from ${sv.at} people` : `${a(sv.name)}, from ${sv.at} people`)),
+        ),
+      );
       el.querySelectorAll<HTMLButtonElement>('.o-pun button').forEach((b, k) => b.classList.toggle('on', k === info.punishment));
       q('.o-pun-note').textContent = info.punishments[info.punishment].text;
       const fest = q('.o-fest') as HTMLButtonElement;
@@ -555,7 +569,7 @@ export class Hud {
           h('div', { class: 'note o-pun-note' }),
           h('button', { class: 'btn o-fest', onclick: () => onFestival?.() }),
         ),
-        h('div', { class: 'o-col' }, h('div', { class: 'o-head' }, 'What weighs on people'), h('div', { class: 'o-factors' }), h('div', { class: 'o-head' }, 'Peoples'), h('div', { class: 'o-races' })),
+        h('div', { class: 'o-col' }, h('div', { class: 'o-head' }, 'What weighs on people'), h('div', { class: 'o-factors' }), h('div', { class: 'o-head' }, 'What the town expects'), h('div', { class: 'o-svc' }), h('div', { class: 'o-head' }, 'Peoples'), h('div', { class: 'o-races' })),
       ),
     );
     this.root.append(this.orderSheet);

@@ -102,6 +102,17 @@ export interface OrderStats {
 /** How much each people cares about being clean. */
 const BATH_CARE: Record<RaceId, number> = { human: 1, elf: 1.4, dwarf: 0.9, orc: 0.6, goblin: 0.35, ratkin: 0.5, felari: 1.3 };
 
+/** Services a town is expected to have once it reaches a size: Songs of Syx-style growing needs. */
+export const SERVICES: Array<{ kind: string; name: string; at: number }> = [
+  { kind: 'grave', name: 'graveyard', at: 20 },
+  { kind: 'eatery', name: 'eatery', at: 30 },
+  { kind: 'tavern', name: 'tavern', at: 40 },
+  { kind: 'market', name: 'market', at: 50 },
+  { kind: 'hospital', name: 'hospital', at: 60 },
+  { kind: 'bath', name: 'bathhouse', at: 80 },
+  { kind: 'decor', name: 'statue or fountain', at: 100 },
+];
+
 export class Order {
   punishment = Punish.Jail;
   /** How well the law holds, 0 to 1. */
@@ -131,6 +142,10 @@ export class Order {
   private readonly kinShare = new Float32Array(RACE_IDS.length);
   private adults = 0;
   private jailNote = -1;
+  /** How pleasant the street is around each home, by building id. */
+  private readonly beauty = new Map<number, number>();
+  /** Services the town has outgrown its lack of. */
+  private missing: string[] = [];
 
   constructor(
     private readonly map: TileMap,
@@ -165,6 +180,9 @@ export class Order {
       if (p.age[i] >= ADULT_AGE) adults++;
     }
     this.adults = adults;
+    this.beauty.clear();
+    for (const b of c.buildings) if (b.kind === 'house') this.beauty.set(b.id, c.beautyAt(b.x + b.w / 2, b.y + b.h / 2));
+    this.missing = this.services().filter((s) => s.due && !s.have).map((s) => s.name);
     RACE_IDS.forEach((r, k) => {
       const t = TEMPER[r];
       this.favorite[k] = t.foods.find((f) => c.totals[f] >= Math.max(1, n / 30)) ?? null;
@@ -178,6 +196,18 @@ export class Order {
       this.friction[k] = weight * (-0.22 * (bad / others) + 0.1 * (good / others));
       this.kinShare[k] = counts[k] / n;
     });
+  }
+
+  /** Each service a town expects, whether it is built, and whether the town is big enough to want it. */
+  services(): Array<{ name: string; at: number; have: boolean; due: boolean }> {
+    const c = this.colony;
+    const n = this.pop.aliveCount;
+    return SERVICES.map((s) => ({
+      name: s.name,
+      at: s.at,
+      have: c.buildings.some((b) => (s.kind === 'decor' ? b.kind === 'statue' || b.kind === 'fountain' : b.kind === s.kind)),
+      due: n >= s.at,
+    }));
   }
 
   /**
@@ -199,6 +229,7 @@ export class Order {
     // As in any growing town, people expect more of a city than of a hamlet.
     const n = p.aliveCount;
     if (n > 12) add(`Expects more of a town of ${n}`, -Math.min(0.16, 0.035 * Math.log2(n / 12)));
+    for (const m of this.missing) add(`No ${m} in a town this size`, -0.025);
     const hunger = p.hunger[i];
     if (hunger >= 1) add('Starving', -0.3);
     else if (hunger > 0.8) add('Hungry', -0.15);
@@ -213,6 +244,13 @@ export class Order {
       add(q < 0.3 ? 'Lives in a bare, cramped house' : q < 0.5 ? 'Sleeps in a house' : q < 0.7 ? 'Lives in a comfortable house' : 'Lives in a fine house', (0.02 + 0.14 * q) * t.comfort * (1 + c.research.bonus('homes')));
     }
     else add('Sleeps rough on a bedroll', -0.08);
+    if (p.house[i] >= 0 && p.crime[i] !== CrimeState.Jailed) {
+      // The street outside: flower beds, statues and fountains. Elves love them; orcs and goblins hardly look.
+      const bt = this.beauty.get(p.house[i]) ?? 0;
+      const eye = rid === 'elf' ? 1.5 : rid === 'felari' ? 1.2 : rid === 'orc' || rid === 'goblin' ? 0.5 : 1;
+      if (bt >= 0.5) add(bt < 2 ? 'Flowers on the street' : bt < 5 ? 'A handsome street' : 'A beautiful street', Math.min(0.08, 0.018 * bt) * eye);
+      else if (n >= 40) add('A drab street', -Math.min(0.05, 0.02 + (n - 40) / 4000) * eye);
+    }
     if (p.house[i] >= 0 && p.crime[i] !== CrimeState.Jailed) {
       const bt = p.bedTier[i];
       if (bt === 0) add('Sleeps on the floor', -0.04);

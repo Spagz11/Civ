@@ -1570,6 +1570,80 @@ export function penTextures(r: Rect, lay: PenLayout, rot: Rotation, seed: number
   return { floor: floor.toTexture(), walls: fence.toTexture() };
 }
 
+// ---------------------------------------------------------------- decorations
+
+/** A raised flower bed: a plank border, dark soil, tufts of leaves and blooms. Paler in winter. */
+export function flowerBedTexture(winter: boolean): Texture {
+  const p = new Pix(T, T);
+  for (let y = 4; y < 30; y++) for (let x = 4; x < 30; x++) p.shade(x, y, 0.75);
+  p.rect(2, 2, 28, 28, OUTLINE);
+  p.rect(3, 3, 26, 26, 0x6a4a2c);
+  p.rect(5, 5, 22, 22, OUTLINE);
+  for (let y = 6; y < 26; y++) for (let x = 6; x < 26; x++) p.set(x, y, mul(0x3e2a1a, 0.85 + hash2(x, y, 41) * 0.3));
+  for (let x = 3; x < 29; x += 5) p.set(x, 3, 0x8a6440);
+  const blooms = [0xd84a5a, 0xe8c040, 0xf0f0e8, 0x9a5ac8, 0xe87838];
+  for (let k = 0; k < 9; k++) {
+    const cx = 9 + (k % 3) * 7 + Math.round(hash2(k, 1, 43) * 2);
+    const cy = 9 + Math.floor(k / 3) * 7 + Math.round(hash2(k, 2, 43) * 2);
+    p.oval(cx, cy, 3, 3, (dx, dy) => (winter ? mul(0x5a5238, 0.9 + dx * 0.1) : mul(0x3e7a32, dx + dy < -0.3 ? 1.25 : 0.9)));
+    if (!winter) {
+      const c = blooms[Math.floor(hash2(k, 3, 47) * blooms.length)];
+      p.set(cx, cy - 1, c);
+      p.set(cx - 1, cy, c);
+      p.set(cx + 1, cy, c);
+      p.set(cx, cy + 1, mul(c, 0.8));
+      p.set(cx, cy, 0xfff0b0);
+    }
+  }
+  return p.toTexture();
+}
+
+/** A stone figure on a plinth, seen from above and a little south: head, shoulders, a raised arm. */
+export function statueTexture(): Texture {
+  const p = new Pix(T, T);
+  const stone = (dx: number, dy: number): number => mul(dx + dy < -0.3 ? 0xd0ccc0 : 0xa8a398, 0.92 + hash2(Math.round(dx * 8), Math.round(dy * 8), 51) * 0.12);
+  // Plinth.
+  p.rect(5, 18, 22, 12, OUTLINE);
+  p.rect(6, 19, 20, 10, 0x8a857c);
+  p.rect(6, 19, 20, 3, 0xa8a398);
+  p.rect(6, 27, 20, 2, 0x6a665e);
+  // Figure: robe, shoulders, head, an arm holding something up.
+  p.oval(16, 16, 6, 7, OUTLINE);
+  p.oval(16, 16, 5, 6, stone);
+  p.rect(10, 10, 12, 5, OUTLINE);
+  p.rect(11, 11, 10, 3, 0xbcb8ac);
+  p.oval(16, 7, 4, 4, OUTLINE);
+  p.oval(16, 7, 3, 3, stone);
+  p.rect(21, 2, 3, 10, OUTLINE);
+  p.rect(22, 3, 1, 8, 0xc8c4b8);
+  p.oval(22, 2, 2, 2, OUTLINE);
+  p.set(22, 2, 0xd8d4c8);
+  return p.toTexture();
+}
+
+/** A round stone basin with clear water and a spout in the middle. */
+export function fountainTexture(): Texture {
+  const p = new Pix(T, T);
+  for (let y = 0; y < T; y++) for (let x = 0; x < T; x++) if (Math.hypot(x - 18, y - 18) < 14) p.shade(x, y, 0.6);
+  p.oval(16, 16, 14, 14, OUTLINE);
+  p.oval(16, 16, 13, 13, (dx, dy) => {
+    const a = Math.atan2(dy, dx);
+    return Math.abs(Math.sin(a * 8)) < 0.1 ? 0x5a5650 : mul(dx + dy < -0.3 ? 0xc0bcb2 : 0x9a958a, 0.92 + hash2(Math.round(a * 8), 3, 53) * 0.14);
+  });
+  p.oval(16, 16, 10, 10, OUTLINE);
+  p.oval(16, 16, 9, 9, (dx, dy) => {
+    const r = Math.hypot(dx, dy);
+    const ring = Math.abs(r - 0.55) < 0.07 || Math.abs(r - 0.85) < 0.05;
+    return ring ? 0x7ab0d0 : dx + dy < -0.8 ? 0x6a9ac0 : 0x2e5a7a;
+  });
+  p.oval(16, 16, 3, 3, OUTLINE);
+  p.oval(16, 16, 2, 2, 0xb8b4a8);
+  p.set(16, 13, 0xe8f4ff);
+  p.set(15, 12, 0xc8e4f8);
+  p.set(17, 12, 0xc8e4f8);
+  return p.toTexture();
+}
+
 // ---------------------------------------------------------------- torch
 
 /** A torch on an iron stand: one tile, stand only (the flame is animated separately). */

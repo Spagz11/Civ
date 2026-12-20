@@ -238,7 +238,26 @@ Milestone 14 also brought:
 - **Phone in portrait:** the toolbar and every menu fit an upright phone
 - **Pens:** herders cut wild grass for the trough when there is no fodder
 
-Next: milestone 15.
+Milestone 15: services and city life, in a new **City** menu (House, Eatery, Tavern, Bathhouse,
+Hospital, Graveyard, Well, Market and the street decorations):
+
+- **Frontiers:** the continent keeps wild, unclaimed land between the kingdoms, so there is room to
+  settle (new games only; saved games keep their map)
+- **Eateries:** cooks fetch a mix of foods and cook them, 2 raw into 3 hot meals. Hungry people eat
+  there first. A hot meal fills more, and people like a varied diet and tire of the same dish
+- **Taverns:** keepers fetch ale and serve it at the tables; people drop in after work in the evening
+- **Graveyards:** laborers carry the dead to a plot and bury them under a headstone. Bodies left lying
+  weigh on everyone, and after five days they are gone, with a note in the news
+- **Hospitals:** physicians tend the sick and wounded in sickbeds. Patients heal five times as fast and
+  their illness does a quarter of the harm
+- **Decorations:** flower beds, statues and fountains brighten the street for homes nearby. Elves care
+  most, orcs and goblins least. Flowers are bare in winter; fountains also give water like a well
+- **Needs that grow with the town:** a town of 20 expects a graveyard, 30 an eatery, 40 a tavern,
+  50 a market, 60 a hospital, 80 a bathhouse and 100 a statue or fountain. Each one missing costs
+  happiness; Order ▸ What the town expects lists them, and a note comes when one falls due. From 40
+  people, homes on a drab street are a little less happy
+
+Next: milestone 16.
 
 ## Develop
 

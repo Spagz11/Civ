@@ -6,15 +6,26 @@ import { type Door, MACHINE_NAMES, MAX_DOORS, type RoomPlan, defaultDoor, doorPr
 import { DAY_SECONDS, Season } from './time';
 
 export type ZoneKind = 'logging' | 'gathering' | 'quarry' | 'farm' | 'fishing';
-export type SiteKind = 'house' | 'torch' | 'well' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'barracks' | 'training' | 'bath' | 'market' | 'eatery' | 'tavern' | 'grave' | 'hospital';
+export type SiteKind = 'house' | 'torch' | 'well' | 'pen' | 'trade' | 'brewery' | 'weaver' | 'watch' | 'jail' | 'store' | 'library' | 'lab' | 'carpenter' | 'tannery' | 'smithy' | 'kiln' | 'barracks' | 'training' | 'bath' | 'market' | 'eatery' | 'tavern' | 'grave' | 'hospital' | 'flowers' | 'statue' | 'fountain';
 /** Buildings with workers inside: workshops and the trading post. */
 export const SHOP_KINDS: readonly SiteKind[] = ['trade', 'brewery', 'weaver', 'watch', 'jail', 'library', 'lab', 'carpenter', 'tannery', 'smithy', 'kiln', 'barracks', 'training', 'bath', 'market', 'eatery', 'tavern', 'grave', 'hospital'];
 /** Workshops that make what the player queues up, from a list. */
 export type QueueKind = 'carpenter' | 'tannery' | 'smithy' | 'kiln';
 export const QUEUE_KINDS: readonly QueueKind[] = ['carpenter', 'tannery', 'smithy', 'kiln'];
 export const isQueueKind = (k: string): k is QueueKind => (QUEUE_KINDS as readonly string[]).includes(k);
-/** One-tile structures with no walls or door: torches and wells. */
-export const isPropKind = (k: string): boolean => k === 'torch' || k === 'well';
+/** One-tile structures with no walls or door: torches, wells and decorations. */
+export const isPropKind = (k: string): boolean => k === 'torch' || k === 'well' || isDecorKind(k);
+/** Things built to make a street pleasant to live on. */
+export type DecorKind = 'flowers' | 'statue' | 'fountain';
+export const isDecorKind = (k: string): k is DecorKind => k === 'flowers' || k === 'statue' || k === 'fountain';
+/** How much each decoration brightens the homes around it, and how far it reaches (tiles). */
+export const DECOR: Record<DecorKind, { beauty: number; range: number; blocks: boolean }> = {
+  flowers: { beauty: 1, range: 6, blocks: false },
+  statue: { beauty: 2.5, range: 9, blocks: true },
+  fountain: { beauty: 3, range: 10, blocks: true },
+};
+/** People draw water from wells and fountains. */
+export const isWaterKind = (k: string): boolean => k === 'well' || k === 'fountain';
 /** Where scholars make knowledge. */
 export const isStudyKind = (k: string): boolean => k === 'library' || k === 'lab';
 export const isShopKind = (k: string): boolean => (SHOP_KINDS as readonly string[]).includes(k);
@@ -280,6 +291,9 @@ export interface BuildingSpec {
 export const BUILDINGS: Record<SiteKind, BuildingSpec> = {
   house: { name: 'House', minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 2, [Item.Stone]: 0.5 }, workPerTile: 30 },
   well: { name: 'Well', minW: 1, minH: 1, maxW: 1, maxH: 1, costPerTile: { [Item.Stone]: 8, [Item.Wood]: 3 }, workPerTile: 90 },
+  flowers: { name: 'Flower bed', minW: 1, minH: 1, maxW: 1, maxH: 1, costPerTile: { [Item.Wood]: 1 }, workPerTile: 10 },
+  statue: { name: 'Statue', minW: 1, minH: 1, maxW: 1, maxH: 1, costPerTile: { [Item.Stone]: 12 }, workPerTile: 70 },
+  fountain: { name: 'Fountain', minW: 1, minH: 1, maxW: 1, maxH: 1, costPerTile: { [Item.Stone]: 14, [Item.Wood]: 2 }, workPerTile: 100 },
   torch: { name: 'Torch', minW: 1, minH: 1, maxW: 1, maxH: 1, costPerTile: { [Item.Wood]: 1 }, workPerTile: 8 },
   pen: { name: 'Animal pen', minW: 3, minH: 3, maxW: 12, maxH: 12, costPerTile: { [Item.Wood]: 0.5 }, workPerTile: 5 },
   trade: { name: 'Trading post', minW: 3, minH: 3, maxW: 6, maxH: 6, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 0.5 }, workPerTile: 20 },
@@ -1789,8 +1803,22 @@ export class Colony {
     return this.season === Season.Winter && this.map.biome.winter >= 0.55;
   }
 
+  /** How pleasant the street around a point is: decorations nearby, fading with distance. Flowers are bare in winter. */
+  beautyAt(x: number, y: number): number {
+    let sum = 0;
+    for (const b of this.buildings) {
+      if (!isDecorKind(b.kind)) continue;
+      const d = DECOR[b.kind];
+      const dist = Math.hypot(b.x + 0.5 - x, b.y + 0.5 - y);
+      if (dist >= d.range) continue;
+      const k = b.kind === 'flowers' && this.season === Season.Winter ? 0.3 : 1;
+      sum += d.beauty * k * (dist < d.range * 0.5 ? 1 : 2 - (2 * dist) / d.range);
+    }
+    return sum;
+  }
+
   wells(): Building[] {
-    return this.buildings.filter((b) => b.kind === 'well');
+    return this.buildings.filter((b) => isWaterKind(b.kind));
   }
 
   /** The nearest bathhouse with an attendant and a free tub, within a walk, or null. */
@@ -1815,7 +1843,7 @@ export class Colony {
     let bestD = Infinity;
     let well = false;
     for (const b of this.buildings) {
-      if (b.kind !== 'well') continue;
+      if (!isWaterKind(b.kind)) continue;
       // A well is worth a longer walk than muddy river water.
       const d = Math.hypot(b.x + 0.5 - fromX, b.y + 0.5 - fromY) * 0.7;
       if (d < bestD) {

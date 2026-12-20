@@ -4,7 +4,7 @@ import { RACE_IDS } from '../render/peopleArt';
 import type { TileMap } from '../world/mapgen';
 import { type Skill, TRAITS, skillOf } from '../world/races';
 import { AnimalState, type Animals, SPECIES } from './animals';
-import { BATH_FUEL, BATH_FUEL_CAP, BATH_RECIPE, CELLAR_CAP, COOK_IN, HOSPITAL_RECIPE, COOK_OUT, EATERY_RECIPE, KITCHEN_CAP, MEALS_PER_TABLE, TAVERN_RECIPE, isHallKind, type Building, type Colony, CRAFTS, MARKET_RECIPE, roomQuality, CRAFT_JOBS, CROPS, RECIPES, SHOP_INPUT_CAP, type Site, TROUGH_CAP, type Zone, ZONE_INFO, isStudyKind } from './colony';
+import { BATH_FUEL, BATH_FUEL_CAP, BATH_RECIPE, CELLAR_CAP, COOK_IN, HOSPITAL_RECIPE, COOK_OUT, EATERY_RECIPE, KITCHEN_CAP, MEALS_PER_TABLE, TAVERN_RECIPE, isHallKind, type Building, type Colony, CRAFTS, MARKET_RECIPE, roomQuality, CRAFT_JOBS, CROPS, RECIPES, SHOP_INPUT_CAP, type Site, TROUGH_CAP, type Zone, ZONE_INFO, isStudyKind, isWaterKind, isDecorKind, DECOR } from './colony';
 import { CARRY, CART, DECAY, FEEDS, FOODS, ITEM_NAMES, Item, isFood } from './items';
 import { DRILL_GAIN, DRILL_SECONDS, type Military, STRENGTH } from './military';
 import { PathFinder, buildCostGrid, tileCost } from './pathfinding';
@@ -2361,7 +2361,7 @@ export class Population {
       this.finder.cost[b.pen.trough.y * W + b.pen.trough.x] = 0;
     }
     // A well's shaft is in the way: people draw water from beside it.
-    if (b.kind === 'well') this.finder.cost[b.y * W + b.x] = 0;
+    if (isWaterKind(b.kind) || (isDecorKind(b.kind) && DECOR[b.kind].blocks)) this.finder.cost[b.y * W + b.x] = 0;
     // Give the new beds to people who have none.
     this.assignBeds();
     this.events.onBuilt?.(s);
