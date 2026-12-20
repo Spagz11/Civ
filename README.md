@@ -56,9 +56,8 @@ Milestones 1 to 8 are done:
   play instead of working and grow up in about 40 days. People age and in time die of old age.
   Newcomers arrive in groups when there are free beds and full stores: half of the founding race,
   the rest from any of the seven. You can turn them away in the People panel
-- **The region and trade:** the World button opens a painted map of the lands around the settlement,
-  now the whole continent: the nine towns nearest to you trade with you (the rest are too far),
-  each, each with its size, distance, attitude toward you, and its own
+- **The region and trade:** the World button opens a painted map of the whole continent.
+  The nine towns nearest to you trade with you (the rest are too far), each with its size, distance, attitude toward you, and its own
   needs: dwarves pay well for grain and cloth and sell stone and ale, elves want cloth and sell fruit,
   orcs want ale. Build a **trading post** and give it a trader, and each town sends caravans of
   merchants and pack mules that walk in from its side of the map. Under **Trade** set, per good, what
