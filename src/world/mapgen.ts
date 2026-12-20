@@ -42,11 +42,13 @@ export function generateMap(seed: number, biome: Biome, size = MAP_SIZE): TileMa
   const moist = new Float32Array(N);
 
   // Mountains gather on one or two sides of the map, leaving a buildable heartland.
-  const mountainAngle = rng.range(0, Math.PI * 2);
+  const randomMountain = rng.range(0, Math.PI * 2);
+  const mountainAngle = biome.mountainAngle ?? randomMountain;
   const mdx = Math.cos(mountainAngle);
   const mdy = Math.sin(mountainAngle);
   // The sea, for coastal sites, lies on a different side.
-  const seaAngle = mountainAngle + Math.PI + rng.range(-0.6, 0.6);
+  const randomSea = mountainAngle + Math.PI + rng.range(-0.6, 0.6);
+  const seaAngle = biome.seaAngle ?? randomSea;
   const sdx = Math.cos(seaAngle);
   const sdy = Math.sin(seaAngle);
 

@@ -1,6 +1,6 @@
 /**
- * Biomes describe a settlement site. Later the continent map will pick one per cell;
- * for now the start menu chooses it directly.
+ * Biomes describe a settlement site. The continent picks one per province and tunes it to
+ * the exact spot chosen (climate, trees, hills, the side the sea is on).
  */
 export type BiomeId =
   | 'temperate'
@@ -41,6 +41,9 @@ export interface Biome {
   /** Grass color shift: -1 dry/yellow, 0 normal, +1 lush. */
   lushness: number;
   difficulty: 'Easy' | 'Normal' | 'Hard' | 'Very hard';
+  /** Set by the continent: which way the sea lies, and the high ground (radians, screen axes). */
+  seaAngle?: number;
+  mountainAngle?: number;
 }
 
 export const BIOMES: Record<BiomeId, Biome> = {

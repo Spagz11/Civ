@@ -9,10 +9,18 @@ dwarves, orcs, goblins, ratkin and the cat-folk Felari.
 
 ## Status
 
-Milestones 1 to 7 are done:
+Milestones 1 to 8 are done:
 
-- Start menu: starting race, land type, bandit raids on or off, difficulty, world seed
-- A 256 × 256 tile map generated from the land type: hills and mountains, lakes, meandering rivers,
+- Start menu: starting race, bandit raids on or off, difficulty, world seed
+- **The continent:** each world seed grows a continent of about a hundred named provinces, with
+  mountain chains, rivers running to the sea, cold tundra and glaciers in the north and warm forests,
+  marshes and jungle in the south. The seven peoples hold 21 towns across it. Tap anywhere to see what
+  settling there means: the province, its land, how hard its winters are, water, wood, stone and ore,
+  farmland, overall difficulty, and the nearest peoples and how many days off they are. Then found your
+  settlement there. The spot shapes the local map: its climate and season lengths, how wooded and
+  hilly it is, a river or the sea coast on the side where they really lie, mountains where the
+  continent's chains run. The provinces are the groundwork for conquest later.
+- A 256 × 256 tile map generated from the chosen spot: hills and mountains, lakes, meandering rivers,
   forests with ragged edges, clearings and groves, marshes, ore deposits, fertile soil
 - Top-down pixel art drawn in code, all through one muted, earthy color grade: trees of many species,
   undergrowth, wavy ground boundaries, a look for each season, and houses drawn at double resolution
@@ -49,7 +57,8 @@ Milestones 1 to 7 are done:
   Newcomers arrive in groups when there are free beds and full stores: half of the founding race,
   the rest from any of the seven. You can turn them away in the People panel
 - **The region and trade:** the World button opens a painted map of the lands around the settlement,
-  with eight towns of the seven peoples, each with its size, distance, attitude toward you, and its own
+  now the whole continent: the nine towns nearest to you trade with you (the rest are too far),
+  each, each with its size, distance, attitude toward you, and its own
   needs: dwarves pay well for grain and cloth and sell stone and ale, elves want cloth and sell fruit,
   orcs want ale. Build a **trading post** and give it a trader, and each town sends caravans of
   merchants and pack mules that walk in from its side of the map. Under **Trade** set, per good, what
@@ -79,6 +88,8 @@ Milestones 1 to 7 are done:
 - Dark, compact interface: stat chips, speed controls, a minimap you can tap to jump, a goods list,
   and an icon toolbar. While placing, one finger drags out the area and two fingers pan and zoom.
 
+![Choosing where to settle on the continent](docs/screenshots/m8-pick.png)
+![The World panel: the continent and your trading partners](docs/screenshots/m8-world.png)
 ![Townsfolk fighting off a wolf pack](docs/screenshots/m7-wolves.png)
 ![Hooded bandits raiding the stores](docs/screenshots/m7-raid.png)
 ![The bandit chief's demand](docs/screenshots/m7-demand.png)
@@ -90,7 +101,7 @@ Milestones 1 to 7 are done:
 ![Houses, pens of sheep and cows, and the camp](docs/screenshots/m5-pens.png)
 ![Wheat, vegetables and clover](docs/screenshots/m5-crops.png)
 
-Next: milestone 8, the continent map, where you choose where to settle.
+Next: milestone 9. See the roadmap in the design notes.
 
 ## Develop
 
@@ -107,9 +118,9 @@ Testing aids: add `?day=47.5` to the URL to start on a given day (47 is winter, 
 
 | Path | What it holds |
 | --- | --- |
-| `src/world/` | Map generation, biomes, terrain and feature types, races, the region map and its towns |
+| `src/world/` | Map generation, biomes, terrain and feature types, races, the continent (provinces, rivers, towns) and the region of towns you trade with |
 | `src/core/` | Random numbers, noise, and the color grade every texture passes through |
 | `src/render/` | Pixel-art generators (terrain, plants, people, animals), chunked terrain renderer, building art, people renderer, colony renderer (zones, fields, goods, blueprints, houses), light map, moving shadows, camera |
 | `src/sim/` | Game clock, people and their work, the colony (zones, crops, stockpiles, goods, construction), animals and pens, workshops, caravans and trade, sickness, wolves, bears and bandits, births and immigration, pathfinding, names |
-| `src/ui/` | Start menu, in-game HUD, minimap, the World panel (region map and trade orders), styles |
+| `src/ui/` | Start menu, site picker on the continent, in-game HUD, minimap, the World panel (region map and trade orders), styles |
 | `src/game.ts` | One running settlement: ties map, clock, camera and interface together |

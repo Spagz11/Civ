@@ -29,7 +29,7 @@ import { DAY_SECONDS, GameClock, Season } from './sim/time';
 import { type CardSpec, Hud, type JobRow, type Tool } from './ui/hud';
 import { toast } from './ui/dom';
 import type { GameSettings } from './ui/startMenu';
-import { BIOMES } from './world/biomes';
+import { Continent } from './world/continent';
 import { generateMap, type TileMap } from './world/mapgen';
 import { RACES } from './world/races';
 import { FEATURE_NAMES, Feature, GROUND_NAMES, isTree, isWalkable } from './world/terrain';
@@ -108,6 +108,7 @@ export class Game {
     uiRoot: HTMLElement,
     hooks: GameHooks,
     map: TileMap,
+    readonly continent: Continent,
   ) {
     this.map = map;
     this.uiRoot = uiRoot;
@@ -158,7 +159,7 @@ export class Game {
     });
     this.people = new PeopleRenderer(this.pop);
     this.animalArt = new AnimalRenderer(this.animals, this.people.container);
-    this.region = new Region(map.seed, settings.race, map.biome.winter);
+    this.region = new Region(continent, settings.site, settings.race);
     this.caravans = new Caravans(map, this.colony, this.pop.finder, this.region, raceIndex, () => this.traderSkill(), {
       onNews: (text, bad) => toast(this.uiRoot, text, true, bad ? 5000 : 4500),
     });
@@ -228,9 +229,12 @@ export class Game {
       await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
     };
     await step(0.05, 'Shaping the land…');
-    const map = generateMap(settings.seed, BIOMES[settings.biome]);
+    // The world, then the land at the chosen spot, shaped by what is around it.
+    const continent = new Continent(settings.seed);
+    const { x, y } = settings.site;
+    const map = generateMap(continent.siteSeed(x, y), continent.siteBiome(x, y));
     await step(0.3, 'Growing forests…');
-    const game = new Game(app, settings, uiRoot, hooks, map);
+    const game = new Game(app, settings, uiRoot, hooks, map, continent);
     // Draw the chunks near the landing first, then the rest, keeping the bar moving.
     const total = game.terrain.pendingChunks;
     while (game.terrain.pendingChunks > 0) {

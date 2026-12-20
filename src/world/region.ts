@@ -1,24 +1,16 @@
-import { Noise2D } from '../core/noise';
-import { Rng, hash2 } from '../core/rng';
+import { Rng } from '../core/rng';
 import { ITEM_COUNT, ITEM_VALUE, Item, TRADE_GOODS } from '../sim/items';
-import { RACE_LIST, type RaceId } from './races';
+import { type Continent, Land, landName } from './continent';
+import type { RaceId } from './races';
+
+export { Land, landName };
 
 /**
- * The lands around the settlement: a small painted map of the region with the towns of the
- * other peoples. Each town has its own needs, so the same good fetches different prices in
- * different places, and every town's caravans walk in from its side of the map.
+ * The settlement's place in the world: the continent around it and the towns it trades
+ * with, the nearest of the peoples' towns. Each town has its own needs, so the same good
+ * fetches different prices in different places, and every town's caravans walk in from
+ * its side of the map, taking as many days as the road is long.
  */
-
-export enum Land {
-  Sea = 0,
-  Coast = 1,
-  Plains = 2,
-  Forest = 3,
-  Hills = 4,
-  Mountains = 5,
-  Marsh = 6,
-  Snow = 7,
-}
 
 export const TOWN_SIZES = ['Hamlet', 'Town', 'City'] as const;
 
@@ -69,17 +61,6 @@ const WANTS: Record<RaceId, Item[]> = {
   felari: [Item.Fish, Item.Eggs, Item.Ale, Item.Wool],
 };
 
-/** Where each people likes to live. */
-const HOME_LAND: Record<RaceId, Land[]> = {
-  human: [Land.Plains, Land.Coast],
-  elf: [Land.Forest],
-  dwarf: [Land.Mountains, Land.Hills],
-  orc: [Land.Hills, Land.Plains],
-  goblin: [Land.Forest, Land.Marsh],
-  ratkin: [Land.Marsh, Land.Coast],
-  felari: [Land.Coast, Land.Plains, Land.Forest],
-};
-
 /** How warmly each people greets newcomers of another race, before any trade. */
 function firstRelation(of: RaceId, founder: RaceId): number {
   if (of === founder) return 35;
@@ -95,25 +76,10 @@ function firstRelation(of: RaceId, founder: RaceId): number {
   return r;
 }
 
-/** Town names that sound like their people. */
-const TOWN_PARTS: Record<RaceId, [string[], string[]]> = {
-  human: [['Ash', 'Bram', 'Cold', 'Dun', 'Elm', 'Fair', 'Grey', 'Hollow', 'Iron', 'Mill', 'Oak', 'Red', 'Stone', 'Thorn', 'West', 'Wych'], ['ford', 'brook', 'wick', 'stead', 'ham', 'bury', 'well', 'gate', 'moor', 'field']],
-  elf: [['Ael', 'Cel', 'Ith', 'Lor', 'Mel', 'Sil', 'Thal', 'Yl', 'Ner', 'Quel'], ['adrel', 'thalas', 'indor', 'enwe', 'aris', 'ondë', 'orien', 'uviel']],
-  dwarf: [['Khaz', 'Bar', 'Dur', 'Grim', 'Kar', 'Thor', 'Ul', 'Zir', 'Mor', 'Brun'], ['dun', 'grad', 'heim', 'karak', 'dum', 'gol', 'barak', 'zahr']],
-  orc: [['Gor', 'Uruk', 'Skar', 'Mog', 'Grak', 'Thrak', 'Bol', 'Zug', 'Krag'], ["'gash", 'mok', 'ruk', 'thar', 'dush', 'grom', 'nak']],
-  goblin: [['Snot', 'Grub', 'Muck', 'Nib', 'Rot', 'Fizz', 'Gob', 'Wart', 'Skab'], ['hole', 'warren', 'pit', 'nook', 'den', 'heap', 'burrow']],
-  ratkin: [['Skrit', 'Vermin', 'Gnaw', 'Squeal', 'Blight', 'Tik', 'Mire', 'Rust'], ['nest', 'deep', 'sewer', 'warren', 'hollow', 'mire']],
-  felari: [['Sha', 'Mira', 'Pur', 'Rha', 'Tas', 'Lyn', 'Nyx', 'Sar'], ['shan', "'ri", 'vael', 'sara', 'tani', 'mau', 'rrin']],
-};
-
-function townName(race: RaceId, seed: number): string {
-  const [a, b] = TOWN_PARTS[race];
-  return a[Math.floor(hash2(seed, 1, 77) * a.length)] + b[Math.floor(hash2(seed, 2, 77) * b.length)];
-}
-
 export class Region {
-  readonly W = 192;
-  readonly H = 112;
+  readonly W: number;
+  readonly H: number;
+  readonly seed: number;
   readonly height: Float32Array;
   readonly land: Uint8Array;
   readonly river: Uint8Array;
@@ -122,137 +88,43 @@ export class Region {
   private readonly rng: Rng;
 
   constructor(
-    readonly seed: number,
+    readonly continent: Continent,
+    home: { x: number; y: number },
     readonly founder: RaceId,
-    winter: number,
+    /** How many of the nearest towns trade with the settlement. */
+    partners = 9,
   ) {
-    const { W, H } = this;
-    this.rng = new Rng(seed ^ 0x7e61);
-    this.home = { x: Math.floor(W / 2), y: Math.floor(H / 2) };
-    this.height = new Float32Array(W * H);
-    this.land = new Uint8Array(W * H);
-    this.river = new Uint8Array(W * H);
-    const hn = new Noise2D(seed ^ 0x1111);
-    const mn = new Noise2D(seed ^ 0x2222);
-    const rn = new Noise2D(seed ^ 0x3333);
-    // A sea on one side, chosen by the seed, so every region has a coast somewhere.
-    const seaAngle = hash2(seed, 5, 1) * Math.PI * 2;
-    const sx = Math.cos(seaAngle);
-    const sy = Math.sin(seaAngle);
-    const moist = new Float32Array(W * H);
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
-        const i = y * W + x;
-        const nx = (x - W / 2) / (W / 2);
-        const ny = (y - H / 2) / (H / 2);
-        const toward = nx * sx + ny * sy * 0.8; // -1 .. 1, positive toward the sea
-        let h = hn.fbm(x / 48, y / 48, 5) * 0.75 + rn.ridged(x / 36, y / 36, 4) * 0.35;
-        h -= Math.max(0, toward - 0.25) * 0.9;
-        // The settlement sits on good land.
-        const dh = Math.hypot(x - this.home.x, (y - this.home.y) * 1.3);
-        if (dh < 14) h = h * (dh / 14) + 0.5 * (1 - dh / 14);
-        this.height[i] = h;
-        moist[i] = mn.fbm(x / 40, y / 40, 4);
-      }
-    }
-    const snowLine = 0.95 - winter * 0.25;
-    for (let i = 0; i < W * H; i++) {
-      const h = this.height[i];
-      const m = moist[i];
-      let l: Land;
-      if (h < 0.3) l = Land.Sea;
-      else if (h < 0.34) l = Land.Coast;
-      else if (h > snowLine) l = Land.Snow;
-      else if (h > 0.74) l = Land.Mountains;
-      else if (h > 0.63) l = Land.Hills;
-      else if (m > 0.62 && h < 0.45) l = Land.Marsh;
-      else if (m > 0.5) l = Land.Forest;
-      else l = Land.Plains;
-      this.land[i] = l;
-    }
-    this.carveRivers();
-    this.placeTowns();
-  }
-
-  private carveRivers(): void {
-    const { W, H } = this;
-    for (let k = 0; k < 5; k++) {
-      // Start high up, run downhill to the sea.
-      let best = -1;
-      for (let t = 0; t < 200; t++) {
-        const i = this.rng.int(0, W * H);
-        if (this.land[i] === Land.Mountains || this.land[i] === Land.Hills) {
-          best = i;
-          break;
-        }
-      }
-      if (best < 0) continue;
-      let i = best;
-      for (let step = 0; step < 400; step++) {
-        this.river[i] = 1;
-        if (this.land[i] === Land.Sea) break;
-        const x = i % W;
-        const y = Math.floor(i / W);
-        let next = -1;
-        let low = this.height[i] + 0.02; // allow small rises so rivers cross flats
-        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]]) {
-          const nx = x + dx;
-          const ny = y + dy;
-          if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
-          const j = ny * W + nx;
-          if (this.river[j]) continue;
-          const hj = this.height[j] + hash2(nx, ny, this.seed) * 0.015;
-          if (hj < low) {
-            low = hj;
-            next = j;
-          }
-        }
-        if (next < 0) break;
-        i = next;
-      }
-    }
-  }
-
-  private placeTowns(): void {
-    const { W, H } = this;
-    const races = RACE_LIST.map((r) => r.id);
-    // Kin live nearest; a second town of the founder's people keeps trade going early.
-    const order: RaceId[] = [this.founder, ...races.filter((r) => r !== this.founder), this.rng.pick(races)];
-    order.forEach((race, k) => {
-      let best: { x: number; y: number; score: number } | null = null;
-      for (let t = 0; t < 120; t++) {
-        const x = this.rng.int(6, W - 6);
-        const y = this.rng.int(6, H - 6);
-        const l = this.land[y * W + x] as Land;
-        if (l === Land.Sea || l === Land.Snow) continue;
-        const d = Math.hypot(x - this.home.x, y - this.home.y);
-        const lo = k === 0 ? 14 : 20;
-        if (d < lo || d > 88) continue;
-        if (this.towns.some((o) => Math.hypot(o.x - x, o.y - y) < 18)) continue;
-        let score = HOME_LAND[race].includes(l) ? 3 : 0;
-        score -= d / 30 + (k === 0 ? d / 10 : 0);
-        score += this.rng.next();
-        if (!best || score > best.score) best = { x, y, score };
-      }
-      if (!best) return;
-      const id = this.towns.length;
-      const size = k === 0 ? 2 : 1 + Math.floor(this.rng.next() * 2.6);
-      const dist = Math.hypot(best.x - this.home.x, best.y - this.home.y);
+    this.W = continent.W;
+    this.H = continent.H;
+    this.seed = continent.seed;
+    this.height = continent.height;
+    this.land = continent.land;
+    this.river = continent.river;
+    this.home = { x: home.x, y: home.y };
+    this.rng = new Rng(continent.seed ^ 0x7e61 ^ (home.x * 977 + home.y * 31));
+    // The nearest towns, and always the nearest of the founder's own kin.
+    const byDist = [...continent.seats].sort((a, b) => Math.hypot(a.x - home.x, a.y - home.y) - Math.hypot(b.x - home.x, b.y - home.y));
+    const chosen = byDist.slice(0, partners);
+    const kin = byDist.find((s) => s.race === founder);
+    if (kin && !chosen.includes(kin)) chosen[chosen.length - 1] = kin;
+    for (const seat of chosen) {
+      const race = seat.race;
+      const dist = Math.hypot(seat.x - home.x, seat.y - home.y);
       const base = new Float32Array(ITEM_COUNT).fill(1);
       for (const it of TRADE_GOODS) base[it] = 0.85 + this.rng.next() * 0.3;
       for (const it of MAKES[race]) base[it] *= 0.62;
       for (const it of WANTS[race]) base[it] *= 1.55;
       // Distant towns pay more for what they lack: the road is long.
-      for (const it of TRADE_GOODS) base[it] *= 1 + dist / 300;
+      for (const it of TRADE_GOODS) base[it] *= 1 + dist / 220;
       const town: Town = {
-        id,
-        name: townName(race, this.seed + id * 131),
+        id: this.towns.length,
+        name: seat.name,
         race,
-        size,
-        x: best.x,
-        y: best.y,
-        days: Math.max(1, Math.round(dist / 11)),
-        relation: firstRelation(race, this.founder),
+        size: seat.size,
+        x: seat.x,
+        y: seat.y,
+        days: Math.max(1, Math.round(dist / 8)),
+        relation: firstRelation(race, founder) - Math.max(0, dist - 40) / 4,
         base,
         mult: base.slice(),
         stock: new Float32Array(ITEM_COUNT),
@@ -266,7 +138,7 @@ export class Region {
       this.restock(town, 1);
       town.coin = this.coinTarget(town);
       this.towns.push(town);
-    });
+    }
   }
 
   private coinTarget(t: Town): number {
@@ -317,4 +189,3 @@ export class Region {
   }
 }
 
-export const landName = (l: Land): string => ['Sea', 'Coast', 'Plains', 'Forest', 'Hills', 'Mountains', 'Marsh', 'Snowfields'][l];

@@ -1,10 +1,10 @@
-import { gradeRGB } from '../core/palette';
 import { hash2 } from '../core/rng';
 import type { Colony } from '../sim/colony';
 import { ITEM_NAMES, type Item, TRADE_GOODS } from '../sim/items';
 import type { TradeReport } from '../sim/trade';
 import { RACES } from '../world/races';
-import { Land, Region, TOWN_SIZES, type Town, landName } from '../world/region';
+import { Region, TOWN_SIZES, type Town, landName, type Land } from '../world/region';
+import { HOME_GLYPH, ROOF, TOWN_GLYPHS, glyph, paintBorders, paintLand } from './landArt';
 import { h } from './dom';
 import { goodIcon } from './hud';
 
@@ -24,61 +24,6 @@ export interface WorldView {
 /** Standing-order amounts the − and + buttons step through. -1 is off. */
 const STEPS = [-1, 0, 5, 10, 20, 30, 50, 75, 100, 150, 200, 300, 500, 750, 1000, 1500];
 
-const LAND_COLORS: Record<Land, number> = {
-  [Land.Sea]: 0x2e4c5c,
-  [Land.Coast]: 0xb4a474,
-  [Land.Plains]: 0x8c9a56,
-  [Land.Forest]: 0x506c36,
-  [Land.Hills]: 0x8e8658,
-  [Land.Mountains]: 0x8a8278,
-  [Land.Marsh]: 0x5c6a48,
-  [Land.Snow]: 0xdcdad0,
-};
-
-/** Paints the region as a small pixel map with relief shading. */
-function paintRegion(r: Region): HTMLCanvasElement {
-  const { W, H } = r;
-  const c = document.createElement('canvas');
-  c.width = W;
-  c.height = H;
-  const ctx = c.getContext('2d')!;
-  const img = ctx.createImageData(W, H);
-  const d = img.data;
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      const i = y * W + x;
-      const l = r.land[i] as Land;
-      let col = LAND_COLORS[l];
-      const hh = r.height[i];
-      let k = 1;
-      if (l === Land.Sea) k = 0.7 + Math.min(0.3, hh);
-      else {
-        const a = r.height[Math.max(0, i - W - 1)];
-        const b = r.height[Math.min(W * H - 1, i + W + 1)];
-        k = Math.max(0.68, Math.min(1.32, 1 + (a - b) * 7));
-        const n = hash2(x, y, r.seed);
-        if (l === Land.Forest && n < 0.45) col = n < 0.2 ? 0x3a5228 : 0x46602e;
-        if (l === Land.Marsh && n < 0.18) col = 0x4a6a68;
-        if (l === Land.Plains && n < 0.06) col = 0x9aa460;
-        if (l === Land.Mountains && hh > 0.85) col = 0xa8a294;
-      }
-      if (r.river[i] && l !== Land.Sea) col = 0x46788a;
-      const rr = Math.min(255, ((col >> 16) & 255) * k);
-      const gg = Math.min(255, ((col >> 8) & 255) * k);
-      const bb = Math.min(255, (col & 255) * k);
-      const g = gradeRGB(rr, gg, bb);
-      d[i * 4] = (g >> 16) & 255;
-      d[i * 4 + 1] = (g >> 8) & 255;
-      d[i * 4 + 2] = g & 255;
-      d[i * 4 + 3] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  return c;
-}
-
-const ROOF: Record<string, string> = { human: '#9a4a2e', elf: '#5a7a3a', dwarf: '#6a5a50', orc: '#5a3a28', goblin: '#6a6a2a', ratkin: '#4a3e36', felari: '#a86a2a' };
-
 /** The World panel: a painted map of the region with its towns, and the trade orders. */
 export class WorldPanel {
   readonly el: HTMLElement;
@@ -91,6 +36,7 @@ export class WorldPanel {
   private readonly coinEl: HTMLElement;
   private readonly tabs: HTMLButtonElement[];
   private scale = 3;
+  private borders: HTMLCanvasElement | null = null;
   private tradeRows = new Map<Item, HTMLElement>();
 
   constructor(
@@ -99,14 +45,14 @@ export class WorldPanel {
     private readonly onClose: () => void,
   ) {
     const v = view();
-    this.base = paintRegion(v.region);
+    this.base = paintLand(v.region.continent);
     this.canvas = h('canvas', { class: 'region-map' });
     this.canvas.addEventListener('pointerup', (e) => this.tap(e));
     this.side = h('div', { class: 'world-side' });
     this.body = h('div', { class: 'world-body' });
     this.coinEl = h('span', { class: 'v' });
     this.tabs = (['map', 'trade'] as const).map((t) => {
-      const b = h('button', { class: 'wtab', onclick: () => this.show(t) }, t === 'map' ? 'Region' : 'Trade') as HTMLButtonElement;
+      const b = h('button', { class: 'wtab', onclick: () => this.show(t) }, t === 'map' ? 'World' : 'Trade') as HTMLButtonElement;
       b.dataset.tab = t;
       return b;
     });
@@ -162,6 +108,15 @@ export class WorldPanel {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(this.base, 0, 0, cw, ch);
+    if (!this.borders || this.borders.width !== Math.round(r.W * S)) this.borders = paintBorders(r.continent, S);
+    ctx.drawImage(this.borders, 0, 0, cw, ch);
+    // Far towns that don't trade with us: small and dim.
+    ctx.globalAlpha = 0.6;
+    for (const seat of r.continent.seats) {
+      if (r.towns.some((t) => t.name === seat.name && t.x === seat.x && t.y === seat.y)) continue;
+      glyph(ctx, seat.x, seat.y, S * 0.75, TOWN_GLYPHS[Math.min(2, seat.size)], { o: '#1a130e', r: ROOF[seat.race], w: '#c8b088', d: '#3a2a1a', t: '#8a8478' });
+    }
+    ctx.globalAlpha = 1;
     // Roads to every town, brighter where a caravan is travelling.
     for (const t of r.towns) {
       const busy = v.onRoad.includes(t);
@@ -187,22 +142,12 @@ export class WorldPanel {
     }
     ctx.setLineDash([]);
     // Towns.
-    const pix = (x: number, y: number, rows: string[], cols: Record<string, string>): void => {
-      const u = Math.max(1, Math.round(S * 0.7));
-      const ox = Math.round(x * S - (rows[0].length * u) / 2);
-      const oy = Math.round(y * S - rows.length * u + u);
-      rows.forEach((row, ry) => [...row].forEach((chr, rx) => {
-        if (chr === '.') return;
-        ctx.fillStyle = cols[chr];
-        ctx.fillRect(ox + rx * u, oy + ry * u, u, u);
-      }));
-    };
+    const pix = (x: number, y: number, rows: string[], cols: Record<string, string>): void => glyph(ctx, x, y, S, rows, cols);
     // Labels go above a town, or below if that would cover another label.
     const placed: Array<[number, number, number, number]> = [[r.home.x * S - 60, r.home.y * S + S * 2, 120, S * 5]];
     const fontPx = Math.round(Math.max(10, S * 3.6));
     for (const t of r.towns) {
-      const glyph = t.size === 1 ? ['..o..', '.orro', 'orrro', 'owwwo', 'owdwo', 'ooooo'] : t.size === 2 ? ['..o...o..', '.oro.oro.', 'orrrorrro', 'owwwowwwo', 'owdwowdwo', 'ooooooooo'] : ['....o....', '...oto...', '.o.oto.o.', 'oro.t.oro', 'orrototro', 'owwotowwo', 'owdotodwo', 'ooooooooo'];
-      pix(t.x, t.y, glyph, { o: '#1a130e', r: ROOF[t.race], w: '#c8b088', d: '#3a2a1a', t: '#8a8478' });
+      pix(t.x, t.y, TOWN_GLYPHS[t.size], { o: '#1a130e', r: ROOF[t.race], w: '#c8b088', d: '#3a2a1a', t: '#8a8478' });
       const sel = t.id === this.town;
       ctx.font = `${sel ? 700 : 600} ${fontPx}px ui-monospace, Menlo, monospace`;
       ctx.textAlign = 'center';
@@ -223,7 +168,7 @@ export class WorldPanel {
       }
     }
     // Home: a banner on a keep.
-    pix(r.home.x, r.home.y, ['...f...', '...fff.', '...f...', '.o.f.o.', 'oooooo.', 'owwwwo.', 'owddwo.', 'oooooo.'], { o: '#1a130e', f: '#e0b040', w: '#d8c8a0', d: '#3a2a1a' });
+    pix(r.home.x, r.home.y, HOME_GLYPH, { o: '#1a130e', f: '#e0b040', w: '#d8c8a0', d: '#3a2a1a' });
     ctx.font = `700 ${Math.round(Math.max(10, S * 3.6))}px ui-monospace, Menlo, monospace`;
     ctx.strokeStyle = 'rgba(16, 12, 8, 0.85)';
     ctx.lineWidth = 3;
@@ -254,7 +199,9 @@ export class WorldPanel {
     const t = v.region.towns.find((q) => q.id === this.town);
     const kids: Array<HTMLElement | string> = [];
     if (!t) {
-      kids.push(h('h5', {}, 'The region'));
+      const home = v.region.continent.provinceAt(v.region.home.x, v.region.home.y);
+      kids.push(h('h5', {}, home ? home.name : 'The region'));
+      kids.push(h('div', { class: 'note' }, `Your settlement. ${v.region.towns.length} nearby towns trade with you; the dim ones are too far.`));
       if (!v.hasPost) kids.push(h('div', { class: 'warn' }, 'Build a trading post (Build ▸ Trading) and give it a trader: then caravans will come.'));
       else if (v.skill <= 0) kids.push(h('div', { class: 'warn' }, 'Nobody minds the trading post. Give it a trader in Jobs.'));
       kids.push(h('div', { class: 'note' }, 'Tap a town to see what it wants and what it sells.'));
