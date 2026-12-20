@@ -281,7 +281,7 @@ export const BUILDINGS: Record<SiteKind, BuildingSpec> = {
   trade: { name: 'Trading post', minW: 3, minH: 3, maxW: 6, maxH: 6, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 0.5 }, workPerTile: 20 },
   brewery: { name: 'Brewery', minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 0.75 }, workPerTile: 22 },
   weaver: { name: "Weaver's hall", minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 1.75 }, workPerTile: 20 },
-  store: { name: 'Storehouse', minW: 3, minH: 3, maxW: 10, maxH: 10, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 0.5 }, workPerTile: 16 },
+  store: { name: 'Warehouse', minW: 3, minH: 3, maxW: 10, maxH: 10, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 0.5 }, workPerTile: 16 },
   watch: { name: 'Watch house', minW: 3, minH: 3, maxW: 6, maxH: 6, costPerTile: { [Item.Wood]: 1.5, [Item.Stone]: 1 }, workPerTile: 22 },
   library: { name: 'Library', minW: 3, minH: 3, maxW: 8, maxH: 8, costPerTile: { [Item.Wood]: 1.75, [Item.Stone]: 0.5 }, workPerTile: 22 },
   lab: { name: 'Laboratory', minW: 3, minH: 3, maxW: 7, maxH: 7, costPerTile: { [Item.Wood]: 1.25, [Item.Stone]: 1.5 }, workPerTile: 28 },

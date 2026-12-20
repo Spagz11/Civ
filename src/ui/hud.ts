@@ -239,7 +239,7 @@ const SUBMENUS: Record<SubKind, Array<{ tool: Tool; label: string }>> = {
     { tool: 'barracks', label: 'Barracks' },
     { tool: 'training', label: 'Training' },
     { tool: 'jail', label: 'Jail' },
-    { tool: 'store', label: 'Store' },
+    { tool: 'store', label: 'Warehouse' },
     { tool: 'library', label: 'Library' },
     { tool: 'lab', label: 'Lab' },
     { tool: 'bath', label: 'Bathhouse' },

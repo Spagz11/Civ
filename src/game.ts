@@ -171,7 +171,7 @@ export class Game {
         else if (s.kind === 'watch') toast(this.uiRoot, 'The watch house is manned. Its guards patrol the streets and catch criminals. Add guards in Jobs.', true, 5000);
         else if (s.kind === 'library') toast(this.uiRoot, `The library is finished, with ${b?.shop?.stations.length ?? 0} desks. Its scholar makes knowledge: choose what to research under Research.`, true, 5000);
         else if (s.kind === 'lab') toast(this.uiRoot, 'The laboratory is finished. Its natural philosopher researches twice as fast as a scholar.', true, 4500);
-        else if (s.kind === 'store') toast(this.uiRoot, `The storehouse is finished, with ${b?.plan?.shelves.length ?? 0} shelves. Haulers will fill them first.`, true, 4000);
+        else if (s.kind === 'store') toast(this.uiRoot, `The warehouse is finished, with ${b?.plan?.shelves.length ?? 0} shelves. Haulers will fill them first.`, true, 4000);
         else if (s.kind === 'barracks') toast(this.uiRoot, `The barracks is finished, with room for ${(b?.shop?.stations.length ?? 1) * SOLDIERS_PER_RACK} soldiers. Set how many under Army.`, true, 5000);
         else if (s.kind === 'training') toast(this.uiRoot, 'The training grounds are ready. Soldiers drill here, and reservists come in turns.', true, 4500);
         else if (s.kind === 'market') toast(this.uiRoot, `The market is open with ${b?.stalls.length ?? 0} stalls. Tap it and choose what each stall sells or buys.`, true, 5000);
@@ -617,7 +617,7 @@ export class Game {
       weaver: "Weaver's hall",
       watch: 'Watch house',
       jail: 'Jail',
-      store: 'Storehouse',
+      store: 'Warehouse',
       library: 'Library',
       lab: 'Laboratory',
       barracks: 'Barracks',
@@ -648,7 +648,7 @@ export class Game {
       weaver: "Drag out a weaver's hall, 3×3 to 7×7. Weavers turn wool into cloth.",
       watch: 'Drag out a watch house, 3×3 to 6×6. Its guards patrol and catch criminals.',
       jail: 'Drag out a jail, 3×3 to 8×8. Caught criminals serve their time in its cells.',
-      store: 'Drag out a storehouse, 3×3 to 10×10. Its shelves hold twice what open ground does.',
+      store: 'Drag out a warehouse, 3×3 to 10×10. Tap it before building to place its shelves; they hold twice what open ground does, and goods keep longer indoors.',
       library: 'Drag out a library, 3×3 to 8×8. Scholars at its desks make knowledge for research.',
       lab: 'Drag out a laboratory, 3×3 to 7×7. Its natural philosophers research twice as fast as scholars.',
       barracks: 'Drag out a barracks, 3×3 to 8×8. Each weapon rack houses three full-time soldiers.',
@@ -1647,7 +1647,7 @@ export class Game {
     const cap = b.plan.shelves.length * SHELF_CAPACITY;
     return {
       key: `building${id}`,
-      title: 'Storehouse',
+      title: 'Warehouse',
       titleColor: '#d8b878',
       rows: [
         ['Holds', held.size ? [...held].sort((a, z) => z[1] - a[1]).map(([it, n]) => `${n} ${ITEM_NAMES[it].toLowerCase()}`).join(', ') : 'Nothing yet'],

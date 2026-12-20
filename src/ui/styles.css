@@ -380,3 +380,24 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .pick-opt .ico { width: 18px; height: 18px; flex: none; }
 .pick-opt .pl { flex: 1; }
 .pick-opt .pn { color: var(--muted); font-size: 10.5px; }
+
+/* ---------- portrait phones: everything has to fit in ~430px across ---------- */
+@media (max-width: 600px) {
+  :root { --tb-h: 104px; }
+  .speeds { left: calc(4px + var(--safe-l)); transform: none; }
+  .tool span { display: block; font-size: 9.5px; }
+  .tool { gap: 1px; }
+  .chips { top: calc(40px + var(--safe-t)); max-width: 46vw; }
+  /* The toolbar wraps onto two rows and spans the screen. */
+  .toolbar { left: calc(4px + var(--safe-l)); right: calc(4px + var(--safe-r)); transform: none; flex-wrap: wrap; justify-content: center; }
+  .tool { width: calc((100vw - 32px) / 6); max-width: 64px; height: 46px; }
+  /* Submenus wrap too, and keep their labels: they name what you build. */
+  .submenu { left: calc(4px + var(--safe-l)); right: calc(4px + var(--safe-r)); transform: none; flex-wrap: wrap; justify-content: center; bottom: calc(var(--tb-h) + 6px + var(--safe-b)); }
+  .submenu .tool { width: calc((100vw - 32px) / 5); max-width: 76px; height: 52px; }
+  .submenu .tool span { display: block; font-size: 10px; line-height: 1.1; text-align: center; }
+  .placebar, .sheet-menu { bottom: calc(var(--tb-h) + 6px + var(--safe-b)); left: calc(4px + var(--safe-l)); right: calc(4px + var(--safe-r)); transform: none; min-width: 0; }
+  .card-sheet, .card-sheet.wide { bottom: calc(var(--tb-h) + 6px + var(--safe-b)); left: calc(4px + var(--safe-l)); right: calc(4px + var(--safe-r)); width: auto; max-height: calc(100vh - var(--tb-h) - 190px - var(--safe-t) - var(--safe-b)); overflow-y: auto; }
+  .jobs-sheet, .order-sheet, .research-sheet { top: calc(150px + var(--safe-t)); left: calc(4px + var(--safe-l)); right: calc(4px + var(--safe-r)); transform: none; width: auto; max-height: calc(100vh - var(--tb-h) - 160px - var(--safe-t) - var(--safe-b)); }
+  .o-body { flex-direction: column; }
+  .picker { width: calc(100vw - 16px); }
+}
