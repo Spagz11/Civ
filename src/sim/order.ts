@@ -5,6 +5,7 @@ import { RACES, type RaceId } from '../world/races';
 import { type Building, type Colony, roomQuality } from './colony';
 import { FOODS, ITEM_NAMES, ITEM_VALUE, Item } from './items';
 import { personName } from './names';
+import { lockReason } from './unlocks';
 import { ADULT_AGE, Activity, Goal, type Population } from './population';
 import { DAY_SECONDS } from './time';
 
@@ -517,7 +518,9 @@ export class Order {
     for (let i = 0; i < p.count; i++) {
       if (!p.alive[i] || p.age[i] < ADULT_AGE || p.crime[i] !== CrimeState.None || p.mood[i] >= 0.35) continue;
       const t = TEMPER[RACE_IDS[p.race[i]]];
-      const chance = Math.min(0.2, (0.35 - p.mood[i]) * 0.55 * t.crime * (1.2 - this.law));
+      // Thieves and brawlers keep to the dark: torches nearby cut crime by more than half.
+      const lit = this.colony.litAt(p.x[i], p.y[i]) ? 0.4 : 1;
+      const chance = Math.min(0.2, (0.35 - p.mood[i]) * 0.55 * t.crime * (1.2 - this.law)) * lit;
       if (!this.rng.chance(chance)) continue;
       const text = this.rng.chance(0.4) ? this.brawl(i) : null;
       const what = text ?? this.theft(i);
@@ -529,7 +532,8 @@ export class Order {
     }
     if (!reports.length) return;
     const guarded = this.guards() > 0;
-    const tail = guarded ? '' : ' No guards to catch them: build a watch house.';
+    const watchLock = lockReason(this.colony, 'watch');
+    const tail = guarded ? '' : watchLock ? ` No guards yet (watch houses: ${watchLock.toLowerCase()}). Torches keep thieves off lit streets.` : ' No guards to catch them: build a watch house.';
     if (reports.length <= 2) for (const r of reports) this.events.onNews?.(r.text + tail, true, p.x[r.i], p.y[r.i]);
     else this.events.onNews?.(`A bad night: ${reports.length} crimes, thefts and brawls.${tail}`, true, p.x[reports[0].i], p.y[reports[0].i]);
   }
@@ -929,7 +933,7 @@ export class Order {
       how = Punish.Stocks;
       if (this.lastDay !== this.jailNote) {
         this.jailNote = this.lastDay;
-        this.events.onNews?.(c.buildings.some((b) => b.kind === 'jail') ? 'The jail is full: criminals go to the stocks instead.' : 'No jail: criminals go to the stocks instead. Build a jail (Build ▸ Jail).', false);
+        this.events.onNews?.(c.buildings.some((b) => b.kind === 'jail') ? 'The jail is full: criminals go to the stocks instead.' : `No jail: criminals go to the stocks instead.${lockReason(c, 'jail') ? '' : ' Build a jail (Build ▸ Jail).'}`, false);
       }
     }
     let text: string;

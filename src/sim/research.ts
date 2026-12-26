@@ -64,13 +64,13 @@ export const TECHS: Tech[] = [
   { id: 'bloomery', name: 'Bloomery iron', branch: 'industry', tier: 3, cost: 220, needs: ['crafts', 'smelting'], text: 'Iron tools: logging, quarrying, foraging and fishing 20% faster, building 10% faster', effects: { skill: { logging: 0.2, mining: 0.2, gathering: 0.2, fishing: 0.2, building: 0.1 } } },
   // Building
   { id: 'joinery', name: 'Joinery', branch: 'building', tier: 1, cost: 40, needs: [], text: 'Fine furnishing for rooms; building 10% faster', effects: { skill: { building: 0.1 } }, unlocks: ['fine'] },
-  { id: 'masonry', name: 'Masonry', branch: 'building', tier: 2, cost: 100, needs: ['joinery'], text: 'Stone walls and paved stone roads; building 20% faster; tighter walls burn 30% less firewood', effects: { skill: { building: 0.2 }, firewood: 0.3 }, unlocks: ['stone'] },
+  { id: 'masonry', name: 'Masonry', branch: 'building', tier: 2, cost: 100, needs: ['joinery'], text: 'Stone walls, paved roads, statues and fountains; building 20% faster; tighter walls burn 30% less firewood', effects: { skill: { building: 0.2 }, firewood: 0.3 }, unlocks: ['stone'] },
   { id: 'kilns', name: 'Brick kilns', branch: 'building', tier: 2, cost: 90, needs: ['joinery'], text: 'Lets you build brick kilns: clay into bricks for brick walls', effects: {}, unlocks: ['kiln'] },
   { id: 'architecture', name: 'Architecture', branch: 'building', tier: 3, cost: 220, needs: ['masonry'], text: 'Good homes cheer their residents half as much again', effects: { homes: 0.5 } },
   // Society
   { id: 'music', name: 'Music', branch: 'society', tier: 1, cost: 50, needs: [], text: 'Songs in the evening: everyone a little happier', effects: { mood: 0.03 } },
   { id: 'law', name: 'Written law', branch: 'society', tier: 2, cost: 100, needs: ['writing'], text: 'Law 10% stronger', effects: { law: 0.1 } },
-  { id: 'medicine', name: 'Herbal medicine', branch: 'society', tier: 2, cost: 110, needs: ['writing'], text: 'Sickness does 40% less harm', effects: { medicine: 0.4 } },
+  { id: 'medicine', name: 'Herbal medicine', branch: 'society', tier: 2, cost: 110, needs: ['writing'], text: 'Sickness does 40% less harm; lets you build hospitals', effects: { medicine: 0.4 }, unlocks: ['hospital'] },
   { id: 'coinage', name: 'Coinage', branch: 'society', tier: 2, cost: 100, needs: ['writing'], text: 'Traders bargain 20% better', effects: { skill: { trading: 0.2 } } },
   { id: 'theatre', name: 'Theatre', branch: 'society', tier: 3, cost: 200, needs: ['music', 'law'], text: 'Plays and pageants: everyone happier', effects: { mood: 0.04 } },
   // Learning

@@ -257,7 +257,25 @@ Hospital, Graveyard, Well, Market and the street decorations):
   happiness; Order ▸ What the town expects lists them, and a note comes when one falls due. From 40
   people, homes on a drab street are a little less happy
 
-Next: milestone 16.
+Milestone 16: a town that grows into its buildings.
+
+- **Buildings unlock as the town grows**, as in Songs of Syx. A hamlet starts with the basics (house,
+  graveyard, well, torch, flowers, warehouse, library, road, pen, brewery, carpenter). A village of 20
+  adds the eatery, weaver, trading post and watch house; a town of 40 the tavern, market, jail,
+  bathhouse, barracks and training grounds; a city of 80 the fountain. Some also need research
+  (tannery, smithy, kiln, laboratory, hospital via Herbal medicine, statues and fountains via Masonry)
+  or another building first (a jail needs a watch house, a tavern a brewery). Locked buildings are
+  hidden from the menus; a line under each menu says what comes next, and a note announces each unlock
+- **A red dot marks what the town needs now**, and the reason shows when you pick it: people sleeping
+  rough, the unburied dead, food spoiling in the open, rivers about to freeze, no warm clothes before
+  winter, people on the floor, the sick, crime with no guards, ale lovers with no ale, and the services a
+  town of its size expects
+- **Torches keep crime off lit streets:** thefts and brawls within 7 tiles are less than half as likely
+- **The camp packs up:** when the first house is built the tents come down and the cart is broken up for
+  timber; the camp fire burns out once everyone has a bed
+- A first-steps note for new games
+
+Next: milestone 17.
 
 ## Develop
 

@@ -546,6 +546,8 @@ export class Colony {
   merry = false;
   /** Warm cloth for everyone this winter: the cold bites less. */
   clothed = false;
+  /** The most people the town has ever had: what unlocks its buildings. */
+  peak = 0;
 
   /** What has been researched, and what is being. */
   readonly research = new Research();
@@ -1815,6 +1817,12 @@ export class Colony {
       sum += d.beauty * k * (dist < d.range * 0.5 ? 1 : 2 - (2 * dist) / d.range);
     }
     return sum;
+  }
+
+  /** Whether a torch lights the ground here (7 tiles). */
+  litAt(x: number, y: number): boolean {
+    for (const b of this.buildings) if (b.kind === 'torch' && (b.x + 0.5 - x) ** 2 + (b.y + 0.5 - y) ** 2 < 49) return true;
+    return false;
   }
 
   wells(): Building[] {

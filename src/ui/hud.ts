@@ -30,7 +30,7 @@ export interface OrderInfo {
   punishments: Array<{ name: string; text: string }>;
   festival: { label: string; enabled: boolean };
   /** Services the town expects as it grows. */
-  services: Array<{ name: string; at: number; have: boolean; due: boolean }>;
+  services: Array<{ name: string; at: number; have: boolean; due: boolean; lock: string | null }>;
 }
 
 /** The Research panel's contents. */
@@ -392,6 +392,29 @@ export class Hud {
   }
 
   private activeTool: Tool | null = null;
+  /** Which tools may be used now, and which the town needs, with why. Set by the game. */
+  private avail: { open: (t: Tool) => boolean; needs: Map<string, string>; note: string } = { open: () => true, needs: new Map(), note: '' };
+  private availSig = '';
+
+  /**
+   * Shows only the buildings the town can build now, marks those it needs, and notes what the next
+   * size of town brings. Cheap to call often: menus redraw only when something changed.
+   */
+  setAvailability(open: (t: Tool) => boolean, needs: Map<string, string>, note: string): void {
+    const all = (Object.values(SUBMENUS) as Array<Array<{ tool: Tool }>>).flat().map((e) => e.tool);
+    const sig = `${all.map((t) => (open(t) ? 1 : 0)).join('')}|${[...needs.keys()].join(',')}|${note}`;
+    this.avail = { open, needs, note };
+    if (sig === this.availSig) return;
+    this.availSig = sig;
+    for (const [k, b] of this.toolBtns) {
+      const sub = SUBMENUS[k as SubKind];
+      if (!sub) continue;
+      const items = sub.filter((e) => open(e.tool));
+      b.style.display = items.length ? '' : 'none';
+      b.classList.toggle('need', items.some((e) => needs.has(e.tool)));
+    }
+    if (this.subKind) this.openSub(this.subKind);
+  }
 
   private pickTool(t: Entry['tool']): void {
     this.toggleMenu(false);
@@ -434,11 +457,13 @@ export class Hud {
       this.sub = h(
         'div',
         { class: 'submenu' },
-        ...SUBMENUS[kind].map((e) => {
-          const b = h('button', { class: `tool${this.activeTool === e.tool ? ' on' : ''}`, onclick: () => { this.openSub(null); this.cb.onTool(this.activeTool === e.tool ? null : e.tool); } }, ICONS[e.tool]('tico'), h('span', {}, e.label));
+        ...SUBMENUS[kind].filter((e) => this.avail.open(e.tool)).map((e) => {
+          const why = this.avail.needs.get(e.tool);
+          const b = h('button', { class: `tool${this.activeTool === e.tool ? ' on' : ''}${why ? ' need' : ''}`, title: why ?? '', onclick: () => { this.openSub(null); this.cb.onTool(this.activeTool === e.tool ? null : e.tool); } }, ICONS[e.tool]('tico'), h('span', {}, e.label));
           return b;
         }),
       );
+      if (this.avail.note) this.sub.append(h('div', { class: 'sub-note' }, this.avail.note));
       this.root.append(this.sub);
     }
     this.setTool(this.activeTool);
@@ -535,7 +560,7 @@ export class Hud {
       const a = (w: string): string => (/^[aeiou]/.test(w) ? `An ${w}` : `A ${w}`);
       q('.o-svc').replaceChildren(
         ...info.services.map((sv) =>
-          h('div', { class: `o-f ${sv.have ? 'pos' : sv.due ? 'neg' : 'later'}` }, h('span', { class: 'fv' }, sv.have ? '✓' : sv.due ? '✗' : `${sv.at}`), h('span', {}, sv.have ? a(sv.name) : sv.due ? `No ${sv.name}: expected from ${sv.at} people` : `${a(sv.name)}, from ${sv.at} people`)),
+          h('div', { class: `o-f ${sv.have ? 'pos' : sv.due ? 'neg' : 'later'}` }, h('span', { class: 'fv' }, sv.have ? '✓' : sv.due ? '✗' : `${sv.at}`), h('span', {}, sv.have ? a(sv.name) : sv.due ? `No ${sv.name}: expected from ${sv.at} people${sv.lock ? ` (${sv.lock.toLowerCase()} to build one)` : ''}` : `${a(sv.name)}, from ${sv.at} people`)),
         ),
       );
       el.querySelectorAll<HTMLButtonElement>('.o-pun button').forEach((b, k) => b.classList.toggle('on', k === info.punishment));

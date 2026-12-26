@@ -4,7 +4,7 @@ import { Rng, hash2 } from './core/rng';
 import { Weather } from './render/weather';
 import { Camera, type DragHandler, type DragPhase } from './render/camera';
 import { ColonyRenderer } from './render/colonyRenderer';
-import { LightEngine, nightness, sunAt } from './render/lighting';
+import { type Light, LightEngine, nightness, sunAt } from './render/lighting';
 import { RACE_IDS, raceIndex } from './render/peopleArt';
 import { PeopleRenderer } from './render/peopleRenderer';
 import { AnimalRenderer } from './render/animalRenderer';
@@ -18,7 +18,7 @@ import { fireTextures } from './render/sprites';
 import { ART_SCALE, cartTexture, fireRingTexture, tentTexture } from './render/buildingArt';
 import { TILE } from './render/tileArt';
 import { TerrainRenderer } from './render/terrainRenderer';
-import { BATH_FUEL, BATH_FUEL_CAP, CELLAR_CAP, KITCHEN_CAP, STALL_COST, BED_NAMES, BUILDINGS, CRAFTS, CROPS, Colony, MATERIAL_NAMES, RECIPES, roomQuality, SHOP_UNLOCKS, isQueueKind, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isStudyKind, isPropKind, isDecorKind, DECOR, isWalledKind, layoutShop, SHELF_CAPACITY, sitePlan, watchCap, zoneCapacity } from './sim/colony';
+import { BATH_FUEL, BATH_FUEL_CAP, CELLAR_CAP, KITCHEN_CAP, STALL_COST, BED_NAMES, BUILDINGS, CRAFTS, CROPS, Colony, MATERIAL_NAMES, RECIPES, roomQuality, isQueueKind, type Rect, type Rotation, SHOP_INPUT_CAP, type Site, type SiteKind, TROUGH_CAP, ZONE_INFO, type ZoneKind, isFarmable, isRoomKind, isStudyKind, isPropKind, isDecorKind, DECOR, isWalledKind, layoutShop, SHELF_CAPACITY, sitePlan, watchCap, zoneCapacity } from './sim/colony';
 import { BRANCHES, TECHS, type Tech, techById } from './sim/research';
 import { Military, SOLDIERS_PER_RACK, STINT_DAYS, TRAINEES_PER_DUMMY } from './sim/military';
 import { FURNISH_NAMES, MACHINE_NAMES, bedsFor, furnishable, qualityWord } from './sim/rooms';
@@ -33,6 +33,7 @@ import { ADULT_AGE, Population } from './sim/population';
 import { DAY_SECONDS, GameClock, SEASON_NAMES, Season } from './sim/time';
 import { Rng as RngClass } from './core/rng';
 import { Research } from './sim/research';
+import { lockReason, nextTier, openTools, tierOf, TIERS, UNLOCKS } from './sim/unlocks';
 import { SAVE_VERSION, SaveCodec, type SaveFile, writeSave } from './core/save';
 import { PathFinder } from './sim/pathfinding';
 import { type CardSpec, Hud, type JobRow, type OrderInfo, type QueueRow, type Tool } from './ui/hud';
@@ -101,6 +102,9 @@ export class Game {
   private readonly hud: Hud;
   private readonly uiRoot: HTMLElement;
   private fireGlow!: Sprite;
+  /** The settlers' first camp: 0 standing, 1 tents struck (the fire still burns), 2 gone. */
+  private campStage = 0;
+  private readonly campParts: { tents: Sprite[]; cart: Sprite | null; fire: Container[]; light: Light | null; casters: ShadowCaster[] } = { tents: [], cart: null, fire: [], light: null, casters: [] };
   private season: Season;
   private readonly weather = new Weather();
   private leafDay = -1;
@@ -174,7 +178,10 @@ export class Game {
       },
       onBuilt: (s) => {
         const b = this.colony.buildingById(s.id);
-        if (s.kind === 'house') toast(this.uiRoot, `A house is finished, with ${b?.beds.length ?? 0} beds.`, true, 3500);
+        if (s.kind === 'house') {
+          if (this.campStage > 0) toast(this.uiRoot, `A house is finished, with ${b?.beds.length ?? 0} beds.`, true, 3500);
+          setTimeout(() => this.checkCamp(), 0);
+        }
         else if (b?.pen) toast(this.uiRoot, `The pen is finished. Its herder will go out and catch wild ${SPECIES[b.pen.species].plural.toLowerCase()}.`, true, 4500);
         else if (s.kind === 'trade') toast(this.uiRoot, 'The trading post is open. Word will spread, and caravans will come. Set what to buy and sell under World ▸ Trade.', true, 5500);
         else if (s.kind === 'watch') toast(this.uiRoot, 'The watch house is manned. Its guards patrol the streets and catch criminals. Add guards in Jobs.', true, 5000);
@@ -242,6 +249,9 @@ export class Game {
     if (stress) this.spawnStressCrowd(stress);
     // A saved game: everything above is replaced by what was saved.
     if (saved) this.loadState(saved.state as Record<string, Record<string, unknown>>);
+    else if (!stress) {
+      setTimeout(() => toast(this.uiRoot, 'Your settlers have pitched camp. First, build a house (City ▸ House) so they have beds, and mark out farms and logging (Zones). A red dot marks what the town needs; more buildings unlock as it grows and through research.', true, 9000), 1200);
+    }
 
     this.camera = new Camera(this.app.canvas, this.world, {
       worldWidth: this.terrain.pixelWidth,
@@ -365,7 +375,10 @@ export class Game {
       t.scale.set(1 / ART_SCALE);
       t.position.set(px + dx, py + dy);
       camp.addChild(t);
-      this.props.push({ x: px + dx, y: py + dy - 5, height: 0.75, radius: 6 });
+      this.campParts.tents.push(t);
+      const sc = { x: px + dx, y: py + dy - 5, height: 0.75, radius: 6 };
+      this.campParts.casters.push(sc);
+      this.props.push(sc);
     }
     const ring = new Sprite(fireRingTexture());
     ring.anchor.set(0.5, 0.6);
@@ -377,16 +390,20 @@ export class Game {
     cart.scale.set(1 / ART_SCALE);
     cart.position.set(px + 34, py + 8);
     camp.addChild(cart);
-    this.props.push({ x: px + 34, y: py + 3, height: 0.45, radius: 6 });
+    this.campParts.cart = cart;
+    const cc = { x: px + 34, y: py + 3, height: 0.45, radius: 6 };
+    this.campParts.casters.push(cc);
+    this.props.push(cc);
     const fire = new AnimatedSprite(fireTextures());
     fire.anchor.set(0.5, 1);
     fire.position.set(px, py + 3);
     fire.animationSpeed = 0.12;
     fire.play();
     camp.addChild(fire);
+    this.campParts.fire.push(ring, fire);
 
     // The fire lights the camp at night, and glows a little above the darkness.
-    this.lighting.add({ x: px, y: py - 2, radius: 8 * TILE, color: 0xffa860, intensity: 1, flicker: 1, seed: 3 });
+    this.campParts.light = this.lighting.add({ x: px, y: py - 2, radius: 8 * TILE, color: 0xffa860, intensity: 1, flicker: 1, seed: 3 });
     this.fireGlow = new Sprite(glowTexture());
     this.fireGlow.anchor.set(0.5);
     this.fireGlow.position.set(px, py - 2);
@@ -394,6 +411,56 @@ export class Game {
     this.fireGlow.scale.set(0.45);
     this.lighting.glow.addChild(this.fireGlow);
     return camp;
+  }
+
+  /**
+   * Packs up the first camp as the town takes root: the tents and cart go once the first house
+   * stands (the cart is broken up for timber), and the fire is left to burn out once nobody sleeps
+   * rough. Quiet when replaying a saved game.
+   */
+  private advanceCamp(to: 1 | 2, quiet = false): void {
+    if (this.campStage >= to) return;
+    const L = this.map.landing;
+    const W = this.map.width;
+    const cp = this.campParts;
+    for (const t of cp.tents) t.destroy();
+    cp.tents = [];
+    cp.cart?.destroy();
+    cp.cart = null;
+    for (const sc of cp.casters) this.props.splice(this.props.indexOf(sc), 1);
+    cp.casters = [];
+    if (to === 2) {
+      for (const f of cp.fire) f.destroy();
+      cp.fire = [];
+      if (cp.light) this.lighting.remove(cp.light);
+      cp.light = null;
+      this.fireGlow.visible = false;
+    }
+    if (!quiet) {
+      // Free the ground the camp held (the fire's own tile until it is out).
+      for (let y = L.y - 2; y <= L.y + 2; y++) {
+        for (let x = L.x - 2; x <= L.x + 3; x++) {
+          if (x < 0 || y < 0 || x >= W || y >= this.map.height) continue;
+          if (to === 1 && Math.abs(x - L.x) <= 0 && Math.abs(y - L.y) <= 0) continue;
+          this.colony.blocked[y * W + x] = 0;
+        }
+      }
+      if (this.campStage === 0) {
+        this.colony.drop(L.y * W + L.x + 1, Item.Wood, 10);
+        toast(this.uiRoot, to === 2 ? 'Everyone has a bed now: the settlers strike their tents, break up the cart for timber (+10 wood) and let the camp fire burn out.' : 'With a roof over their heads, the settlers strike their tents and break up the cart for timber (+10 wood). Those still without a bed sleep by the camp fire.', true, 5500);
+      } else toast(this.uiRoot, 'Everyone has a bed now: the old camp fire is left to burn out.', false, 4000);
+      this.colony.version++;
+    }
+    this.campStage = to;
+  }
+
+  /** Moves the camp along once houses go up and beds are filled. */
+  private checkCamp(): void {
+    if (this.campStage >= 2 || !this.colony.buildings.some((b) => b.kind === 'house')) return;
+    const p = this.pop;
+    let rough = 0;
+    for (let i = 0; i < p.count; i++) if (p.alive[i] && p.house[i] < 0) rough++;
+    this.advanceCamp(rough ? 1 : 2);
   }
 
   /** The cart's supplies go into a small stockpile beside the camp. */
@@ -535,15 +602,10 @@ export class Game {
   // ---------- placing zones and buildings ----------
 
   private setTool(t: Tool | null): void {
-    if (t === 'paved' && !this.colony.research.unlocked('stone')) {
-      toast(this.uiRoot, 'Research Masonry first (Research ▸ Building) to pave stone roads.');
-      t = null;
-    }
-    const lock = t ? SHOP_UNLOCKS[t as SiteKind] : undefined;
-    if (lock && !this.colony.research.unlocked(lock)) {
-      const tech = TECHS.find((x) => x.unlocks?.includes(lock));
-      const branch = BRANCHES.find((x) => x.id === tech?.branch)?.name;
-      toast(this.uiRoot, `Research ${tech?.name ?? 'more'} first (Research ▸ ${branch}) to build a ${BUILDINGS[t as SiteKind].name.toLowerCase()}.`);
+    const lock = t ? lockReason(this.colony, t) : null;
+    if (lock) {
+      // The menus hide locked tools; this only catches a stale button.
+      toast(this.uiRoot, `Not yet: ${lock.toLowerCase()}.`);
       t = null;
     }
     this.tool = t;
@@ -706,7 +768,7 @@ export class Game {
       tannery: 'Drag out a tannery, 3×3 to 7×7. Tanners make leather from hides, and leather armour.',
       smithy: 'Drag out a smithy, 3×3 to 7×7. Smiths smelt iron ore and forge iron weapons and armour.',
       kiln: 'Drag out a brick kiln, 3×3 to 7×7. Brickmakers fire clay into bricks.',
-      torch: 'Tap where the torch should stand. It lights the night.',
+      torch: 'Tap where the torch should stand. It lights the night, and thieves and brawlers keep away from lit streets.',
       well: 'Tap where the well should go. People drink from it instead of walking to the river.',
       flowers: 'Tap to plant a flower bed. Homes nearby feel more pleasant; people can walk over it.',
       statue: 'Tap where a statue should stand. It brightens the street for homes all around.',
@@ -721,7 +783,8 @@ export class Game {
       fishing: 'Drag over a stretch of shore and water.',
       remove: 'Drag over zones, stockpiles or building sites.',
     };
-    let detail = hints[t];
+    const needed = this.needs.get(t);
+    let detail = needed ? `Needed now: ${needed}. ${hints[t]}` : hints[t];
     if (r) {
       const size = `${r.w}×${r.h}`;
       if (t === 'house') {
@@ -1255,7 +1318,7 @@ export class Game {
     if (kind === 'building') {
       const b = c.buildingById(id);
       if (!b) return null;
-      if (b.kind === 'torch') return { key: `building${id}`, title: 'Torch', rows: [['Light', 'Burns from dusk until dawn']] };
+      if (b.kind === 'torch') return { key: `building${id}`, title: 'Torch', rows: [['Light', 'Burns from dusk until dawn'], ['Safety', 'Thieves and brawlers keep away: crime within 7 tiles is less than half as likely']] };
       if (isDecorKind(b.kind)) {
         const d = DECOR[b.kind];
         let homes = 0;
@@ -1833,6 +1896,83 @@ export class Game {
   }
 
   /** Once a day: tell the player if much food went bad, and how to stop it. */
+  private availTicks = 0;
+  /** Tools open last time, to announce what a new size of town or a discovery brings. */
+  private openBefore: Set<string> | null = null;
+  /** What the town needs built now, by tool, with the reason. */
+  private needs = new Map<string, string>();
+
+  /** Updates the menus: only what can be built, red dots on what is needed, and what comes next. */
+  private refreshAvailability(): void {
+    const c = this.colony;
+    const tierWas = tierOf(c.peak);
+    c.peak = Math.max(c.peak, this.pop.aliveCount);
+    const open = openTools(c);
+    if (this.openBefore) {
+      const fresh = [...open].filter((k) => !this.openBefore!.has(k));
+      if (fresh.length) {
+        const names = fresh.map((k) => (k === 'paved' ? 'stone roads' : BUILDINGS[k as SiteKind]?.name.toLowerCase() ?? k));
+        const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
+        const tier = tierOf(c.peak);
+        const head = tier > tierWas ? `Your ${TIERS[tierWas].name.toLowerCase()} has grown into a ${TIERS[tier].name.toLowerCase()} of ${this.pop.aliveCount}! ` : '';
+        const one = fresh.length === 1 ? ` ${UNLOCKS[fresh[0]]?.why}.` : ' Tap one in the menus to see what it is for.';
+        toast(this.uiRoot, `${head}You can now build ${list}.${one}`, true, 6500);
+      }
+    }
+    this.openBefore = open;
+    this.needs = this.needsNow();
+    const next = nextTier(c);
+    const lockedByTier = next && Object.values(UNLOCKS).some((u) => u && u.tier > tierOf(c.peak));
+    const lockedByTech = Object.entries(UNLOCKS).some(([k, u]) => u?.tech && !open.has(k) && u.tier <= tierOf(c.peak));
+    const parts: string[] = [];
+    if (lockedByTier && next) parts.push(`More buildings at ${next.at} people, as a ${next.name.toLowerCase()} (you have ${c.peak})`);
+    if (lockedByTech) parts.push('others through Research');
+    const note = parts.length ? `${parts.join('; ')}.` : '';
+    this.hud.setAvailability((t) => !lockReason(c, t), this.needs, note.charAt(0).toUpperCase() + note.slice(1));
+  }
+
+  /** Buildings the town is short of right now, and why: the reasons buildings exist. */
+  private needsNow(): Map<string, string> {
+    const c = this.colony;
+    const p = this.pop;
+    const need = new Map<string, string>();
+    const has = (k: string): boolean => c.buildings.some((b) => b.kind === k) || c.sites.some((s) => s.kind === k && !s.upgrade);
+    let rough = 0;
+    let floor = 0;
+    let ill = 0;
+    for (let i = 0; i < p.count; i++) {
+      if (!p.alive[i]) continue;
+      if (p.house[i] < 0) rough++;
+      else if (p.bedTier[i] === 0) floor++;
+      if (p.sick[i] > 0 || p.health[i] < 0.5) ill++;
+    }
+    const plannedBeds = c.sites.filter((s) => s.kind === 'house' && !s.upgrade).length;
+    if (rough && !plannedBeds) need.set('house', `${rough} ${rough === 1 ? 'person sleeps' : 'people sleep'} rough`);
+    if (c.bodies.length && !has('grave')) need.set('grave', 'The dead lie unburied');
+    let rotting = 0;
+    for (let k = 0; k < c.spoiledYesterday.length; k++) rotting += c.spoiledYesterday[k];
+    if (rotting >= 3 && !has('store')) need.set('store', `${Math.round(rotting)} goods spoiled yesterday`);
+    const frost = this.map.biome.winter >= 0.55 && (this.season === Season.Autumn || this.season === Season.Winter);
+    if (frost && !c.wells().length && !has('well')) need.set('well', 'Rivers freeze this winter');
+    if (frost && !c.clothed && !has('weaver')) need.set('weaver', 'Winter is coming and nobody has warm clothes');
+    if (floor >= 3 && !has('carpenter')) need.set('carpenter', `${floor} people sleep on the floor`);
+    if (ill && !has('hospital')) need.set('hospital', `${ill} sick or hurt`);
+    if (this.order.stats.crimes > 0 && !has('watch')) need.set('watch', 'Crime, and no guards to catch it');
+    if (has('watch') && this.order.stats.caught > 0 && !has('jail')) need.set('jail', 'Caught criminals and no cells');
+    if (!has('library') && c.today >= 3) need.set('library', 'Nothing is being researched');
+    let thirsty = 0;
+    for (let i = 0; i < p.count; i++) if (p.alive[i] && p.age[i] >= ADULT_AGE && TEMPER[RACE_IDS[p.race[i]]].ale >= 1.5) thirsty++;
+    if (thirsty && c.totals[Item.Ale] < 1 && !has('brewery')) need.set('brewery', `${thirsty} ale lovers with no ale`);
+    for (const sv of this.order.services()) {
+      if (!sv.due || sv.have) continue;
+      const kind = sv.name === 'statue or fountain' ? 'statue' : (SERVICE_TOOL[sv.name] ?? '');
+      if (kind && !need.has(kind)) need.set(kind, `A town of ${p.aliveCount} expects ${/^[aeiou]/.test(sv.name) ? 'an' : 'a'} ${sv.name}`);
+    }
+    // Only what can actually be built now.
+    for (const k of [...need.keys()]) if (lockReason(c, k)) need.delete(k);
+    return need;
+  }
+
   /** Services already called for, so each is announced once as the town grows into it. */
   private needsTold = new Set<string>();
 
@@ -2208,7 +2348,7 @@ export class Game {
     const cells = o.cells();
     const guards = o.guards();
     const parts = [
-      guards ? `${guards} guard${guards === 1 ? '' : 's'} (${Math.round(o.coverage() * 100)}% coverage)` : 'No guards: build a watch house',
+      guards ? `${guards} guard${guards === 1 ? '' : 's'} (${Math.round(o.coverage() * 100)}% coverage)` : lockReason(this.colony, 'watch') ? `No guards (watch houses: ${lockReason(this.colony, 'watch')!.toLowerCase()})` : 'No guards: build a watch house',
       `${o.wanted()} wanted`,
       cells.total ? `${cells.used}/${cells.total} cells full` : 'no jail',
       `${st.crimes} crimes so far, ${st.caught} caught`,
@@ -2237,7 +2377,7 @@ export class Game {
       summary: parts.join(' · '),
       riot: o.riot ? `Riot! ${o.riot.size} rioters, ${o.riot.smashed} goods smashed so far.` : null,
       factors: o.townFactors(),
-      services: o.services(),
+      services: o.services().map((sv) => ({ ...sv, lock: sv.have ? null : lockReason(this.colony, sv.name === 'statue or fountain' ? 'statue' : (SERVICE_TOOL[sv.name] ?? '')) })),
       races,
       punishment: o.punishment,
       punishments: PUNISH_INFO,
@@ -2386,10 +2526,10 @@ export class Game {
         id: 'soldiers',
         name: `Soldiers · ${soldiers} serving`,
         icon: 'army',
-        note: room ? `Full time · room for ${room} in the barracks` : 'Build a barracks first',
+        note: room ? `Full time · room for ${room} in the barracks` : lockReason(this.colony, 'barracks') ? `Barracks: ${lockReason(this.colony, 'barracks')!.toLowerCase()}` : 'Build a barracks first',
         count: m.soldiersWanted,
         warn: m.soldiersWanted > room && room ? `Only room for ${room}: build more barracks` : undefined,
-        locked: room ? undefined : 'Build a barracks first (Build ▸ Barracks)',
+        locked: room ? undefined : lockReason(this.colony, 'barracks') ? `Barracks unlock when you ${lockReason(this.colony, 'barracks')!.toLowerCase()}. Until then, every adult can be called to arms (⚔).` : 'Build a barracks first (Build ▸ Barracks)',
         onChange: (d) => this.changeArmy('soldiers', d),
       },
       {
@@ -2547,6 +2687,7 @@ export class Game {
         this.military.daily();
         this.reportSpoilage();
         this.reportNeeds();
+        this.checkCamp();
       }
       this.researchDay = date.totalDays;
     }
@@ -2596,6 +2737,10 @@ export class Game {
     this.hudTimer -= dt;
     if (this.hudTimer <= 0) {
       this.hudTimer = 0.25;
+      if (--this.availTicks <= 0) {
+        this.availTicks = 4;
+        this.refreshAvailability();
+      }
       this.hud.setDate(date);
       const t = this.colony.totals;
       this.hud.setStocks({ population: this.pop.aliveCount, food: this.colony.foodTotal(), wood: t[Item.Wood], stone: t[Item.Stone], coin: this.colony.coin, mood: this.order.average });
@@ -2706,7 +2851,7 @@ export class Game {
 
   /** The game's own bits of state worth keeping. */
   private miscState(): Record<string, unknown> {
-    return { season: this.season, leafDay: this.leafDay, wasMerry: this.wasMerry, researchDay: this.researchDay };
+    return { season: this.season, leafDay: this.leafDay, wasMerry: this.wasMerry, researchDay: this.researchDay, campStage: this.campStage, needsTold: [...this.needsTold] };
   }
 
   private saving = false;
@@ -2745,6 +2890,9 @@ export class Game {
     this.leafDay = misc.leafDay as number;
     this.wasMerry = misc.wasMerry as boolean;
     this.researchDay = misc.researchDay as number;
+    const stage = (misc.campStage as number | undefined) ?? 0;
+    if (stage > 0) this.advanceCamp(stage as 1 | 2, true);
+    for (const n of (misc.needsTold as string[] | undefined) ?? []) this.needsTold.add(n);
   }
 
   destroy(): void {
@@ -2764,6 +2912,9 @@ export class Game {
 }
 
 /** The classes that live inside the saved state. Append only: the index is what is saved. */
+/** The tool that builds each service the town expects. */
+const SERVICE_TOOL: Record<string, string> = { graveyard: 'grave', eatery: 'eatery', tavern: 'tavern', market: 'market', hospital: 'hospital', bathhouse: 'bath' };
+
 const CODEC = new SaveCodec([RngClass, Research, GameClock, PathFinder]);
 
 let glowTex: Texture | null = null;
